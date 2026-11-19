@@ -3,7 +3,7 @@
 Operate: register/select a customer environment, then enter its existing results.
 Preserve the theme and sidebar; keep the list primary and open details on demand.
 """
-from PySide6.QtCore import Qt, QTimer, QObject, QEvent
+from PySide6.QtCore import Qt, QTimer, QEvent
 import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
@@ -11,8 +11,9 @@ from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QF
 
 from vstacklens.desktop.widgets import PageHeader, SectionCard, NoWheelComboBox, muted_label
 from vstacklens.desktop.layout3a import table, fill_table, button
-from vstacklens.desktop.presentation import local_time
+from vstacklens.desktop.presentation import local_time, metadata_text
 from vstacklens.desktop.theme import SIZES
+from vstacklens.reports.customer_names import hide_rule_ids
 
 
 _PRODUCT_PHASE_LABELS = {
@@ -138,14 +139,17 @@ def project_product_target_run(run, target_id, *, product="", customer_id=""):
             "json_available": json_available, "detail_text": "\n".join(detail)}
 
 
-class _ArchiveWindowGuard(QObject):
-    """Hide owned detail windows when the workbench actually hides or exits."""
+class _ArchiveDialog(QDialog):
+    """Observe the workbench only while this native dialog exists."""
+
+    def __init__(self, owner):
+        super().__init__(owner)
+        # Qt removes the filter when the dialog itself is destroyed.
+        owner.installEventFilter(self)
+
     def eventFilter(self, owner, event):
         if event.type() == QEvent.Hide:
-            for name in ("environment_editor_dialog", "environment_history_dialog"):
-                dialog = getattr(owner, name, None)
-                if dialog is not None:
-                    dialog.hide()
+            self.hide()
         return False
 
 
@@ -189,7 +193,7 @@ class EnvironmentArchiveMixin:
         self.environment_table.horizontalHeader().setSortIndicator(-1, Qt.AscendingOrder)
         self.environment_table.setSortingEnabled(True)
         layout.addWidget(self.environment_table, 1)
-        self.environment_history_dialog = QDialog(self)
+        self.environment_history_dialog = _ArchiveDialog(self)
         self.environment_history_dialog.setWindowTitle("环境历史任务")
         history = QVBoxLayout(self.environment_history_dialog)
         self.environment_history_scope = muted_label("")
@@ -206,7 +210,7 @@ class EnvironmentArchiveMixin:
         history.addWidget(self.environment_tasks, 1)
         history_close = QHBoxLayout(); history_close.addStretch(1)
         history_close.addWidget(button("关闭", self.environment_history_dialog.close)); history.addLayout(history_close)
-        self.environment_editor_dialog = QDialog(self)
+        self.environment_editor_dialog = _ArchiveDialog(self)
         self.environment_editor_dialog.setWindowTitle("环境资料")
         editor_layout = QVBoxLayout(self.environment_editor_dialog)
         self.environment_scroll = QScrollArea()
@@ -217,7 +221,7 @@ class EnvironmentArchiveMixin:
         self.environment_editor = SectionCard("环境资料")
         form = QFormLayout()
         self.environment_product_input = NoWheelComboBox()
-        for key, title in (("vcenter", "vCenter / vSAN"), ("nsx", "NSX（实验）"), ("avi", "AVI（实验）")):
+        for key, title in (("vcenter", "vCenter / vSAN"), ("nsx", "NSX"), ("avi", "AVI")):
             self.environment_product_input.addItem(title, key)
         form.addRow("产品类型", self.environment_product_input)
         self.environment_name_input = QLineEdit()
@@ -241,10 +245,8 @@ class EnvironmentArchiveMixin:
         save_row.addWidget(button("取消编辑", self._hide_environment_editor)); save_row.addStretch(1)
         self.environment_editor.layout.addLayout(save_row); self.environment_editor.hide()
         self.environment_scroll.setWidget(self.environment_editor)
-        self.environment_editor_dialog.finished.connect(lambda _result: self.environment_editor.hide())
+        self.environment_editor_dialog.finished.connect(self.environment_editor.hide)
         self.environment_archive_page = page
-        self._environment_window_guard = _ArchiveWindowGuard(self)
-        self.installEventFilter(self._environment_window_guard)
         return page
 
     def _environment_dialog_size(self, dialog, width, height):
@@ -262,17 +264,17 @@ class EnvironmentArchiveMixin:
     def _hide_environment_editor(self):
         self.environment_editor.hide(); self.environment_editor_dialog.hide()
 
-    def _populate_vcenter_center(self):
+    def _populate_vcenter_center(self, archives=None, archive_histories=None):
         selected = getattr(self, "_archive_selected_id", None)
         vertical = self.environment_table.verticalScrollBar().value()
         horizontal = self.environment_table.horizontalScrollBar().value()
         header = self.environment_table.horizontalHeader()
         sort_column, sort_order = header.sortIndicatorSection(), header.sortIndicatorOrder()
-        self._environment_archives = self.service.list_environment_archives(self._db_path())
+        self._environment_archives = getattr(self, '_environment_archives', []) if archives is None else archives
+        self._archive_history_cache = archive_histories if archive_histories is not None else getattr(self, '_archive_history_cache', {})
         self._product_archive_views = self._product_archive_rows()
         self._display_archives = self._environment_archives + self._product_archive_views
-        from vstacklens.products.store import schema_ready
-        self.product_schema_button.setVisible(not schema_ready(self._db_path()))
+        self.product_schema_button.setVisible(not getattr(self, '_product_data', {}).get('ready', False))
         self._archive_updating = True
         self.environment_table.setSortingEnabled(False)
         rows = [[e.name, f"{e.customer_name} / {e.site_name}", f"{getattr(e, 'product', 'vcenter').upper()} · {e.address}",
@@ -293,7 +295,7 @@ class EnvironmentArchiveMixin:
                 self.environment_table.item(row, column).setToolTip(self.environment_table.item(row, column).text())
             if getattr(env, "product_run_summary", None):
                 for column in (3, 4, 5):
-                    self.environment_table.item(row, column).setToolTip(env.product_run_summary["detail_text"])
+                    self.environment_table.item(row, column).setToolTip(hide_rule_ids(env.product_run_summary["detail_text"]))
         self.environment_table.setSortingEnabled(True)
         if sort_column >= 0:
             self.environment_table.sortItems(sort_column, sort_order)
@@ -339,13 +341,17 @@ class EnvironmentArchiveMixin:
         if getattr(env, "product", "vcenter") != "vcenter":
             detail = getattr(env, "product_run_summary", {})
             if detail:
-                self.environment_detail.setText(self.environment_detail.text() + "\n" + detail["result_text"] + "\n" + detail["report_text"])
-                self.environment_detail.setToolTip(self.environment_detail.toolTip() + "\n" + detail["detail_text"])
+                self.environment_detail.setText(hide_rule_ids(self.environment_detail.text() + "\n" + detail["result_text"] + "\n" + detail["report_text"]))
+                self.environment_detail.setToolTip(hide_rule_ids(self.environment_detail.toolTip() + "\n" + detail["detail_text"]))
             self._populate_product_archive_history(env)
             return
         self._product_history_target_id = None
-        histories = self.service.list_report_history(self._db_path(), environment_id=env.environment_id)
-        fill_table(self.environment_tasks, [[self._short_task(r.run_id), local_time(r.started_at or r.updated_at), self._run_status_text(r.run_status), " · ".join(self.service.desktop_report_formats(self._db_path(), r.run_id)) or "无可用报告"] for r in histories])
+        cached = getattr(self, '_archive_history_cache', {}).get(env.environment_id)
+        cached = cached or []
+        histories = [row for row, _formats in cached]
+        fill_table(self.environment_tasks, [[self._short_task(r.run_id), local_time(r.started_at or r.updated_at),
+            "连接失败" if getattr(r, 'connection_failed', False) else self._run_status_text(r.run_status),
+            " · ".join(formats) or "无可用报告"] for r, formats in cached])
         self.environment_tasks.setMinimumHeight(100); self.environment_tasks.setMaximumHeight(16777215)
         for row in range(self.environment_tasks.rowCount()):
             for column in range(self.environment_tasks.columnCount()):
@@ -356,26 +362,45 @@ class EnvironmentArchiveMixin:
     def _edit_selected_environment(self):
         self._edit_environment(self._selected_environment())
 
-    def _edit_environment(self, env):
+    def _edit_environment(self, env, *, owner_id=None):
+        self._archive_edit_db = self._db_path().resolve()
         self._archive_edit_id = env.environment_id if env else None
         self._archive_edit_product = getattr(env, "product", "vcenter") if env else "vcenter"
-        self.environment_product_input.setCurrentIndex(self.environment_product_input.findData(self._archive_edit_product))
-        self.environment_product_input.setEnabled(env is None)
-        customers = self.service.list_environment_customers(self._db_path()) if self._db_path().exists() else []
-        self.environment_customer_input.clear()
-        for c in customers:
-            self.environment_customer_input.addItem(c["customer_name"], c["customer_id"])
+        self._archive_edit_owner = None
+        self._archive_existing_scope = None
+        archives = getattr(self, "_environment_archives", [])
         if env:
-            self.environment_customer_input.setCurrentIndex(self.environment_customer_input.findData(env.customer_id))
+            self._archive_existing_scope = (env.customer_id, env.customer_name, env.site_name)
+            if self._archive_edit_product != "vcenter":
+                target = next((t for t in self._product_targets if t.target_id == env.environment_id), None)
+                self._archive_edit_owner = getattr(target, "owner_vcenter_id", None)
         else:
-            self.environment_customer_input.setCurrentIndex(-1)
+            if not owner_id:
+                selected = self._selected_environment()
+                if selected and getattr(selected, "product", "vcenter") == "vcenter":
+                    owner_id = selected.environment_id
+                else:
+                    owner_id = getattr(self, "_environment_id", None)
+            owner = next((item for item in archives if item.environment_id == owner_id and item.enabled), None)
+            if owner:
+                self._archive_edit_owner = owner.environment_id
+                self._archive_existing_scope = (owner.customer_id, owner.customer_name, owner.site_name)
+        self.environment_product_input.setCurrentIndex(
+            self.environment_product_input.findData(self._archive_edit_product)
+        )
+        self.environment_product_input.setEnabled(env is None)
+        self.environment_customer_input.setEditText("" if env is None or env.customer_name == "未指定客户" else env.customer_name)
+        self.environment_customer_input.lineEdit().setReadOnly(env is not None)
         self.environment_name_input.setText(env.name if env else "")
-        self.environment_site_input.setText(env.site_name if env else "未指定站点")
         self.environment_address_input.setText(env.address if env else "")
-        self.environment_username_input.setText(env.username if env else "")
-        self.environment_error.clear(); self.environment_editor.show()
+        self.environment_username_input.setText(env.username if env and self._archive_edit_product == "vcenter" else "")
+        self._environment_product_changed()
+        self.environment_error.clear()
+        self.environment_editor.show()
         self._environment_dialog_size(self.environment_editor_dialog, 600, 540)
-        self.environment_editor_dialog.show(); self.environment_editor_dialog.raise_(); self.environment_name_input.setFocus()
+        self.environment_editor_dialog.show()
+        self.environment_editor_dialog.raise_()
+        self.environment_name_input.setFocus()
         QTimer.singleShot(0, self._ensure_environment_editor_visible)
 
     def _ensure_environment_editor_visible(self):
@@ -384,30 +409,55 @@ class EnvironmentArchiveMixin:
             self.environment_scroll.ensureWidgetVisible(self.environment_editor)
 
     def _save_environment(self):
+        db = self._db_path().resolve()
+        if db != getattr(self, "_archive_edit_db", db):
+            self.environment_error.setText("数据库已更换，请重新打开档案。")
+            return
         active_ids = {t.target_id for t in getattr(getattr(self.worker, "request", None), "targets", [])}
-        if self._running and (self._archive_edit_id == self._inspection_environment_id or self._archive_edit_id in active_ids):
-            self.environment_error.setText("该环境正在巡检，请任务结束后再修改资料。"); return
-        combo = self.environment_customer_input
-        customer_id = combo.currentData() if combo.currentIndex() >= 0 and combo.currentText() == combo.itemText(combo.currentIndex()) else None
+        if self._running and (
+            self._archive_edit_id == self._inspection_environment_id or self._archive_edit_id in active_ids
+        ):
+            self.environment_error.setText("该环境正在巡检，请任务结束后再修改资料。")
+            return
+        customer_id, customer, site = self._archive_existing_scope or (None, "未指定客户", "未指定站点")
+        product = self.environment_product_input.currentData()
+        if self._archive_edit_id is None and (product == 'vcenter' or not self._archive_existing_scope):
+            customer_id = None
+            customer = self.environment_customer_input.currentText().strip() or '未指定客户'
         try:
-            product = self.environment_product_input.currentData()
-            if product != "vcenter":
-                from vstacklens.products.store import save_target, schema_ready
-                if not schema_ready(self._db_path()):
-                    raise ValueError("请先关闭编辑并点击“启用产品档案”，以保存恢复副本并验证新增结构。")
-                self._archive_selected_id = save_target(self._db_path(), product=product, target_id=self._archive_edit_id,
-                    name=self.environment_name_input.text(), customer_id=customer_id, customer_name=combo.currentText(),
-                    site_name=self.environment_site_input.text(), address=self.environment_address_input.text(),
-                    username="")
-                self._hide_environment_editor(); self._refresh_all_data()
-                return
-            self._archive_selected_id = self.service.save_environment_archive(self._db_path(),
-                environment_id=self._archive_edit_id, name=self.environment_name_input.text(),
-                customer_id=customer_id, customer_name=combo.currentText(), site_name=self.environment_site_input.text(),
-                address=self.environment_address_input.text(), username=self.environment_username_input.text())
+            if product == "vcenter":
+                self._archive_selected_id = self.service.save_environment_archive(
+                    db,
+                    environment_id=self._archive_edit_id,
+                    name=self.environment_name_input.text(),
+                    customer_id=customer_id,
+                    customer_name=customer,
+                    site_name=site,
+                    address=self.environment_address_input.text(),
+                    username=self.environment_username_input.text(),
+                )
+            else:
+                from vstacklens.products.store import save_target
+                if not getattr(self, "_product_data", {}).get("ready"):
+                    raise ValueError("请先到“环境档案 → 更多 → 启用产品档案”完成启用，再返回登记。")
+                if not self._archive_edit_owner and not self._archive_edit_id:
+                    raise ValueError("请先选择所属 vCenter 环境。")
+                self._archive_selected_id = save_target(
+                    db,
+                    product=product,
+                    target_id=self._archive_edit_id,
+                    name=self.environment_name_input.text(),
+                    address=self.environment_address_input.text(),
+                    owner_vcenter_id=self._archive_edit_owner,
+                    customer_id=customer_id,
+                    customer_name=customer,
+                    site_name=site,
+                )
         except (ValueError, OSError, sqlite3.Error) as exc:
-            self.environment_error.setText(str(exc)); return
-        self._hide_environment_editor(); self._refresh_all_data()
+            self.environment_error.setText(str(exc))
+            return
+        self._hide_environment_editor()
+        self._refresh_all_data()
 
     def _toggle_environment(self):
         env = self._selected_environment()
@@ -428,40 +478,46 @@ class EnvironmentArchiveMixin:
 
     def _enter_selected_environment(self, module):
         env = self._selected_environment()
-        if env and getattr(env, "product", "vcenter") != "vcenter":
+        if env is None:
+            return
+        if getattr(env, "product", "vcenter") != "vcenter":
             if module == "inspection_center":
                 self._select_product_archive(env)
             elif module == "report_center":
+                self._keep_inspection_target = True
+                self._set_workbench_group(None)
                 self._product_scope_target_id = env.environment_id
-                self._environment_id = None
-                self._refresh_all_data(); self.go_to_module("report_center")
+                self._sync_environment_tabs()
+                self._refresh_all_data()
+                self.go_to_module("report_center")
             else:
                 self._show_product_results(target_id=env.environment_id)
             return
-        if env:
-            self._product_scope_target_id = None
-            if self._environment_id != env.environment_id:
-                self.risk_keyword_input.clear(); self.asset_search_input.clear()
-                self._risk_exact_asset = None
-            self._environment_id = env.environment_id
-            if module == "inspection_center":
-                self._select_inspection_environment(env.environment_id)
-            self._refresh_all_data()
-            self.go_to_module(module)
-            if module == "inspection_center":
-                self.inspection_pages.setCurrentIndex(1)
+        group = self._group_for_archive(env.environment_id)
+        target = group.representative_id if group else env.environment_id
+        if self._environment_id != target or (group and self._environment_group_key != group.key):
+            self.risk_keyword_input.clear()
+            self.asset_search_input.clear()
+            self._risk_exact_asset = None
+        self._select_workbench_environment(env.environment_id, group_key=group.key if group else None)
+        self.go_to_module(module)
+        if module == "inspection_center":
+            self._select_inspection_environment(target, group_key=group.key if group else None)
+            self.inspection_pages.setCurrentIndex(1)
 
     def _view_data(self):
         return self._scope_overview if getattr(self, "_environment_id", None) else getattr(self, "_overview", None)
 
     def _clear_environment_scope(self):
-        self._environment_id = None
+        self._keep_inspection_target = True
+        self._set_workbench_group(None)
         self._product_scope_target_id = None
         if hasattr(self, "product_result_target"):
             control = self.product_result_target
             blocked = control.blockSignals(True)
             control.setCurrentIndex(max(0, control.findData(None)))
             control.blockSignals(blocked)
+        self._sync_environment_tabs()
         self._refresh_all_data()
 
     def _populate_environment_picker(self):
@@ -470,60 +526,105 @@ class EnvironmentArchiveMixin:
         combo = self.inspection_environment_combo
         combo.setEnabled(not self._running)
         selected = getattr(self, "_inspection_environment_id", None)
-        if selected and not any(e.enabled and e.environment_id == selected for e in self._environment_archives):
-            self._inspection_environment_id = None; selected = None; self.password_input.clear()
-            self.vcenter_input.setReadOnly(False); self.customer_input.setReadOnly(False)
-        combo.blockSignals(True); combo.clear(); combo.addItem("手动输入（沿用原单环境巡检）", None)
-        for env in self._environment_archives:
-            if env.enabled:
-                combo.addItem(f"{env.customer_name} / {env.name} · {env.address}", env.environment_id)
-        combo.setCurrentIndex(max(0, combo.findData(selected)))
-        combo.blockSignals(False)
-        env = next((e for e in self._environment_archives if e.environment_id == selected), None)
-        if env:
-            self.site_input.setText(env.site_name)
-            self.customer_input.setText(env.customer_name)
+        enabled = {env.environment_id: env for env in self._environment_archives if env.enabled}
+        if selected and selected not in enabled:
+            self._inspection_environment_id = None
+            self._inspection_group_key = None
+            selected = None
+            self.password_input.clear()
+            self.vcenter_input.setReadOnly(False)
+            self.customer_input.setReadOnly(False)
+        blocked = combo.blockSignals(True)
+        try:
+            combo.clear()
+            combo.addItem("选择环境", None)
+            for key, target_id, title in self._environment_tab_entries():
+                if target_id not in enabled:
+                    continue
+                combo.addItem(title, target_id)
+                combo.setItemData(combo.count() - 1, key, Qt.UserRole + 1)
+                combo.setItemData(combo.count() - 1, title, Qt.ToolTipRole)
+            selected_key = self.__dict__.get("_inspection_group_key")
+            index = combo.findData(selected_key, Qt.UserRole + 1) if selected_key else -1
+            combo.setCurrentIndex(index if index >= 0 else max(0, combo.findData(selected)))
+        finally:
+            combo.blockSignals(blocked)
+        env = enabled.get(selected)
+        self._sync_inspection_site(env)
         if env and getattr(self, "_inspection_profile_signature", None) != self._profile_signature(env):
-            self._select_inspection_environment(selected)
+            self._select_inspection_environment(selected, group_key=self.__dict__.get("_inspection_group_key"))
         if hasattr(self, "_sync_product_customer_context"):
             self._sync_product_customer_context()
+
+    def _sync_inspection_site(self, env):
+        source = (env.environment_id, env.site_name) if env else None
+        if env and source != getattr(self, "_inspection_site_source", None):
+            self.site_input.setText(env.site_name)
+        if env is None and getattr(self, "_inspection_site_source", None) is not None:
+            self.site_input.clear()
+        self._inspection_site_source = source
 
     @staticmethod
     def _profile_signature(env):
         return (env.environment_id, env.customer_id, env.host, env.port, env.username)
 
-    def _select_inspection_environment(self, environment_id):
-        if self._running:
-            self.inspection_environment_combo.blockSignals(True)
-            self.inspection_environment_combo.setCurrentIndex(max(0, self.inspection_environment_combo.findData(self._inspection_environment_id)))
-            self.inspection_environment_combo.blockSignals(False)
-            return
+    def _select_inspection_environment(self, environment_id, *, group_key=None):
+        combo = self.inspection_environment_combo
         previous = getattr(self, "_inspection_environment_id", None)
+        previous_key = self.__dict__.get("_inspection_group_key")
+        if self._running:
+            blocked = combo.blockSignals(True)
+            index = combo.findData(previous_key, Qt.UserRole + 1) if previous_key else -1
+            combo.setCurrentIndex(index if index >= 0 else max(0, combo.findData(previous)))
+            combo.blockSignals(blocked)
+            return
+        if group_key is None and environment_id and combo.currentData() == environment_id:
+            group_key = combo.currentData(Qt.UserRole + 1)
+        group = self._group_for_archive(environment_id, group_key)
+        if group_key is not None and group is None:
+            return
+        if group:
+            environment_id = group.representative_id
+        selected_key = group.key if group else None
         self._inspection_environment_id = environment_id
+        self._inspection_group_key = selected_key
         env = next((e for e in self._environment_archives if e.environment_id == environment_id), None)
         signature = self._profile_signature(env) if env else None
-        if previous != environment_id or signature != getattr(self, "_inspection_profile_signature", None):
-            self.password_input.clear()  # Never reuse another environment's password.
+        changed_target = previous != environment_id or (previous_key is not None and previous_key != selected_key)
+        if changed_target or signature != getattr(self, "_inspection_profile_signature", None):
+            self._clear_target_credentials()
         self._inspection_profile_signature = signature
-        self.vcenter_input.setReadOnly(bool(env)); self.customer_input.setReadOnly(bool(env))
+        self.vcenter_input.setReadOnly(bool(env))
+        self.customer_input.setReadOnly(False)
         if env:
-            self.vcenter_input.setText(env.address); self.username_input.setText(env.username)
-            self.customer_input.setText(env.customer_name); self.site_input.setText(env.site_name)
-        if signature != getattr(self, "_previous_inspection_signature", None):
+            self.vcenter_input.setText(env.address)
+            self.username_input.setText(env.username)
+        self._sync_inspection_site(env)
+        if changed_target or signature != getattr(self, "_previous_inspection_signature", None):
+            # A manually edited report display name is an unconfirmed draft, not
+            # the archive identity. Never discard it during a product refresh.
+            if changed_target or not getattr(self, "_customer_draft_explicit", False):
+                self._customer_draft_explicit = False
+                customer = metadata_text(env.customer_name) if env else "—"
+                self.customer_input.setText("" if customer == "—" else customer)
+            self._update_report_name_preview()
             self.current_result = None
             self._standard_presentation()
             for control in (self.open_report_button, self.open_word_button, self.open_pdf_button, self.open_dir_button):
                 control.setEnabled(False)
         self._previous_inspection_signature = signature
-        self.inspection_environment_combo.blockSignals(True)
-        self.inspection_environment_combo.setCurrentIndex(max(0, self.inspection_environment_combo.findData(environment_id)))
-        self.inspection_environment_combo.blockSignals(False)
+        blocked = combo.blockSignals(True)
+        index = combo.findData(selected_key, Qt.UserRole + 1) if selected_key else -1
+        combo.setCurrentIndex(index if index >= 0 else max(0, combo.findData(environment_id)))
+        combo.blockSignals(blocked)
         if hasattr(self, "_sync_product_customer_context"):
             self._sync_product_customer_context()
-        if getattr(self, "_active_module", "") == "inspection_center":
-            changed_scope = self._environment_id != environment_id
-            self._environment_id = environment_id
+        if getattr(self, "_active_module", "") == "inspection_center" and not getattr(self, "_refreshing_data", False):
+            changed_scope = self._environment_id != environment_id or self._environment_group_key != selected_key
+            self._set_workbench_group(group, environment_id)
             if changed_scope:
+                self._product_scope_target_id = None
+                self._sync_environment_tabs()
                 self._refresh_all_data()
             self._update_current_object_bar()
 
@@ -542,12 +643,12 @@ class EnvironmentArchiveMixin:
         self._refresh_all_data()
 
     def _product_archive_rows(self):
-        from vstacklens.products import store
-        if not store.schema_ready(self._db_path()):
+        data = getattr(self, '_product_data', {})
+        if not data.get('ready'):
             return []
         rows = []
-        for target in store.list_targets(self._db_path(), include_vcenter=False):
-            runs = store.list_runs(self._db_path(), target_id=target.target_id)
+        for target in data.get('targets', []):
+            runs = self._cached_product_rows(target.target_id)
             last = runs[0] if runs else {}
             summary = self._product_archive_run_summary(target, last) if last else None
             rows.append(SimpleNamespace(environment_id=target.target_id, product=target.product,
@@ -562,11 +663,7 @@ class EnvironmentArchiveMixin:
         return rows
 
     def _product_archive_run_summary(self, target, run):
-        from vstacklens.products import store
-        try:
-            saved = store.load_run(self._db_path(), run["run_id"])
-        except (ValueError, OSError, sqlite3.Error):
-            saved = None
+        saved = getattr(self, '_product_data', {}).get('runs', {}).get(run['run_id'])
         summary = project_product_target_run(saved or {"run_id": run["run_id"]},
             getattr(target, "target_id", getattr(target, "environment_id", "")),
             product=target.product, customer_id=target.customer_id)
@@ -575,8 +672,7 @@ class EnvironmentArchiveMixin:
         return summary
 
     def _populate_product_archive_history(self, env):
-        from vstacklens.products import store
-        histories = store.list_runs(self._db_path(), target_id=env.environment_id)
+        histories = self._cached_product_rows(env.environment_id)
         self._product_history_target_id = env.environment_id
         self._product_history_rows = {run["run_id"]: self._product_archive_run_summary(env, run) for run in histories}
         selected = self._product_history_selection.get(env.environment_id)
@@ -587,7 +683,7 @@ class EnvironmentArchiveMixin:
         for row, run in enumerate(histories):
             self.environment_tasks.item(row, 0).setData(Qt.UserRole, run["run_id"])
             for column in range(self.environment_tasks.columnCount()):
-                self.environment_tasks.item(row, column).setToolTip(self._product_history_rows[run["run_id"]]["detail_text"])
+                self.environment_tasks.item(row, column).setToolTip(hide_rule_ids(self._product_history_rows[run["run_id"]]["detail_text"]))
         if histories:
             row = next((index for index, run in enumerate(histories) if run["run_id"] == selected), 0)
             self.environment_tasks.setCurrentCell(row, 0)
@@ -615,7 +711,7 @@ class EnvironmentArchiveMixin:
     def _select_product_archive(self, env):
         if self._running:
             return
-        self._environment_id = None
+        self._set_workbench_group(None)
         self._product_scope_target_id = env.environment_id
         self._populate_product_targets()
         for product, checkbox in self.product_scope_checks.items():
@@ -626,7 +722,8 @@ class EnvironmentArchiveMixin:
             item.setCheckState(Qt.Checked if item.data(Qt.UserRole) == env.environment_id else Qt.Unchecked)
             if item.data(Qt.UserRole) == env.environment_id:
                 widget.setCurrentItem(item)
-        self.go_to_module("inspection_center"); self.inspection_pages.setCurrentIndex(1)
+        self.go_to_module("inspection_center")
+        self.inspection_pages.setCurrentIndex(1)
         if hasattr(self, "_sync_product_customer_context"):
             self._sync_product_customer_context()
         self._update_task_summary()
@@ -635,9 +732,13 @@ class EnvironmentArchiveMixin:
 
     def _environment_product_changed(self, *_args):
         legacy = self.environment_product_input.currentData() == "vcenter"
-        self.environment_username_input.setVisible(legacy)
-        label = self.environment_archive_form.labelForField(self.environment_username_input)
-        if label:
-            label.setVisible(legacy)
+        self.environment_archive_form.setRowVisible(self.environment_customer_input, True)
+        if not legacy and getattr(self, '_archive_existing_scope', None):
+            self.environment_customer_input.setEditText(self._archive_existing_scope[1])
+            self.environment_customer_input.lineEdit().setReadOnly(True)
+        elif getattr(self, '_archive_edit_id', None) is None:
+            self.environment_customer_input.lineEdit().setReadOnly(False)
+        self.environment_archive_form.setRowVisible(self.environment_site_input, False)
+        self.environment_archive_form.setRowVisible(self.environment_username_input, legacy)
         if not legacy:
             self.environment_username_input.clear()

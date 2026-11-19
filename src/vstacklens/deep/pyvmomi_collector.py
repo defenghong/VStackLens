@@ -32,9 +32,26 @@ from vstacklens.deep.contracts import (
     now_utc_iso,
 )
 from vstacklens.deep.connection import EsxiHostConnectionInfo
+from vstacklens.deep.collection_progress import PHASE_LABELS, ProgressSteps
+from vstacklens.deep.collection_steps import CollectionSteps
+from vstacklens.deep.event_collection import (
+    collect_filtered_events, correlation_samples, entity_lookup, raw_event_records,
+)
+from vstacklens.deep.event_rules import matches_event, normal_drs_migration
+from vstacklens.deep.history_records import EVENT_REFERENCES, HistoryReference, argument_reference, event_class
+from vstacklens.deep.log_signals import enrich_nic_devices
+from vstacklens.deep.performance import is_running, scheduling_basis, vm_vcpu_count
+from vstacklens.deep.storage_scope import shared_identifiers, storage_path_evidence
+from vstacklens.deep.configuration import deduplicate_network_differences
+from vstacklens.deep.vm_hardware import hardware_baseline, below_baseline, version_number
+from vstacklens.deep.log_collection import (
+    FairLogBudgets, LogLineSelection, remaining_bytes as budget_remaining, scoped_budget, settle_budget,
+)
+from vstacklens.collection import tls_policy
 from vstacklens.deep.interfaces import DeepCollectionPolicy, StandardInventorySnapshot
 from vstacklens.deep.logs import LOG_CATEGORIES, MAX_LOG_FILE_BYTES, MAX_LOG_FILES, MAX_LOG_LINES_PER_FILE, MAX_LOG_LINES_PER_PAGE, MAX_LOG_LINE_CHARS, MAX_LOG_TOTAL_BYTES, VCENTER_LOG_CATEGORIES, classify_log_fault, correlate_log_records, event_object_references, log_category_for_descriptor, normalize_powercli_logs, parse_log_line_timestamp, unavailable_log_payloads
 from vstacklens.deep.policies import default_threshold_registry
+from vstacklens.deep.pyvmomi_types import register_reference_types
 from vstacklens.deep.resource_monitor import LatchedResourceGuard, LocalResourceMonitor
 from vstacklens.deep.vcenter_rest import VCenterRestReadClient
 from vstacklens.deep.hardware_compatibility import esxi_version_to_hcl_release, load_bundled_vcg_index
@@ -88,12 +105,17 @@ class PyVmomiDeepCollector:
     are bounded by the collection policy and event records are capped.
     """
 
-    def __init__(self, host: str, username: str, password: str, port: int = 443, ssl_verify: bool = False, cancel_requested: Any = None, host_log_credentials: list[EsxiHostConnectionInfo] | None = None) -> None:
+    def __init__(
+        self, host: str, username: str, password: str, port: int = 443, ssl_verify: bool = False,
+        cancel_requested: Any = None, host_log_credentials: list[EsxiHostConnectionInfo] | None = None,
+        progress: Callable[[dict[str, Any]], None] | None = None,
+    ) -> None:
         self.host = host
+        self.progress_callback = progress
         self.username = username
         self.password = password
         self.port = port
-        self.ssl_verify = ssl_verify
+        self.ssl_verify = tls_policy.verify_peer_certificate()
         self._event_query_meta: dict[str, Any] = {}
         self._event_rule_ids_by_identity: dict[int, set[str]] = {}
         self.cancel_requested = cancel_requested or (lambda: False)
@@ -102,17 +124,58 @@ class PyVmomiDeepCollector:
 
     def _error_details(self, exc: Exception, context: str = "") -> dict[str, Any]:
         from vstacklens.collection.diagnostics import exception_details
-        secrets = (self.username, self.password, *(item.password for item in self.host_log_credentials), *(item.username for item in self.host_log_credentials))
-        details = exception_details(exc, secrets=secrets, context=context)
+        from vstacklens.deep.redaction import literal_passwords, scrub_credentials
+
+        passwords = self._passwords()
+        details = scrub_credentials(exception_details(exc, secrets=literal_passwords(passwords), context=context), passwords)
         self._api_diagnostics.append(details)
         return details
 
     def collect(self, snapshot: StandardInventorySnapshot | None = None, policy: DeepCollectionPolicy | None = None) -> DeepDataset:
+        from vstacklens.deep.redaction import redact_dataset_credentials
+
+        self._progress = ProgressSteps(self.progress_callback)
+        with self._progress:
+            dataset = self._collect(snapshot, policy)
+            return redact_dataset_credentials(dataset, passwords=self._passwords())
+
+    def _passwords(self) -> tuple[str, ...]:
+        return (self.password, *(item.password for item in self.host_log_credentials))
+
+    def _advance(self, phase: str, **fields: Any) -> None:
+        progress = getattr(self, "_progress", None)
+        if progress:
+            progress.update(phase, **fields)
+        elif self.progress_callback and fields.get("kind") == "performance_progress":
+            try:
+                self.progress_callback({
+                    "phase": phase, "label": PHASE_LABELS[phase], "state": "progress", "total": None, "detail": "", **fields,
+                })
+            except Exception:
+                pass
+
+    def _track_objects(self, phase, objects):
+        self._advance(phase, completed=0, total=len(objects))
+        for index, item in enumerate(objects, start=1):
+            yield item
+            self._advance(phase, completed=index, total=len(objects))
+
+    def _collect(self, snapshot: StandardInventorySnapshot | None, policy: DeepCollectionPolicy | None) -> DeepDataset:
+        from vstacklens.deep.kb_inventory import collect_host_facts
+        from vstacklens.deep.kb_rules import load_knowledge_pack
+
         policy = policy or DeepCollectionPolicy()
+        progress = self._progress
         self._api_diagnostics = []
+        self._event_query_meta = {}
+        self._event_rule_ids_by_identity = {}
+        self._daily_performance_batch_meta = {}
+        self._performance_batch_meta = {}
         resource_started = time.perf_counter()
+        self._collection_start_utc = now_utc_iso()
         self._collection_started_at = resource_started
         resource_before = self._resource_snapshot()
+        self._kb_pack = load_knowledge_pack()
         dataset_id = f"ds-real-{datetime.now(UTC).strftime('%Y%m%dT%H%M%SZ')}"
         created_at = now_utc_iso()
         from vstacklens.deep.analyzer import BUILTIN_DEEP_RULES
@@ -123,62 +186,85 @@ class PyVmomiDeepCollector:
             from pyVmomi import vim
         except ImportError as exc:
             raise RuntimeError("pyVmomi is not installed; real Deep collection cannot start") from exc
+        register_reference_types()
 
-        ssl_context = None if self.ssl_verify else ssl._create_unverified_context()  # noqa: SLF001
+        ssl_context = tls_policy.create_ssl_context()
         resource_monitor = LocalResourceMonitor(lambda: self._resource_snapshot(include_network=False), interval_seconds=0.5)
         resource_monitor.start()
-        connection_started = now_utc_iso()
-        try:
-            service_instance = SmartConnect(
-                host=self.host,
-                user=self.username,
-                pwd=self.password,
-                port=self.port,
-                sslContext=ssl_context,
-                httpConnectionTimeout=30,
-            )
-        except Exception as exc:  # noqa: BLE001 - preserve an explicit local failure Dataset without exposing exception text.
-            return self._connection_failure_dataset(
-                dataset_id, created_at, policy, resource_before, resource_started, resource_monitor, exc,
-                failure_action="connection", failure_started=connection_started,
-            )
-        connection_finished = now_utc_iso()
         resource_guard = LatchedResourceGuard(
             lambda: self._resource_guard_status(
-                time.perf_counter() - resource_started,
-                resource_monitor.latest_sample(),
-                policy,
-                cancelled=self.cancel_requested(),
-            )
+                time.perf_counter() - resource_started, resource_monitor.latest_sample(), policy,
+            ),
+            refresh_rss=resource_monitor.refresh_rss,
+            cancelled=self.cancel_requested,
         )
-
-        records: list[DatasetRecord] = []
-        collection_log: list[dict[str, Any]] = [{"action": "connection", "status": "ok", "source": "pyVim.connect.SmartConnect", "started_at": connection_started, "finished_at": connection_finished}]
-
-        def collect_records_phase(action: str, producer: Callable[[], list[DatasetRecord]]) -> list[DatasetRecord]:
-            stop_reason = resource_guard()
-            if stop_reason:
-                collection_log.append({"action": action, "status": "not_requested", "reason": stop_reason, "record_count": 0})
-                return []
+        connection_started = now_utc_iso()
+        with progress.stage("connection", total=1):
+            if reason := resource_guard.begin_step():
+                progress.update("connection", outcome="skipped", detail="本次未连接", emit=False)
+                return self._connection_failure_dataset(
+                    dataset_id, created_at, policy, resource_before, resource_started, resource_monitor, None,
+                    failure_action="connection", failure_started=connection_started, stop_reason=reason,
+                )
             try:
-                phase_records = producer()
-            except Exception as exc:
-                details = self._error_details(exc, action)
-                collection_log.append({"action": action, "status": details["category"], "failure_details": details, "record_count": 0})
-                return []
-            stop_reason = resource_guard()
-            collection_log.append({"action": action, "status": "partial" if stop_reason else "ok", "reason": stop_reason, "record_count": len(phase_records)})
-            return phase_records
-
-        try:
-            try:
-                content = service_instance.RetrieveContent()
-            except Exception as exc:  # noqa: BLE001 - retrieval failure is a connection-level unavailable result.
+                service_instance = SmartConnect(
+                    host=self.host, user=self.username, pwd=self.password, port=self.port,
+                    sslContext=ssl_context, httpConnectionTimeout=30,
+                )
+            except Exception as exc:  # Preserve a local failure Dataset without exposing exception text.
+                progress.update("connection", outcome="failed", detail="连接未成功", emit=False)
                 return self._connection_failure_dataset(
                     dataset_id, created_at, policy, resource_before, resource_started, resource_monitor, exc,
-                    failure_action="session.content", failure_started=connection_finished,
-                    collection_log=collection_log,
+                    failure_action="connection", failure_started=connection_started,
                 )
+            progress.update("connection", completed=1, emit=False)
+        connection_finished = now_utc_iso()
+        records: list[DatasetRecord] = []
+        collection_log: list[dict[str, Any]] = [{"action": "connection", "status": "ok", "source": "pyVim.connect.SmartConnect", "started_at": connection_started, "finished_at": connection_finished}]
+        steps = CollectionSteps(collection_log, self._error_details, progress)
+        self._task_query_meta: dict[str, Any] = {}
+
+        def collect_records_phase(action: str, producer: Callable[[], list[Any]]) -> list[Any]:
+            with progress.stage(action):
+                stop_reason = resource_guard.begin_step()
+                if stop_reason:
+                    collection_log.append({"action": action, "status": "not_requested", "reason": stop_reason, "record_count": 0})
+                    progress.update(action, outcome="skipped", detail="本次未读取", emit=False)
+                    return []
+                try:
+                    phase_records = producer()
+                except Exception as exc:
+                    details = self._error_details(exc, action)
+                    collection_log.append({"action": action, "status": details["category"], "failure_details": details, "record_count": 0})
+                    progress.update(action, outcome="failed", detail="读取未完成", emit=False)
+                    return []
+                stop_reason = resource_guard()
+                collection_log.append({
+                    "action": action, "status": "partial" if stop_reason else "ok", "reason": stop_reason, "record_count": len(phase_records),
+                })
+                counts = {"completed": len(phase_records)} if action.startswith("inventory.") else {}
+                progress.update(action, **counts, record_count=len(phase_records), outcome="partial" if stop_reason else None, emit=False)
+                return phase_records
+
+        try:
+            with progress.stage("session.content", total=1):
+                if reason := resource_guard.begin_step():
+                    progress.update("session.content", outcome="skipped", detail="本次未读取", emit=False)
+                    return self._connection_failure_dataset(
+                        dataset_id, created_at, policy, resource_before, resource_started, resource_monitor, None,
+                        failure_action="session.content", failure_started=connection_finished,
+                        collection_log=collection_log, stop_reason=reason,
+                    )
+                try:
+                    content = service_instance.RetrieveContent()
+                except Exception as exc:
+                    progress.update("session.content", outcome="failed", detail="读取未完成", emit=False)
+                    return self._connection_failure_dataset(
+                        dataset_id, created_at, policy, resource_before, resource_started, resource_monitor, exc,
+                        failure_action="session.content", failure_started=connection_finished,
+                        collection_log=collection_log,
+                    )
+                progress.update("session.content", completed=1, emit=False)
             about = getattr(content, "about", None)
             target_info = {
                 "vcenter_ref": self.host,
@@ -186,24 +272,50 @@ class PyVmomiDeepCollector:
                 "vcenter_version": str(getattr(about, "version", "") or ""),
                 "vcenter_build": str(getattr(about, "build", "") or ""),
             }
-            hosts = self._view(content, vim.HostSystem)
-            vms = self._view(content, vim.VirtualMachine)
-            clusters = self._view(content, vim.ClusterComputeResource)
-            datastores = self._view(content, vim.Datastore)
+            hosts = collect_records_phase("inventory.hosts", lambda: self._view(content, vim.HostSystem))
+            if snapshot is not None and snapshot.host_scope is not None:
+                from vstacklens.deep.host_preflight import filter_managed_hosts
+                hosts = filter_managed_hosts(hosts, snapshot.host_scope)
+            vms = collect_records_phase("inventory.vms", lambda: self._view(content, vim.VirtualMachine))
+            self.inventory_vm_count = len(vms)
+            clusters = collect_records_phase(
+                "inventory.clusters", lambda: self._view(content, vim.ClusterComputeResource),
+            )
+            datastores = collect_records_phase("inventory.datastores", lambda: self._view(content, vim.Datastore))
             scope = {"hosts": len(hosts), "vms": len(vms), "clusters": len(clusters), "datastores": len(datastores)}
-            collection_log.append({"action": "inventory.view", "status": "ok", "counts": scope})
+            inventory_failed = any(
+                str(item["action"]).startswith("inventory.") and item["status"] != "ok" for item in collection_log
+            )
+            collection_log.append({
+                "action": "inventory.view", "status": "partial" if inventory_failed else "ok", "counts": scope
+            })
 
             records.extend(collect_records_phase("lifecycle.certificate", lambda: self._certificate_records(hosts, dataset_id, created_at, resource_guard=resource_guard)))
             records.extend(collect_records_phase("vm.snapshot", lambda: self._snapshot_records(vms, dataset_id, created_at)))
             records.extend(collect_records_phase("cluster.drift", lambda: self._cluster_drift_records(clusters, dataset_id, created_at, resource_guard=resource_guard)))
-            records.extend(collect_records_phase("vm.hidden_risk", lambda: self._vm_hidden_risk_records(vms, dataset_id, created_at)))
+            vm_risk_records = collect_records_phase(
+                "vm.hidden_risk", lambda: self._vm_hidden_risk_records(
+                    vms, dataset_id, created_at, minimum_version=policy.minimum_vm_hardware_version,
+                ),
+            )
+            records.extend(vm_risk_records)
+            vm_identities = {record.entity.stable_id: record.metadata["vm_identity"] for record in vm_risk_records if "vm_identity" in record.metadata}
             guest_os_support_records = collect_records_phase(
                 "vm.guest_os_support",
-                lambda: self._guest_os_support_records(hosts, vms, dataset_id, created_at, resource_guard=resource_guard, clusters=clusters),
+                lambda: self._guest_os_support_records(
+                    hosts, vms, dataset_id, created_at, resource_guard=resource_guard, clusters=clusters, vm_identities=vm_identities,
+                    progress_callback=lambda state, index, total: self._advance(
+                        "vm.guest_os_support", completed=index if state == "vm_completed" else index - 1, total=total,
+                    ),
+                ),
             )
             records.extend(guest_os_support_records)
             guest_os_support_log = next((item for item in reversed(collection_log) if item.get("action") == "vm.guest_os_support"), {})
-            guest_os_support_log.update(self._guest_os_support_summary(guest_os_support_records, len(vms)))
+            guest_os_support_log.update(steps.run(
+                "vm.guest_os_support.summary",
+                lambda: self._guest_os_support_summary(guest_os_support_records, len(vms)),
+                dict,
+            ))
             records.extend(collect_records_phase("cluster.hidden_risk", lambda: self._cluster_hidden_risk_records(clusters, dataset_id, created_at)))
             records.extend(collect_records_phase("storage.hidden_risk", lambda: self._storage_hidden_risk_records(hosts, datastores, dataset_id, created_at)))
             records.extend(collect_records_phase("storage.datastore_access", lambda: self._datastore_access_records(datastores, dataset_id, created_at, resource_guard=resource_guard)))
@@ -229,32 +341,65 @@ class PyVmomiDeepCollector:
                     }
                 )
             records.extend(collect_records_phase("network.hidden_risk", lambda: self._network_hidden_risk_records(hosts, dataset_id, created_at, clusters=clusters, content=content, resource_guard=resource_guard)))
-            records.extend(collect_records_phase("storage.thin_provision", lambda: self._thin_provision_records(vms, datastores, dataset_id, created_at)))
+            records.extend(collect_records_phase("storage.thin_provision", lambda: self._thin_provision_records(datastores, dataset_id, created_at)))
             records.extend(collect_records_phase("capacity.trend", lambda: self._capacity_trend_records(vms, datastores, dataset_id, created_at)))
-            records.extend(collect_records_phase("lifecycle.inventory", lambda: self._lifecycle_records(content, hosts, clusters, dataset_id, created_at)))
+            records.extend(collect_records_phase("lifecycle.inventory", lambda: self._lifecycle_records(
+                content, hosts, clusters, dataset_id, created_at, resource_guard=resource_guard,
+            )))
             hardware_records = collect_records_phase("hardware.sensors", lambda: self._hardware_sensor_records(hosts, dataset_id, created_at))
             hardware_component_records = collect_records_phase("hardware.components", lambda: self._hardware_component_records(hosts, dataset_id, created_at))
             hardware_compatibility_records = collect_records_phase(
                 "hardware.compatibility",
                 lambda: self._hardware_compatibility_records(hosts, hardware_component_records, dataset_id, created_at, resource_guard=resource_guard),
             )
-            self._update_hardware_compatibility_log(collection_log, hardware_compatibility_records)
+            steps.run(
+                "hardware.compatibility.summary",
+                lambda: self._update_hardware_compatibility_log(collection_log, hardware_compatibility_records),
+                lambda: None,
+            )
             records.extend(hardware_compatibility_records)
             records.extend(hardware_component_records)
             records.extend(hardware_records)
-            vsan_management_guard = resource_guard()
+            vsan_management_guard = resource_guard.begin_step()
             if vsan_management_guard:
+                progress.skipped("vsan.management")
                 vsan_inventory = {"status": "not_requested", "collection_error": vsan_management_guard, "clusters": {}}
             else:
-                vsan_inventory = self._collect_vsan_management_inventory(service_instance, clusters, vms)
-            records.extend(self._vsan_records(clusters, datastores, dataset_id, created_at, vsan_inventory))
-            vsan_performance_guard = resource_guard()
+                vsan_inventory = steps.run(
+                    "vsan.management",
+                    lambda: self._collect_vsan_management_inventory(service_instance, clusters, vms, content),
+                    lambda: {"status": "unavailable", "collection_error": "step_failed", "clusters": {}},
+                )
+                if not steps.failed("vsan.management") and (reason := resource_guard()):
+                    vsan_inventory.update(status="partial", collection_error=reason)
+            records.extend(collect_records_phase(
+                "vsan.records",
+                lambda: self._vsan_records(clusters, datastores, dataset_id, created_at, vsan_inventory),
+            ))
+            if clusters:
+                from vstacklens.deep.vsan_health import health_records
+
+                records.extend(collect_records_phase(
+                    "vsan.health.checks",
+                    lambda: health_records(self, clusters, vsan_inventory, dataset_id, created_at, resource_guard),
+                ))
+            vsan_performance_guard = resource_guard.begin_step()
             if vsan_performance_guard:
+                progress.skipped("vsan.performance")
                 vsan_performance = {"status": "not_requested", "reason": vsan_performance_guard, "supported_metrics": [], "sample_counts": {}}
             else:
-                vsan_performance = self._collect_vsan_performance(service_instance, clusters, resource_guard=resource_guard)
+                vsan_performance = steps.run(
+                    "vsan.performance",
+                    lambda: self._collect_vsan_performance(
+                        service_instance, clusters, resource_guard=resource_guard
+                    ),
+                    lambda: {"status": "unavailable", "reason": "step_failed"},
+                )
             vsan_inventory["performance"] = vsan_performance
-            records.extend(self._vsan_performance_records(clusters, dataset_id, created_at, vsan_performance))
+            records.extend(collect_records_phase(
+                "vsan.performance.records",
+                lambda: self._vsan_performance_records(clusters, dataset_id, created_at, vsan_performance),
+            ))
             collection_log.append(
                 {
                     "action": "vsan.performance",
@@ -262,6 +407,7 @@ class PyVmomiDeepCollector:
                     "reason": vsan_performance.get("reason"),
                     "supported_metrics": vsan_performance.get("supported_metrics") or [],
                     "sample_counts": vsan_performance.get("sample_counts") or {},
+                    "record_limitations": vsan_performance.get("record_limitations") or [],
                 }
             )
             collection_log.append(
@@ -273,26 +419,119 @@ class PyVmomiDeepCollector:
                 }
             )
 
-            events = self._bounded_events(content, policy, should_stop=resource_guard)
-            records.extend(self._history_records(events, hosts, clusters, datastores, dataset_id, created_at, self._event_query_meta, vms=vms, correlation_window_seconds=policy.correlation_window_seconds))
-            log_guard = resource_guard()
+            if (hosts or clusters) and self._kb_pack.rules:
+                records.extend(collect_records_phase(
+                    "knowledge.inventory",
+                    lambda: collect_host_facts(self, hosts, dataset_id, created_at, resource_guard, clusters=clusters),
+                ))
+            collection_log.append({
+                "action": "knowledge.pack", "status": "partial" if self._kb_pack.errors else "ok",
+                "fingerprint": self._kb_pack.fingerprint, "loaded_count": len(self._kb_pack.rules),
+                "validation_errors": self._kb_pack.errors,
+            })
+            event_guard = resource_guard.begin_step()
+            events = steps.run(
+                "event.history",
+                lambda: self._bounded_events(content, policy, should_stop=resource_guard),
+                list, skip_reason=event_guard,
+            )
+            if steps.failed("event.history"):
+                self._event_query_meta.update(degraded=True, reason="event_step_failed")
+            elif reason := event_guard or resource_guard():
+                self._event_query_meta.update(degraded=True, reason=reason)
+            records.extend(collect_records_phase(
+                "event.normalize",
+                lambda: self._history_records(
+                    events, hosts, clusters, datastores, dataset_id, created_at,
+                    self._event_query_meta, vms=vms,
+                    correlation_window_seconds=policy.correlation_window_seconds,
+                ),
+            ))
+            history_entities = {}
+
+            def export_events():
+                if not resource_guard():
+                    history_entities.update(entity_lookup((
+                        (hosts, "HostSystem"), (vms, "VirtualMachine"),
+                        (clusters, "ClusterComputeResource"), (datastores, "Datastore"),
+                    ), self._entity))
+                return raw_event_records(events, len(events), history_entities)
+
+            event_inputs = steps.run(
+                "event.raw_export",
+                export_events,
+                list,
+            )
+            raw_events = event_inputs[:policy.max_raw_events]
+            overflow_events = event_inputs[policy.max_raw_events:]
+            self._event_query_meta.update(
+                raw_event_count=len(raw_events), raw_event_cap=policy.max_raw_events,
+                raw_event_truncated=len(raw_events) < len(events),
+                analysis_input_count=len(event_inputs), overflow_input_count=len(overflow_events),
+            )
+            del event_inputs
+            log_guard = resource_guard.begin_step()
             if log_guard:
+                progress.skipped("preflight", total=len(hosts))
+                progress.skipped("logs.history", total=len(hosts))
                 skipped_source = "DeepCollectionPolicy.resource_guard"
                 log_records = normalize_powercli_logs(dataset_id=dataset_id, entity=self._environment_entity(), collected_at=created_at, payloads=[{"key": category, "status": log_guard, "reason": log_guard, "lines": [], "source": skipped_source} for category in VCENTER_LOG_CATEGORIES])
-                log_records.extend(record for host in hosts for record in normalize_powercli_logs(dataset_id=dataset_id, entity=self._entity(host, "HostSystem"), collected_at=created_at, payloads=[{"key": category, "status": log_guard, "reason": log_guard, "lines": [], "source": skipped_source} for category in LOG_CATEGORIES]))
+                for host in hosts:
+                    entity = self._entity(host, "HostSystem", allow_remote=False)
+                    progress.skipped("logs.host", key=entity.stable_id, host_id=entity.stable_id, host=entity.display_ref)
+                    log_records.extend(normalize_powercli_logs(
+                        dataset_id=dataset_id, entity=entity, collected_at=created_at,
+                        payloads=[{"key": category, "status": log_guard, "reason": log_guard, "lines": [], "source": skipped_source} for category in LOG_CATEGORIES],
+                    ))
                 log_state = "skipped_cancelled" if log_guard == "cancelled" else "skipped_budget" if log_guard == "budget_exceeded" else "skipped_resource_limit"
                 log_collection = {"action": "logs.history", "status": log_state, "source": skipped_source, "requested_log_days": policy.log_collection_days, "time_window_status": "not_attempted_resource_guard" if policy.log_collection_days is not None else "not_limited", "category_count": len(log_records), "successful_count": 0, "categories": [*LOG_CATEGORIES, *VCENTER_LOG_CATEGORIES], "attempts": [{"source": "resource_guard", "status": log_guard, "rss_bytes": resource_monitor.latest_sample().get("rss_bytes"), "memory_limit_mb": policy.resource_memory_limit_mb, "cpu_percent_of_one_core": resource_monitor.latest_sample().get("cpu_percent_of_one_core"), "cpu_limit_percent": policy.resource_cpu_limit_percent}, {"source": "vim.DiagnosticManager.BrowseDiagnosticLog", "status": "not_attempted", "reason": log_guard}, {"source": "PowerCLI.Get-Log", "status": "not_attempted", "reason": log_guard}, {"source": "vim.DiagnosticManager.DirectESXi", "status": "not_attempted", "reason": log_guard}], "file_read_attempt_count": 0, "max_log_files": policy.max_log_files, "retained_log_bytes": 0, "retained_primary_log_bytes": 0, "retained_fallback_log_bytes": 0, "source_log_bytes_read": 0, "max_log_file_bytes": policy.max_log_file_bytes, "max_log_total_bytes": policy.max_log_total_bytes, "max_log_primary_bytes": policy.max_log_primary_bytes, "max_log_fallback_bytes": policy.max_log_fallback_bytes, "truncated_count": 0, "budget_limited_count": 0}
             else:
-                log_records, log_collection = self._collect_historical_logs(content, hosts, dataset_id, created_at, policy, events, resource_guard=resource_guard)
+                log_records, log_collection = steps.run(
+                    "logs.history",
+                    lambda: self._collect_historical_logs(
+                        content, hosts, dataset_id, created_at, policy, events,
+                        resource_guard=resource_guard,
+                    ),
+                    lambda: ([], {"action": "logs.history", "status": "error", "reason": "step_failed"}),
+                )
+                if not steps.failed("logs.history") and (reason := resource_guard()):
+                    log_collection.update(status="partial", reason=reason)
             records.extend(log_records)
-            task_guard = resource_guard()
-            task_records = [] if task_guard else self._task_history_records(content, dataset_id, created_at)
+            task_guard = resource_guard.begin_step()
+            task_records = steps.run(
+                "task.history", lambda: self._task_history_records(
+                    content, dataset_id, created_at, policy=policy, resource_guard=resource_guard, entities=history_entities,
+                ), list, skip_reason=task_guard,
+            )
             records.extend(task_records)
-            collection_log.append({"action": "event.history", "status": "degraded" if self._event_query_meta.get("degraded") else "ok", "record_count": len(events), "requested_days": policy.event_history_days, **self._event_query_meta})
-            collection_log.append({"action": "task.history", "status": "not_requested" if task_guard else "ok" if task_records else "limited", "reason": task_guard, "record_count": len(task_records), "source": "TaskManager.recentTask"})
-            collection_log.append(log_collection)
+            if not steps.failed("event.history"):
+                event_status = "not_requested" if event_guard else "degraded" if self._event_query_meta.get("degraded") else "ok"
+                if events and self._event_query_meta.get("reason") in RESOURCE_GUARD_STATUSES:
+                    event_status = "partial"
+                collection_log.append({
+                    "action": "event.history",
+                    "status": event_status,
+                    "record_count": len(events), "requested_days": policy.event_history_days,
+                    **self._event_query_meta,
+                })
+            if not steps.failed("task.history"):
+                task_status = "not_requested" if task_guard else "ok" if task_records else "limited"
+                if self._task_query_meta.get("retention") == "recentTask":
+                    task_status = "limited"
+                if self._task_query_meta.get("skipped_count") or self._task_query_meta.get("reason") in RESOURCE_GUARD_STATUSES or (
+                    self._task_query_meta.get("degraded") and self._task_query_meta.get("retention") == "task_history"
+                ):
+                    task_status = "partial"
+                collection_log.append({
+                    "action": "task.history", "status": task_status, "reason": task_guard,
+                    "record_count": len(task_records), "source": self._task_query_meta.get("source", "TaskManager.recentTask"),
+                    **self._task_query_meta,
+                })
+            if not steps.failed("logs.history"):
+                collection_log.append(log_collection)
 
-            capabilities = self._probe_capabilities(
+            capability_start_guard = resource_guard.begin_step()
+            capabilities = steps.run("capability.probe", lambda: self._probe_capabilities(
                 content,
                 hosts,
                 datastores[:1],
@@ -303,27 +542,57 @@ class PyVmomiDeepCollector:
                 log_records,
                 task_history_status="not_requested" if task_guard else None,
                 resource_guard=resource_guard,
-            )
+            ), lambda: CapabilityMatrix(probed_at_utc=created_at))
             storage_policy_log = next((item for item in reversed(collection_log) if item.get("action") == "storage.policy.compliance"), {})
-            capabilities.capabilities.append(self._storage_policy_capability(storage_policy_records, len(vms), storage_policy_log))
-            capabilities.capabilities.append(self._guest_os_support_capability(guest_os_support_records, len(vms), guest_os_support_log))
             hardware_compatibility_log = next((item for item in reversed(collection_log) if item.get("action") == "hardware.compatibility"), {})
-            capabilities.capabilities.append(self._hardware_compatibility_capability(hardware_compatibility_records, len(hosts), hardware_compatibility_log))
+            capability_producers = (
+                ("storage.policy.capability",
+                 lambda: self._storage_policy_capability(storage_policy_records, len(vms), storage_policy_log)),
+                ("vm.guest_os_support.capability",
+                 lambda: self._guest_os_support_capability(guest_os_support_records, len(vms), guest_os_support_log)),
+                ("hardware.compatibility.capability",
+                 lambda: self._hardware_compatibility_capability(
+                     hardware_compatibility_records, len(hosts), hardware_compatibility_log
+                 )),
+            )
+            for action, producer in capability_producers:
+                capability = steps.run(action, producer, lambda: None)
+                if capability is not None:
+                    capabilities.capabilities.append(capability)
             capability_guard = next((item for item in capabilities.capabilities if item.detected_via == "resource_guard" and item.status == CapabilityStatus.NOT_REQUESTED), None)
-            if capability_guard:
-                collection_log.append({"action": "capability.probe", "status": "not_requested", "reason": (capability_guard.detail or {}).get("reason")})
-            perf_guard = resource_guard()
-            perf_records = [] if perf_guard else self._collect_daily_perf(content, datastores[:1], dataset_id, created_at, policy, resource_guard=resource_guard)
-            perf_guard = perf_guard or resource_guard()
+            if capability_start_guard or capability_guard or (not steps.failed("capability.probe") and resource_guard()):
+                collection_log.append({
+                    "action": "capability.probe", "status": "not_requested" if capability_start_guard else "partial",
+                    "reason": capability_start_guard or resource_guard(),
+                })
+            perf_start_guard = resource_guard.begin_step()
+            perf_records = steps.run(
+                "performance.daily",
+                lambda: self._collect_daily_perf(
+                    content, datastores[:1], dataset_id, created_at, policy,
+                    resource_guard=resource_guard,
+                ),
+                list, skip_reason=perf_start_guard,
+            )
+            perf_guard = perf_start_guard or resource_guard()
             records.extend(perf_records)
-            collection_log.append({"action": "performance.daily", "status": "skipped_resource_guard" if perf_guard else "ok", "reason": perf_guard, "record_count": len(perf_records)})
-            perf_guard = resource_guard()
+            if not steps.failed("performance.daily"):
+                collection_log.append({
+                    "action": "performance.daily",
+                    "status": ("partial" if perf_records else "skipped_resource_guard") if perf_guard else "ok",
+                    "reason": perf_guard, "record_count": len(perf_records),
+                    **getattr(self, "_daily_performance_batch_meta", {}),
+                })
+            perf_guard = resource_guard.begin_step()
             if perf_guard:
+                progress.skipped("performance.enhanced")
                 enhanced_records = []
                 enhanced_capabilities = [Capability(id=cap_id, name=label, status=CapabilityStatus.NOT_REQUESTED, profile="enhanced", detected_via="resource_guard", detail={"reason": perf_guard, "rss_bytes": resource_monitor.latest_sample().get("rss_bytes"), "memory_limit_mb": policy.resource_memory_limit_mb, "cpu_percent_of_one_core": resource_monitor.latest_sample().get("cpu_percent_of_one_core"), "cpu_limit_percent": policy.resource_cpu_limit_percent}) for cap_id, label in (("enhanced.perf.cpu", "CPU Enhanced"), ("enhanced.perf.memory", "Memory Enhanced"), ("enhanced.perf.storage", "Storage Enhanced"), ("enhanced.perf.network", "Network Enhanced"))]
                 collection_log.append({"action": "performance.enhanced", "status": "skipped_resource_guard", "reason": perf_guard})
             else:
-                enhanced_records, enhanced_capabilities = self._collect_enhanced_perf_records(
+                enhanced_records, enhanced_capabilities = steps.run(
+                    "performance.enhanced",
+                    lambda: self._collect_enhanced_perf_records(
                     content,
                     hosts[: policy.max_entities],
                     datastores[: policy.max_entities],
@@ -331,17 +600,48 @@ class PyVmomiDeepCollector:
                     created_at,
                     policy,
                     resource_guard=resource_guard,
+                    vms=vms[:policy.max_entities],
+                    ),
+                    lambda: ([], []),
                 )
-                unrequested_capability = next((item for item in enhanced_capabilities if item.status == CapabilityStatus.NOT_REQUESTED and item.detected_via in {"resource_guard", "cancel_requested"}), None)
-                collection_log.append({"action": "performance.enhanced", "status": "not_requested" if unrequested_capability else "ok", "reason": (unrequested_capability.detail or {}).get("reason") if unrequested_capability else None, "record_count": len(enhanced_records)})
+                perf_stop = resource_guard()
+                if not steps.failed("performance.enhanced"):
+                    collection_log.append({
+                        "action": "performance.enhanced",
+                        "status": ("partial" if enhanced_records else "not_requested") if perf_stop else "ok",
+                        "reason": perf_stop,
+                        "record_count": len(enhanced_records),
+                        **getattr(self, "_performance_batch_meta", {}),
+                    })
             records.extend(enhanced_records)
             capabilities.capabilities.extend(enhanced_capabilities)
             host_object_aliases = {
                 str(getattr(host, "_moId")): self._entity(host, "HostSystem").stable_id
-                for host in hosts
-                if getattr(host, "_moId", None)
-            }
-            correlate_log_records(log_records, events, [*task_records, *perf_records, *enhanced_records], window_seconds=policy.correlation_window_seconds, object_id_aliases=host_object_aliases, event_rule_ids=self._event_rule_ids_by_identity)
+                for host in hosts if getattr(host, "_moId", None)
+            } if not resource_guard() else {}
+            correlation_events = steps.run(
+                "event.references",
+                lambda: correlation_samples(
+                    events, raw_events, self._event_sample, self._event_rule_ids_by_identity, analysis_inputs=overflow_events,
+                ),
+                list,
+            )
+            steps.run(
+                "evidence.correlation",
+                lambda: correlate_log_records(
+                    log_records, correlation_events, [*task_records, *perf_records, *enhanced_records],
+                    window_seconds=policy.correlation_window_seconds,
+                    object_id_aliases=host_object_aliases,
+                    event_rule_ids=self._event_rule_ids_by_identity,
+                ),
+                lambda: None,
+            )
+            if getattr(content, "rootFolder", None) is not None:
+                from vstacklens.deep.historical_presence import collect_alarm_snapshot
+
+                records.extend(collect_records_phase(
+                    "alarm.current", lambda: collect_alarm_snapshot(self, content, dataset_id, created_at, resource_guard),
+                ))
             peak_resource = resource_monitor.stop()
             collection_log.extend({"action": "api.error", "status": item["category"], "failure_details": item} for item in self._api_diagnostics)
             resource_log = self._resource_collection_log(resource_before, self._resource_snapshot(), time.perf_counter() - resource_started, policy, peak=peak_resource)
@@ -357,9 +657,14 @@ class PyVmomiDeepCollector:
                 mode="real_read_only",
                 target=target_info,
                 scope=scope,
-                time_windows={"logs": {"requested_days": policy.log_collection_days}, "event": {"requested_days": policy.event_history_days}, "perf": {"requested_days": policy.history_days}},
+                time_windows={
+                    "logs": {"requested_days": None, "scope": "current_retained_files"},
+                    "event": {"requested_days": policy.event_history_days},
+                    "perf": {"requested_days": policy.history_days},
+                },
                 anonymization={"enabled": False, "profile": "local_only", "map_location": "not_exported"},
-                impact={"profile": policy.impact_level, "budget_seconds": policy.budget_seconds, "degraded": session_degraded},
+                impact={"profile": policy.impact_level, "budget_seconds": policy.budget_seconds, "degraded": session_degraded,
+                        "collection_start_utc": self._collection_start_utc, "collection_end_utc": now_utc_iso()},
                 collection_status={"planned": len(records), "ok": len(records), "degraded": degraded_actions, "failed": len(self._api_diagnostics)},
                 analysis_policy=self._analysis_policy,
             )
@@ -367,13 +672,15 @@ class PyVmomiDeepCollector:
                 manifest=manifest,
                 capability=capabilities,
                 records=records,
+                raw_events=raw_events,
+                event_analysis_inputs=overflow_events,
                 collection_log=collection_log,
             )
         finally:
             try:
                 resource_monitor.stop()
             finally:
-                Disconnect(service_instance)
+                steps.run("connection.disconnect", lambda: Disconnect(service_instance), lambda: None)
 
     def _connection_failure_dataset(
         self,
@@ -383,15 +690,17 @@ class PyVmomiDeepCollector:
         resource_before: dict[str, Any],
         resource_started: float,
         resource_monitor: LocalResourceMonitor,
-        error: Exception,
+        error: Exception | None,
         *,
         failure_action: str,
         failure_started: str,
         collection_log: list[dict[str, Any]] | None = None,
+        stop_reason: str | None = None,
     ) -> DeepDataset:
-        details = self._error_details(error, failure_action)
-        error_name = details["error_type"]
-        failure_status = details["category"]
+        details = self._error_details(error, failure_action) if error is not None else None
+        error_name = details["error_type"] if details else None
+        failure_status = stop_reason or (details["category"] if details else "unavailable")
+        connection_status = "not_requested" if stop_reason else failure_status
         finished = now_utc_iso()
         entity = self._environment_entity()
         log_records = normalize_powercli_logs(
@@ -444,11 +753,16 @@ class PyVmomiDeepCollector:
             "budget_limited_count": 0,
         }
         prior_log = list(collection_log or [])
-        prior_log.append({"action": failure_action, "status": failure_status, "source": "pyVim.connect.SmartConnect" if failure_action == "connection" else "ServiceInstance.RetrieveContent", "started_at": failure_started, "finished_at": finished, "error_type": error_name, "failure_details": details})
+        prior_log.append({
+            "action": failure_action, "status": connection_status, "reason": failure_status,
+            "source": "pyVim.connect.SmartConnect" if failure_action == "connection" else "ServiceInstance.RetrieveContent",
+            "started_at": failure_started, "finished_at": finished, "error_type": error_name, "failure_details": details,
+        })
+        downstream_reason = stop_reason or "vcenter_connection_unavailable"
         prior_log.extend([
-            {"action": "inventory.view", "status": "not_requested", "reason": "vcenter_connection_unavailable", "counts": {"hosts": 0, "vms": 0, "clusters": 0, "datastores": 0}},
-            {"action": "event.history", "status": "not_requested", "reason": "vcenter_connection_unavailable", "record_count": 0},
-            {"action": "task.history", "status": "not_requested", "reason": "vcenter_connection_unavailable", "record_count": 0, "source": "TaskManager.recentTask"},
+            {"action": "inventory.view", "status": "not_requested", "reason": downstream_reason, "counts": {"hosts": 0, "vms": 0, "clusters": 0, "datastores": 0}},
+            {"action": "event.history", "status": "not_requested", "reason": downstream_reason, "record_count": 0},
+            {"action": "task.history", "status": "not_requested", "reason": downstream_reason, "record_count": 0, "source": "TaskManager.recentTask"},
             log_collection,
         ])
         resource_peak = resource_monitor.stop()
@@ -480,10 +794,14 @@ class PyVmomiDeepCollector:
                 mode="real_read_only",
                 target={"vcenter_ref": self.host, "api_version": "unavailable", "vcenter_version": "", "vcenter_build": ""},
                 scope={"hosts": 0, "vms": 0, "clusters": 0, "datastores": 0},
-                time_windows={"logs": {"requested_days": policy.log_collection_days}, "event": {"requested_days": policy.event_history_days}, "perf": {"requested_days": policy.history_days}},
+                time_windows={
+                    "logs": {"requested_days": None, "scope": "current_retained_files"},
+                    "event": {"requested_days": policy.event_history_days},
+                    "perf": {"requested_days": policy.history_days},
+                },
                 anonymization={"enabled": False, "profile": "local_only", "map_location": "not_exported"},
                 impact={"profile": policy.impact_level, "budget_seconds": policy.budget_seconds, "degraded": True},
-                collection_status={"planned": 2, "ok": 1, "degraded": max(1, degraded_actions), "failed": 1},
+                collection_status={"planned": 2, "ok": int(not stop_reason), "degraded": max(1, degraded_actions), "failed": int(details is not None)},
                 analysis_policy=getattr(self, "_analysis_policy", {}),
             ),
             capability=CapabilityMatrix(probed_at_utc=now_utc_iso(), capabilities=capabilities),
@@ -503,7 +821,7 @@ class PyVmomiDeepCollector:
             return {"status": "ok", "cpu_user_sec": float(cpu.user), "cpu_system_sec": float(cpu.system), "rss_bytes": int(process.memory_info().rss), "read_bytes": int(io.read_bytes), "write_bytes": int(io.write_bytes), "network_sent_bytes": int(network.bytes_sent) if network else 0, "network_recv_bytes": int(network.bytes_recv) if network else 0}
         except Exception as exc:  # noqa: BLE001 - resource metrics are optional evidence.
             if os.name != "nt":
-                return {"status": "unavailable", "reason": self._error_details(exc)["error_type"]}
+                return {"status": "unavailable", "reason": type(exc).__name__}
             try:
                 from ctypes import wintypes
 
@@ -543,7 +861,7 @@ class PyVmomiDeepCollector:
                 network_sent, network_recv = PyVmomiDeepCollector._windows_network_bytes() if include_network else (0, 0)
                 return {"status": "ok", "cpu_user_sec": _filetime(user), "cpu_system_sec": _filetime(kernel), "rss_bytes": int(memory.working_set_size), "read_bytes": int(io.read_bytes), "write_bytes": int(io.write_bytes), "network_sent_bytes": network_sent, "network_recv_bytes": network_recv, "source": "Windows native process APIs"}
             except Exception as native_exc:  # noqa: BLE001
-                return {"status": "unavailable", "reason": f"{self._error_details(exc)['error_type']}+{self._error_details(native_exc)['error_type']}"}
+                return {"status": "unavailable", "reason": f"{type(exc).__name__}+{type(native_exc).__name__}"}
 
     @staticmethod
     def _windows_network_bytes() -> tuple[int, int]:
@@ -558,17 +876,33 @@ class PyVmomiDeepCollector:
         return int(payload.get("sent") or 0), int(payload.get("received") or 0)
 
     @staticmethod
-    def _resource_collection_log(before: dict[str, Any], after: dict[str, Any], elapsed_sec: float, policy: DeepCollectionPolicy, peak: dict[str, Any] | None = None) -> dict[str, Any]:
+    def _resource_collection_log(before, after, elapsed_sec, policy, peak=None):
+        output = {
+            "action": "resource.usage", "elapsed_sec": round(elapsed_sec, 3), "budget_sec": policy.budget_seconds,
+            "budget_exceeded": policy.budget_seconds is not None and elapsed_sec > policy.budget_seconds,
+            "memory_limit_mb": policy.resource_memory_limit_mb, "cpu_limit_percent": policy.resource_cpu_limit_percent,
+            "peak": peak or {},
+        }
         if before.get("status") != "ok" or after.get("status") != "ok":
-            return {"action": "resource.usage", "status": "unavailable", "elapsed_sec": round(elapsed_sec, 3), "budget_sec": policy.budget_seconds, "budget_exceeded": elapsed_sec > policy.budget_seconds, "peak": peak or {}, "before": before, "after": after}
-        cpu_sec = (after["cpu_user_sec"] + after["cpu_system_sec"]) - (before["cpu_user_sec"] + before["cpu_system_sec"])
-        return {"action": "resource.usage", "status": "ok", "elapsed_sec": round(elapsed_sec, 3), "budget_sec": policy.budget_seconds, "budget_exceeded": elapsed_sec > policy.budget_seconds, "cpu_sec": round(max(cpu_sec, 0.0), 3), "cpu_percent_of_one_core": round(max(cpu_sec, 0.0) / elapsed_sec * 100, 2) if elapsed_sec > 0 else 0.0, "rss_before_bytes": before["rss_bytes"], "rss_after_bytes": after["rss_bytes"], "rss_delta_bytes": after["rss_bytes"] - before["rss_bytes"], "disk_read_bytes": max(after["read_bytes"] - before["read_bytes"], 0), "disk_write_bytes": max(after["write_bytes"] - before["write_bytes"], 0), "network_sent_bytes": max(after["network_sent_bytes"] - before["network_sent_bytes"], 0), "network_recv_bytes": max(after["network_recv_bytes"] - before["network_recv_bytes"], 0), "network_scope": "system interface byte counters", "peak": peak or {}}
+            return {**output, "status": "unavailable", "before": before, "after": after}
+        cpu = sum(after[key] - before[key] for key in ("cpu_user_sec", "cpu_system_sec"))
+        return {
+            **output, "status": "ok", "cpu_sec": round(max(cpu, 0), 3),
+            "cpu_percent_of_one_core": round(max(cpu, 0) / elapsed_sec * 100, 2) if elapsed_sec > 0 else 0,
+            "rss_before_bytes": before["rss_bytes"], "rss_after_bytes": after["rss_bytes"],
+            "rss_delta_bytes": after["rss_bytes"] - before["rss_bytes"],
+            "disk_read_bytes": max(after["read_bytes"] - before["read_bytes"], 0),
+            "disk_write_bytes": max(after["write_bytes"] - before["write_bytes"], 0),
+            "network_sent_bytes": max(after["network_sent_bytes"] - before["network_sent_bytes"], 0),
+            "network_recv_bytes": max(after["network_recv_bytes"] - before["network_recv_bytes"], 0),
+            "network_scope": "system interface byte counters",
+        }
 
     @staticmethod
     def _resource_guard_status(elapsed_sec: float, sample: dict[str, Any], policy: DeepCollectionPolicy, *, cancelled: bool = False) -> str | None:
         if cancelled:
             return "cancelled"
-        if elapsed_sec >= policy.budget_seconds:
+        if policy.budget_seconds is not None and elapsed_sec >= policy.budget_seconds:
             return "budget_exceeded"
         rss_bytes = sample.get("rss_bytes") if sample.get("status") == "ok" else None
         if rss_bytes is not None and int(rss_bytes) >= int(policy.resource_memory_limit_mb) * 1024 * 1024:
@@ -768,10 +1102,11 @@ class PyVmomiDeepCollector:
 
         pci_collector = PyVmomiPciCollector(self.host, self.username, self.password, self.port, self.ssl_verify)
         result: list[DatasetRecord] = []
-        for host in hosts:
+        for host in self._track_objects("hardware.components", hosts):
             config = getattr(host, "config", None)
             try:
                 devices, warnings = pci_collector._host_devices_with_warnings(host, collected_at)
+                devices = enrich_nic_devices(host, devices)
             except Exception as exc:  # noqa: BLE001 - one host must not abort the deep run.
                 devices, warnings = [], [{"status": self._error_details(exc)["error_type"]}]
             category_counts = {"disk": 0, "hba": 0, "nic": 0}
@@ -835,7 +1170,8 @@ class PyVmomiDeepCollector:
             elif not complete and value.get("record_type") == "device":
                 incomplete_device_count += 1
             incompatible_count += int(finding)
-            record = self._record(dataset_id, collected_at, "hardware", entity, rule_id, value, "hcl_status", finding, summary)
+            record = self._record(dataset_id, collected_at, "hardware", entity, rule_id,
+                                  {**value, "compatibility_scope": "current_release"}, "hcl_status", finding, summary)
             record.source = DeepSource(api="Bundled VCG / HclMatcher", collector="vstacklens.deep.hardware_compatibility", collected_at_utc=collected_at)
             record.raw_pointer = f"hardware/hcl/{entity.stable_id}.ndjson"
             record.window = DeepWindow(start=collected_at, end=collected_at, sample_count=1 if complete else 0, expected_sample_count=1, completeness=1.0 if complete else 0.0)
@@ -1184,55 +1520,12 @@ class PyVmomiDeepCollector:
                 summary["representative_objects"].append({"type": type(entity).__name__, "error": self._error_details(exc)["error_type"]})
         return summary
 
-    def _collect_daily_perf(self, content: Any, datastores: list[Any], dataset_id: str, collected_at: str, policy: DeepCollectionPolicy, *, resource_guard: Callable[[], str | None] | None = None) -> list[DatasetRecord]:
-        perf_manager = getattr(content, "perfManager", None)
-        if perf_manager is None or not datastores:
-            return []
-        if resource_guard and resource_guard():
-            return []
-        datastore = datastores[0]
-        try:
-            available = perf_manager.QueryAvailablePerfMetric(entity=datastore, beginTime=datetime.now(UTC) - timedelta(days=policy.history_days), endTime=datetime.now(UTC)) or []
-        except Exception as exc:
-            self._error_details(exc, "PerformanceManager.QueryAvailablePerfMetric")
-            return []
-        counter_ids = [item for item in available if str(getattr(item, "instance", "") or "") == ""]
-        if not counter_ids:
-            return []
-        query = None
-        for item in counter_ids:
-            counter_id = int(getattr(item, "counterId", -1) or -1)
-            counter = next((candidate for candidate in getattr(perf_manager, "perfCounter", []) or [] if int(getattr(candidate, "key", -2) or -2) == counter_id), None)
-            name = str(getattr(counter, "nameInfo", None) and getattr(getattr(counter, "nameInfo", None), "key", "") or "").lower()
-            if "used" in name or "space" in name:
-                query = (item, counter, name)
-                break
-        if query is None:
-            return []
-        if resource_guard and resource_guard():
-            return []
-        item, counter, name = query
-        try:
-            metric = __import__("pyVmomi").vim.PerformanceManager.MetricId(counterId=int(item.counterId), instance="")
-            spec = __import__("pyVmomi").vim.PerformanceManager.QuerySpec(entity=datastore, metricId=[metric], intervalId=86400, startTime=datetime.now(UTC) - timedelta(days=policy.history_days), endTime=datetime.now(UTC), format="normal")
-            series = perf_manager.QueryPerf(querySpec=[spec]) or []
-        except Exception as exc:
-            self._error_details(exc, "PerformanceManager.QueryPerf")
-            return []
-        records: list[DatasetRecord] = []
-        for result in series:
-            values = list(getattr(result, "value", []) or [])
-            samples = list(getattr(result, "sampleInfo", []) or [])
-            for index, value in enumerate(values):
-                if index >= len(samples):
-                    continue
-                sample_time = getattr(samples[index], "timestamp", None)
-                if sample_time is None:
-                    continue
-                stamp = sample_time.astimezone(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
-                entity = self._entity(datastore, "Datastore")
-                records.append(DatasetRecord(record_id=f"perf-{index}", dataset_id=dataset_id, kind="perf", entity=entity, collected_at_utc=collected_at, source=DeepSource(api="PerformanceManager.QueryPerf", collector="pyvmomi.deep", collected_at_utc=collected_at), selector={"counter": name or "unknown"}, window=DeepWindow(start=stamp, end=stamp, interval_sec=86400, sample_count=1, expected_sample_count=1, completeness=1.0), interval_sec=86400, rollup="average", value=self._json_value(value), unit="counter", raw_pointer=f"perf/{entity.stable_id}.ndjson#{index}", metadata={"rule_id": "CAP-DEEP-001"}))
-        return records
+    def _collect_daily_perf(
+        self, content: Any, datastores: list[Any], dataset_id: str, collected_at: str,
+        policy: DeepCollectionPolicy, *, resource_guard=None,
+    ) -> list[DatasetRecord]:
+        from vstacklens.deep.perf_batch import collect_daily_performance
+        return collect_daily_performance(self, content, datastores, dataset_id, collected_at, policy, resource_guard)
 
     def _collect_enhanced_perf_records(
         self,
@@ -1244,6 +1537,7 @@ class PyVmomiDeepCollector:
         policy: DeepCollectionPolicy,
         *,
         resource_guard: Callable[[], str | None] | None = None,
+        vms: list[Any] | None = None,
     ) -> tuple[list[DatasetRecord], list[Capability]]:
         """Collect bounded representative Enhanced counters as Evidence only.
 
@@ -1279,10 +1573,27 @@ class PyVmomiDeepCollector:
                 for family_id, (label, _keywords) in families.items()
             ]
 
+        from vstacklens.deep.perf_batch import PerformanceBatches
+        from vstacklens.deep.collection_concurrency import VCenterLimiter
+        performance_started = time.monotonic()
+        limiter = getattr(self, "vcenter_limiter", None) or VCenterLimiter(policy.vcenter_concurrency)
+        self.vcenter_limiter = limiter
+        counters = {int(item.key): item for item in getattr(perf_manager, "perfCounter", []) or []}
         selected: dict[str, list[tuple[Any, Any, str, str]]] = {key: [] for key in families}
         matched_entities: dict[str, set[str]] = {key: set() for key in families}
         selected_per_entity: dict[str, dict[str, int]] = {key: {} for key in families}
-        for entity in [*hosts, *datastores]:
+        entity_context: dict[int, tuple[DeepEntity, str, dict[str, Any]]] = {}
+        ready_vms = [vm for vm in vms or [] if is_running(vm)]
+        vm_identities = {id(vm) for vm in ready_vms}
+        targets = [*hosts, *datastores, *ready_vms]
+        def report_performance(done, total, label, **details):
+            self._advance(
+                "performance.enhanced", kind="performance_progress", label=label,
+                completed=done, total=total, completed_objects=done, total_objects=total, **details,
+            )
+
+        for entity_index, entity in enumerate(targets):
+            report_performance(entity_index, len(targets), "准备计数器")
             if self.cancel_requested():
                 return [], not_requested_capabilities("cancelled_during_counter_probe", "cancel_requested")
             stop_reason = resource_guard() if resource_guard else None
@@ -1290,13 +1601,15 @@ class PyVmomiDeepCollector:
                 return [], not_requested_capabilities(stop_reason, "resource_guard")
             entity_id = str(getattr(entity, "_moId", "") or getattr(entity, "name", ""))
             try:
-                available = perf_manager.QueryAvailablePerfMetric(entity=entity, beginTime=datetime.now(UTC) - timedelta(days=1), endTime=datetime.now(UTC)) or []
+                available = limiter.call(lambda: perf_manager.QueryAvailablePerfMetric(
+                    entity=entity, beginTime=datetime.now(UTC) - timedelta(days=1), endTime=datetime.now(UTC)
+                )) or []
             except Exception:
                 continue
             matches: dict[str, list[tuple[Any, str, str]]] = {key: [] for key in families}
             for item in available:
                 counter_id = int(getattr(item, "counterId", -1) or -1)
-                counter = next((candidate for candidate in getattr(perf_manager, "perfCounter", []) or [] if int(getattr(candidate, "key", -2) or -2) == counter_id), None)
+                counter = counters.get(counter_id)
                 if counter is None:
                     continue
                 name_info = getattr(counter, "nameInfo", None)
@@ -1304,6 +1617,10 @@ class PyVmomiDeepCollector:
                 group_info = getattr(counter, "groupInfo", None)
                 group_name = str(getattr(group_info, "key", "") or "").lower()
                 full_name = f"{group_name}.{key_name}".strip(".")
+                if id(entity) in vm_identities and full_name != "cpu.ready":
+                    continue
+                if full_name in {"cpu.ready", "cpu.costop"} and str(getattr(item, "instance", "") or ""):
+                    continue
                 for family_id, (_label, keywords) in families.items():
                     if full_name in keywords:
                         matches[family_id].append((counter, full_name or key_name or "unknown", str(getattr(item, "instance", "") or "")))
@@ -1319,35 +1636,70 @@ class PyVmomiDeepCollector:
                     selected[family_id].append((entity, counter, counter_name, instance))
                     chosen += 1
                 selected_per_entity[family_id][entity_id] = chosen
+            if any(matches.values()):
+                is_vm = id(entity) in vm_identities
+                ref = self._entity(entity, "VirtualMachine" if is_vm else type(entity).__name__)
+                host = getattr(getattr(entity, "runtime", None), "host", None) if is_vm else None
+                host_id = self._entity(host, "HostSystem").stable_id if host else ""
+                basis = {}
+                if any(name in {"cpu.ready", "cpu.costop"} for _counter, name, _instance in matches["enhanced.perf.cpu"]):
+                    basis = scheduling_basis(entity, virtual_machine=is_vm, limit=policy.max_entities)
+                entity_context[id(entity)] = (ref, host_id, basis)
 
+        stop = lambda: "cancelled" if self.cancel_requested() else resource_guard() if resource_guard else None
+        end_time = datetime.now(UTC)
+        requests = [vim.PerformanceManager.QuerySpec(
+            entity=entity, metricId=[vim.PerformanceManager.MetricId(counterId=int(counter.key), instance=instance)],
+            intervalId=300, startTime=end_time - timedelta(days=1), endTime=end_time, format="normal",
+        ) for entries in selected.values() for entity, counter, _name, instance in entries]
+        def batch_progress(done, total, calls):
+            report_performance(
+                done, total, "读取批次", batch_count=calls,
+                detail=f"已取得 {done} 个对象的样本，已处理 {calls} 个请求",
+            )
+
+        batches = PerformanceBatches(
+            perf_manager, limiter=limiter, batch_size=policy.perf_batch_size,
+            concurrency=policy.vcenter_concurrency, stop=stop,
+            progress=batch_progress if self.progress_callback else None,
+        )
+        requested_objects = len({id(spec.entity) for spec in requests})
+        report_performance(0, requested_objects, "读取批次", detail="")
+        batches.preload(requests)
+        if self.progress_callback:
+            read_count = len(batches.sampled_objects)
+            report_performance(
+                read_count, requested_objects, "批量读取结束", batch_count=batches.finished_calls,
+                detail=f"已取得 {read_count} 个对象的样本，已处理 {batches.finished_calls} 个请求", force=True,
+            )
+        self._performance_batch_meta = {**batches.summary(), "total_elapsed_seconds": round(time.monotonic() - performance_started, 3)}
+        stop_reason = stop()
+        if stop_reason:
+            self._advance("performance.enhanced", outcome="partial" if batches.values else "skipped", emit=False)
+        if stop_reason and stop_reason != "memory_limit_exceeded":
+            return [], not_requested_capabilities(stop_reason, "resource_guard")
         records: list[DatasetRecord] = []
         capabilities: list[Capability] = []
         for family_id, (label, _keywords) in families.items():
             if self.cancel_requested():
                 return records, not_requested_capabilities("cancelled_during_performance_query", "cancel_requested")
-            stop_reason = resource_guard() if resource_guard else None
-            if stop_reason:
-                return records, not_requested_capabilities(stop_reason, "resource_guard")
             family_records = 0
             matched = len(selected[family_id])
             sampled_entities: set[str] = set()
             for index, (entity, counter, counter_name, instance) in enumerate(selected[family_id]):
                 if self.cancel_requested():
                     return records, not_requested_capabilities("cancelled_during_performance_query", "cancel_requested")
-                stop_reason = resource_guard() if resource_guard else None
-                if stop_reason:
-                    return records, not_requested_capabilities(stop_reason, "resource_guard")
                 try:
                     metric_id = vim.PerformanceManager.MetricId(counterId=int(getattr(counter, "key", -1) or -1), instance=instance)
                     spec = vim.PerformanceManager.QuerySpec(entity=entity, metricId=[metric_id], intervalId=300, startTime=datetime.now(UTC) - timedelta(days=1), endTime=datetime.now(UTC), format="normal")
-                    series = perf_manager.QueryPerf(querySpec=[spec]) or []
+                    series = batches.lookup(spec)
                 except Exception:
                     continue
                 for result in series:
                     samples = list(getattr(result, "sampleInfo", []) or [])
                     if not samples:
                         continue
-                    entity_ref = self._entity(entity, type(entity).__name__)
+                    entity_ref, host_id, basis = entity_context[id(entity)]
                     for series_index, metric_series in enumerate(list(getattr(result, "value", []) or [])):
                         raw_values = list(getattr(metric_series, "value", []) or [])
                         points = self._enhanced_perf_points(counter_name, raw_values, samples, interval_sec=300)
@@ -1393,8 +1745,20 @@ class PyVmomiDeepCollector:
                                     "enhanced": True,
                                     "family": family_id,
                                     "counter": counter_name,
+                                    "host_id": host_id,
                                     "counter_unit": str(getattr(getattr(counter, "unitInfo", None), "key", "") or ""),
                                     "sample_values": values,
+                                    "sample_timestamps": [
+                                        timestamp.astimezone(UTC).isoformat().replace("+00:00", "Z")
+                                        for timestamp in timestamps
+                                    ],
+                                    **(
+                                        {
+                                            **basis,
+                                            "raw_counter_values": raw_values[:len(samples)],
+                                        }
+                                        if counter_name in {"cpu.ready", "cpu.costop"} else {}
+                                    ),
                                 },
                             )
                         )
@@ -1408,6 +1772,8 @@ class PyVmomiDeepCollector:
                 if matched
                 else CapabilityStatus.UNAVAILABLE
             )
+            if stop_reason:
+                status = CapabilityStatus.LIMITED if family_records else CapabilityStatus.NOT_REQUESTED
             capabilities.append(
                 Capability(
                     id=family_id,
@@ -1417,9 +1783,11 @@ class PyVmomiDeepCollector:
                     detected_via="QueryAvailablePerfMetric + QueryPerf",
                     detail={
                         "matched_counters": matched,
+                        "missing_object_count": max(batches.missing_count(selected[family_id]), len(expected_entities - sampled_entities)),
                         "sample_series": family_records,
                         "entities_with_counters": len(expected_entities),
                         "entities_with_samples": len(sampled_entities),
+                        **({"reason": stop_reason} if stop_reason else {}),
                     },
                 )
             )
@@ -1486,80 +1854,29 @@ class PyVmomiDeepCollector:
         except (TypeError, ValueError):
             return str(value)
 
-    def _bounded_events(self, content: Any, policy: DeepCollectionPolicy, *, should_stop: Callable[[], str | None] | None = None) -> list[Any]:
-        manager = getattr(content, "eventManager", None)
-        if manager is None:
-            self._event_query_meta = {"degraded": True, "reason": "event manager unavailable"}
-            return []
-        if self.cancel_requested():
-            begin = datetime.now(UTC) - timedelta(days=policy.event_history_days)
-            end = datetime.now(UTC)
-            self._event_query_meta = {"degraded": True, "reason": "cancelled_before_event_query", "window_start": begin.replace(microsecond=0).isoformat().replace("+00:00", "Z"), "window_end": end.replace(microsecond=0).isoformat().replace("+00:00", "Z"), "batches": 0, "collector_cap": policy.max_history_records}
-            return []
-        begin = datetime.now(UTC) - timedelta(days=policy.event_history_days)
-        end = datetime.now(UTC)
-        events: list[Any] = []
-        stop_reason = should_stop() if should_stop else None
-        if stop_reason:
-            self._event_query_meta = {"degraded": True, "reason": stop_reason, "window_start": begin.replace(microsecond=0).isoformat().replace("+00:00", "Z"), "window_end": end.replace(microsecond=0).isoformat().replace("+00:00", "Z"), "batches": 0, "collector_cap": policy.max_history_records}
-            return events
-        try:
-            vim = __import__("pyVmomi").vim
-            filter_spec = vim.event.EventFilterSpec(time=vim.event.EventFilterSpec.ByTime(beginTime=begin, endTime=end))
-            collector = manager.CreateCollectorForEvents(filter_spec)
-            batches = 0
-            stopped_early = False
-            try:
-                while len(events) < policy.max_history_records:
-                    if self.cancel_requested():
-                        self._event_query_meta = {"degraded": True, "reason": "cancelled_during_event_query", "window_start": begin.replace(microsecond=0).isoformat().replace("+00:00", "Z"), "window_end": end.replace(microsecond=0).isoformat().replace("+00:00", "Z"), "batches": batches, "collector_cap": policy.max_history_records}
-                        stopped_early = True
-                        break
-                    stop_reason = should_stop() if should_stop else None
-                    if stop_reason:
-                        self._event_query_meta = {"degraded": True, "reason": stop_reason, "window_start": begin.replace(microsecond=0).isoformat().replace("+00:00", "Z"), "window_end": end.replace(microsecond=0).isoformat().replace("+00:00", "Z"), "batches": batches, "collector_cap": policy.max_history_records}
-                        stopped_early = True
-                        break
-                    batch_size = min(1000, policy.max_history_records - len(events))
-                    reader = getattr(collector, "ReadNext", None) or getattr(collector, "readNext", None)
-                    if reader is None:
-                        raise RuntimeError("EventHistoryCollector has no ReadNext method")
-                    batch = list(reader(batch_size) or [])
-                    batches += 1
-                    if not batch:
-                        break
-                    events.extend(batch)
-                    if len(batch) < batch_size:
-                        break
-            finally:
-                destroy = getattr(collector, "DestroyCollector", None) or getattr(collector, "destroyCollector", None)
-                if destroy:
-                    destroy()
-            if not stopped_early:
-                self._event_query_meta = {"degraded": len(events) >= policy.max_history_records, "window_start": begin.replace(microsecond=0).isoformat().replace("+00:00", "Z"), "window_end": end.replace(microsecond=0).isoformat().replace("+00:00", "Z"), "batches": batches, "collector_cap": policy.max_history_records}
-            return events[: policy.max_history_records]
-        except Exception as collector_error:
-            stop_reason = should_stop() if should_stop else None
-            if stop_reason:
-                self._event_query_meta = {"degraded": True, "reason": stop_reason, "window_start": begin.replace(microsecond=0).isoformat().replace("+00:00", "Z"), "window_end": end.replace(microsecond=0).isoformat().replace("+00:00", "Z"), "batches": 0, "collector_cap": policy.max_history_records}
-                return events[: policy.max_history_records]
-            try:
-                filter_spec = vim.event.EventFilterSpec(time=vim.event.EventFilterSpec.ByTime(beginTime=begin, endTime=end))
-                events = list(manager.QueryEvents(filter=filter_spec) or [])[: policy.max_history_records]
-                self._event_query_meta = {"degraded": True, "fallback": "QueryEvents", "reason": type(collector_error).__name__, "window_start": begin.replace(microsecond=0).isoformat().replace("+00:00", "Z"), "window_end": end.replace(microsecond=0).isoformat().replace("+00:00", "Z"), "batches": 1, "collector_cap": policy.max_history_records}
-                return events
-            except Exception as exc:
-                self._event_query_meta = {"degraded": True, "reason": self._error_details(exc, "EventManager")["error_type"], "window_start": begin.replace(microsecond=0).isoformat().replace("+00:00", "Z"), "window_end": end.replace(microsecond=0).isoformat().replace("+00:00", "Z"), "batches": 0, "collector_cap": policy.max_history_records}
-                return []
-            return []
+    def _bounded_events(
+        self, content: Any, policy: DeepCollectionPolicy, *,
+        should_stop: Callable[[], str | None] | None = None,
+    ) -> list[Any]:
+        def reading(counters):
+            oldest = counters["oldest_utc"]
+            date = f"，最早到 {oldest[:10]}（UTC）" if oldest else ""
+            self._advance("event.history", **counters, detail=f"已读 {counters['completed']} 条{date}")
+
+        pack = getattr(self, "_kb_pack", None)
+        events, self._event_query_meta = collect_filtered_events(
+            getattr(content, "eventManager", None), policy,
+            self.cancel_requested, should_stop, self._error_details,
+            progress=reading if self.progress_callback else None,
+            event_type_ids=pack.event_ids if pack and pack.rules else (),
+        )
+        if self._event_query_meta.get("degraded"):
+            self._advance("event.history", outcome="partial" if events else "failed", emit=False)
+        return events
 
     def _history_records(self, events: list[Any], hosts: list[Any], clusters: list[Any], datastores: list[Any], dataset_id: str, collected_at: str, event_meta: dict[str, Any] | None = None, *, vms: list[Any] | None = None, correlation_window_seconds: int = 3600) -> list[DatasetRecord]:
         self._event_rule_ids_by_identity = {}
-        text_items = [(event, (type(event).__name__ + " " + str(getattr(event, "fullFormattedMessage", "") or "")).lower()) for event in events]
-        def token_matches(text: str, token: str) -> bool:
-            pattern = rf"\b{re.escape(token)}\b" if len(token) <= 3 else re.escape(token)
-            return re.search(pattern, text, flags=re.IGNORECASE) is not None
-
+        self._event_query_meta['normal_drs_migration_count'] = sum(normal_drs_migration(item) for item in events)
         groups = {
             "NET-DEEP-001": ["linkstate", "link state", "link down", "link up", "link flap"],
             "NET-DEEP-002": ["network disconnect", "network error", "packet drop", "pnic", "nic error", "link down", "linkstate", "link state", "link flap"],
@@ -1572,35 +1889,6 @@ class PyVmomiDeepCollector:
             "CL-DEEP-006": ["entermaintenance", "enter maintenance", "maintenance mode", "entering maintenance"],
             "CL-DEEP-007": ["alarmstatuschanged", "alarm triggered", "alarm activated", "alarm fired"],
         }
-
-        def event_matches_rule(rule_id: str, tokens: list[str], text: str) -> bool:
-            if not any(token_matches(text, token) for token in tokens):
-                return False
-            if rule_id == "NET-DEEP-002":
-                state_signal = token_matches(text, "linkstate") or token_matches(text, "link state")
-                other_network_signal = any(token_matches(text, token) for token in tokens if token not in {"linkstate", "link state"})
-                link_down = bool(re.search(r"\blink(?:[\s_.:-]*state)?[\s_.:=/-]*(?:is[\s:=/-]*)?down\b", text, flags=re.IGNORECASE))
-                if state_signal and not (other_network_signal or link_down):
-                    return False
-            if rule_id == "COMPUTE-DEEP-001":
-                migration_context = any(token_matches(text, token) for token in ("vmotion", "v motion", "relocatevm", "migration"))
-                failure_state = bool(re.search(r"\b(?:fail(?:ed|ure)?|error|cancelled|canceled|unsuccessful)\b", text, flags=re.IGNORECASE))
-                if not migration_context or not failure_state:
-                    return False
-            if rule_id == "CL-DEEP-002":
-                ha_context = token_matches(text, "ha") or token_matches(text, "high availability")
-                failure_state = bool(re.search(r"\b(?:fail(?:ed|ure)?|error|lost|disconnected|not responding|unable)\b", text, flags=re.IGNORECASE))
-                restart_state = bool(re.search(r"\b(?:restart(?:ed)?|reboot(?:ed)?)\b", text, flags=re.IGNORECASE))
-                explicit_host_loss = bool(re.search(r"\bhost\b.{0,80}\b(?:lost|failed|disconnected|not responding)\b|\b(?:lost|failed|disconnected|not responding)\b.{0,80}\bhost\b", text, flags=re.IGNORECASE))
-                explicit_isolation = bool(re.search(r"\b(?:isolated|isolation (?:occurred|detected|lost|failed)|(?:occurred|detected|lost|failed) isolation)\b", text, flags=re.IGNORECASE))
-                if not (explicit_host_loss or explicit_isolation or (ha_context and (failure_state or restart_state))):
-                    return False
-            if rule_id == "CL-DEEP-007":
-                if not any(token_matches(text, token) for token in ("red", "yellow", "critical", "triggered", "activated", "fired")):
-                    return False
-                if any(token_matches(text, token) for token in ("cleared", "green", "normal", "resolved")):
-                    return False
-            return True
 
         entities_by_moid: dict[str, DeepEntity] = {}
         entities_by_name: dict[str, dict[str, DeepEntity]] = {}
@@ -1618,19 +1906,19 @@ class PyVmomiDeepCollector:
             object_ids, object_names = event_object_references(event)
             resolved = {entities_by_moid[object_id].stable_id: entities_by_moid[object_id] for object_id in object_ids if object_id in entities_by_moid}
             if object_ids:
-                typed_fields = (("host", "host", "HostSystem"), ("vm", "vm", "VirtualMachine"), ("ds", "datastore", "Datastore"), ("net", "network", "Network"), ("dvs", "dvs", "DistributedVirtualSwitch"), ("computeResource", "computeResource", "ComputeResource"), ("datacenter", "datacenter", "Datacenter"), ("tgw", "tgw", "TransitGateway"), ("entity", "entity", "ManagedEntity"))
                 for object_id in object_ids:
                     if object_id in entities_by_moid:
                         continue
                     object_type = None
-                    for argument_name, reference_name, candidate_type in typed_fields:
+                    for argument_name, reference_name, candidate_type in EVENT_REFERENCES:
                         argument = getattr(event, argument_name, None)
                         if argument is None:
                             continue
-                        reference = getattr(argument, reference_name, None) or argument
+                        reference = argument_reference(argument, reference_name)
                         reference_id = getattr(reference, "_moId", None) or getattr(reference, "value", None)
                         if reference_id and str(reference_id).casefold() == object_id:
-                            object_type = candidate_type
+                            ref_type = reference.type_name if isinstance(reference, HistoryReference) else None
+                            object_type = ref_type or candidate_type
                             break
                     event_object_type = getattr(event, "objectType", None)
                     if object_type is None and event_object_type is not None and getattr(event, "objectId", None) and str(getattr(event, "objectId")).casefold() == object_id:
@@ -1647,8 +1935,9 @@ class PyVmomiDeepCollector:
             return []
 
         records: list[DatasetRecord] = []
-        for rule_id, tokens in groups.items():
-            matched = [event for event, text in text_items if event_matches_rule(rule_id, tokens, text)]
+        for rule_index, (rule_id, tokens) in enumerate(groups.items()):
+            self._advance("event.normalize", completed=rule_index, total=len(groups), detail=f"整理 {len(events)} 条事件")
+            matched = [event for event in events if matches_event(rule_id, event)]
             for event in matched:
                 self._event_rule_ids_by_identity.setdefault(id(event), set()).add(rule_id)
             record_kind = "task" if rule_id == "COMPUTE-DEEP-001" else "event"
@@ -1680,11 +1969,12 @@ class PyVmomiDeepCollector:
                 record_suffix = hashlib.sha256(stable_id.encode("utf-8")).hexdigest()[:12]
                 records.append(DatasetRecord(record_id=f"history-{rule_id.lower()}-{record_suffix}", dataset_id=dataset_id, kind=record_kind, entity=entity, collected_at_utc=collected_at, source=DeepSource(api="EventManager.QueryEvents", collector="pyvmomi.deep", collected_at_utc=collected_at), selector={"rule_id": rule_id}, window=DeepWindow(start=(event_meta or {}).get("window_start") or (datetime.now(UTC) - timedelta(days=30)).replace(microsecond=0).isoformat().replace("+00:00", "Z"), end=(event_meta or {}).get("window_end") or collected_at, sample_count=len(grouped_records), expected_sample_count=expected_count, completeness=completeness), value=len(grouped_records), unit="count", raw_pointer=f"events/event.ndjson#{rule_id}/{stable_id}", finding=bool(grouped_records) and rule_id != "NET-DEEP-001", summary=f"真实事件窗口内该对象匹配到 {len(grouped_records)} 条相关事件。" if grouped["object_resolved"] else "真实事件命中规则，但无法唯一解析对象身份。", metadata={"rule_id": rule_id, "event_filter": tokens, "event_samples": event_samples, "entity_scope": "resolved_object" if grouped["object_resolved"] else "unresolved_environment_aggregate", "resolved_object_event_count": len(grouped_records) if grouped["object_resolved"] else 0, "unresolved_object_event_count": 0 if grouped["object_resolved"] else len(grouped_records), "collection_degraded": degraded, "degraded_reason": (event_meta or {}).get("reason") if degraded else None}))
 
+        self._advance("event.normalize", completed=len(groups), total=len(groups), detail="正在核对事件关联")
         correlation_window_seconds = max(1, int(correlation_window_seconds))
         matched_event_indexes: set[int] = set()
         unresolved_event_indexes: set[int] = set()
         occurrences_by_object: dict[str, dict[tuple[int, str], dict[str, Any]]] = {}
-        for event_index, (event, text) in enumerate(text_items):
+        for event_index, event in enumerate(events):
             timestamp = getattr(event, "createdTime", None) or getattr(event, "time", None)
             matched_rule_ids = []
             for rule_id, tokens in groups.items():
@@ -1692,7 +1982,7 @@ class PyVmomiDeepCollector:
                 # Link state failures enter correlation under NET-DEEP-002 instead.
                 if rule_id == "NET-DEEP-001":
                     continue
-                if event_matches_rule(rule_id, tokens, text):
+                if matches_event(rule_id, event):
                     matched_rule_ids.append(rule_id)
             if not matched_rule_ids:
                 continue
@@ -1713,7 +2003,10 @@ class PyVmomiDeepCollector:
             for entity in event_objects.values():
                 object_occurrences = occurrences_by_object.setdefault(entity.stable_id, {})
                 occurrence_key = (event_index, entity.stable_id)
-                occurrence = object_occurrences.setdefault(occurrence_key, {"timestamp": event_time, "entity": entity, "rule_ids": set(), "event_key": event_key, "event_type": type(event).__name__, "message": message})
+                occurrence = object_occurrences.setdefault(occurrence_key, {
+                    "timestamp": event_time, "entity": entity, "rule_ids": set(),
+                    "event_key": event_key, "event_type": event_class(event), "message": message,
+                })
                 occurrence["rule_ids"].update(matched_rule_ids)
 
         event_occurrences = [item for values in occurrences_by_object.values() for item in values.values()]
@@ -1754,8 +2047,9 @@ class PyVmomiDeepCollector:
         host_argument = getattr(event, "host", None)
         host_name = getattr(host_argument, "name", None) or (host_argument if isinstance(host_argument, str) else None)
         return {
-            "timestamp": timestamp.astimezone(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z") if hasattr(timestamp, "astimezone") else None,
-            "event_type": type(event).__name__,
+            "timestamp": timestamp.astimezone(UTC).isoformat().replace("+00:00", "Z") if hasattr(timestamp, "astimezone") else None,
+            "event_type": event_class(event),
+            "event_type_id": str(getattr(event, "eventTypeId", None) or getattr(event, "eventId", "") or ""),
             "event_key": getattr(event, "key", None),
             "entity": next(iter(sorted(object_names)), None),
             "host": str(host_name) if host_name else None,
@@ -1838,7 +2132,7 @@ class PyVmomiDeepCollector:
                 pass
             identities.discard("")
             matches = [credential for credential in credentials if credential.host.strip().casefold() in identities or credential.host_alias.strip().casefold() in identities]
-            distinct = {(item.host.casefold(), item.username, item.password, item.port, item.ssl_verify) for item in matches}
+            distinct = {(item.host.casefold(), item.username, item.password, item.port) for item in matches}
             if len(distinct) == 1 and matches:
                 mapped[moid] = matches[0]
                 used_rows.update(id(item) for item in matches)
@@ -1856,7 +2150,18 @@ class PyVmomiDeepCollector:
             "unmatched_credential_row_count": max(0, len(credentials) - len(used_rows)),
         }
 
-    def _collect_historical_logs(self, content: Any, hosts: list[Any], dataset_id: str, collected_at: str, policy: DeepCollectionPolicy, events: list[Any], *, resource_guard: Callable[[], str | None] | None = None) -> tuple[list[DatasetRecord], dict[str, Any]]:
+    def _collect_historical_logs(
+        self, content: Any, hosts: list[Any], dataset_id: str, collected_at: str,
+        policy: DeepCollectionPolicy, events: list[Any], *, resource_guard=None,
+    ) -> tuple[list[DatasetRecord], dict[str, Any]]:
+        from vstacklens.deep.host_logs import collect_host_logs
+        return collect_host_logs(self, content, hosts, dataset_id, collected_at, policy, events,
+                                 resource_guard=resource_guard)
+
+    def _collect_historical_logs_legacy(
+        self, content: Any, hosts: list[Any], dataset_id: str, collected_at: str,
+        policy: DeepCollectionPolicy, events: list[Any], *, resource_guard=None,
+    ) -> tuple[list[DatasetRecord], dict[str, Any]]:
         from vstacklens.collection.powercli_backend import BackendUnavailable, PowerCliBackend
 
         records: list[DatasetRecord] = []
@@ -1898,24 +2203,74 @@ class PyVmomiDeepCollector:
             root_folder = getattr(content, "rootFolder", None)
             root_moid = str(getattr(root_folder, "_moId", "") or getattr(root_folder, "value", "") or "") if root_folder is not None else ""
             root_missing_privilege = "Global.Diagnostics" if privilege_state is not None and privilege_state.get(root_moid) is False else None
-            global_records, global_attempts, fallback_vcenter = self._read_diagnostic_log_scope(manager, None, self._environment_entity(), VCENTER_LOG_CATEGORIES, dataset_id, collected_at, file_budget=file_budget, byte_budget=primary_byte_budget, max_file_bytes=max_file_bytes, budget_seconds=policy.budget_seconds, resource_guard=resource_guard, preflight_missing_privilege_id=root_missing_privilege)
+            global_budget = scoped_budget(
+                primary_byte_budget, min(max_file_bytes, primary_log_cap // max(1, len(ordered_hosts) + 1))
+            )
+            global_records, global_attempts, fallback_vcenter = self._read_diagnostic_log_scope(
+                manager, None, self._environment_entity(), VCENTER_LOG_CATEGORIES, dataset_id, collected_at,
+                file_budget=file_budget, byte_budget=global_budget, max_file_bytes=max_file_bytes,
+                budget_seconds=policy.budget_seconds, resource_guard=resource_guard,
+                preflight_missing_privilege_id=root_missing_privilege,
+            )
+            settle_budget(primary_byte_budget, global_budget)
             records.extend(global_records)
             attempts.extend(global_attempts)
+            host_budgets = FairLogBudgets(primary_byte_budget, len(ordered_hosts))
             for host in ordered_hosts:
                 entity = self._entity(host, "HostSystem")
                 host_id = str(getattr(host, "_moId", ""))
                 host_missing_privilege = "Global.Diagnostics" if privilege_state is not None and privilege_state.get(host_id) is False else None
-                api_records, api_attempts, retry_categories = self._read_diagnostic_log_scope(manager, host, entity, LOG_CATEGORIES, dataset_id, collected_at, file_budget=file_budget, byte_budget=primary_byte_budget, max_file_bytes=max_file_bytes, budget_seconds=policy.budget_seconds, resource_guard=resource_guard, preflight_missing_privilege_id=host_missing_privilege)
+                host_budget = host_budgets.take()
+                api_records, api_attempts, retry_categories = self._read_diagnostic_log_scope(
+                    manager, host, entity, LOG_CATEGORIES, dataset_id, collected_at,
+                    file_budget=file_budget, byte_budget=host_budget, max_file_bytes=max_file_bytes,
+                    budget_seconds=policy.budget_seconds, resource_guard=resource_guard,
+                    preflight_missing_privilege_id=host_missing_privilege,
+                )
+                host_budgets.settle(host_budget)
                 records.extend(api_records)
                 attempts.extend(api_attempts)
+                attempts.append({
+                    "source": "DeepCollectionPolicy.fair_log_budget",
+                    "scope": entity.stable_id, "status": "allocated",
+                    "allocated_bytes": host_budget["max_bytes"],
+                    "source_bytes_used": host_budget["used_bytes"] + host_budget["probe_bytes"],
+                })
                 if retry_categories:
                     fallback_by_host[host_id] = retry_categories
+            # Reuse unspent shares only for categories that have not been read.
+            for host in ordered_hosts:
+                if budget_remaining(primary_byte_budget) < MAX_LOG_LINE_CHARS:
+                    break
+                entity = self._entity(host, "HostSystem")
+                unread = tuple(dict.fromkeys(
+                    str(record.metadata["log_category"])
+                    for record in records
+                    if record.entity.stable_id == entity.stable_id
+                    and record.metadata.get("log_status") == "total_size_limit_reached"
+                    and not record.metadata.get("source_bytes_read")
+                ))
+                if not unread:
+                    continue
+                extra, extra_attempts, retry = self._read_diagnostic_log_scope(
+                    manager, host, entity, unread, dataset_id, collected_at,
+                    file_budget=file_budget, byte_budget=primary_byte_budget,
+                    max_file_bytes=max_file_bytes, budget_seconds=policy.budget_seconds,
+                    resource_guard=resource_guard,
+                )
+                records.extend(extra)
+                attempts.extend(extra_attempts)
+                host_id = str(getattr(host, "_moId", ""))
+                fallback_by_host[host_id] = list(dict.fromkeys(
+                    fallback_by_host.get(host_id, []) + retry
+                ))
 
         remaining_files = max(0, file_budget["max_files"] - file_budget["attempted"])
         remaining_bytes = max(0, fallback_byte_budget["max_bytes"] - fallback_byte_budget["used_bytes"] - fallback_byte_budget["probe_bytes"])
         selected_by_host: dict[str, list[str]] = {}
         selected_vcenter: list[str] = []
         fallback_not_attempted: dict[str, int] = {}
+        direct_credentials, _mapping = self._map_esxi_log_credentials(ordered_hosts, self.host_log_credentials)
         for category in fallback_vcenter:
             if remaining_files > 0 and remaining_bytes > 0 and max_file_bytes > 0:
                 selected_vcenter.append(category)
@@ -1926,6 +2281,8 @@ class PyVmomiDeepCollector:
                 fallback_not_attempted[status] = fallback_not_attempted.get(status, 0) + 1
         for host in ordered_hosts:
             host_id = str(getattr(host, "_moId", ""))
+            if host_id in direct_credentials:
+                continue
             for category in fallback_by_host.get(host_id, []):
                 if remaining_files > 0 and remaining_bytes > 0 and max_file_bytes > 0:
                     selected_by_host.setdefault(host_id, []).append(category)
@@ -1938,6 +2295,12 @@ class PyVmomiDeepCollector:
             attempts.append({"source": "PowerCLI.Get-Log", "scope": "vcenter+esxi_hosts", "status": "not_attempted", "reason": reason, "category_count": count})
         selected_fallback_count = len(selected_vcenter) + sum(len(categories) for categories in selected_by_host.values())
         fallback_keys = sorted({category for categories in selected_by_host.values() for category in categories})
+        fallback_root_budget = fallback_byte_budget
+        backend_scopes = len(selected_by_host) + bool(selected_vcenter)
+        fallback_scope_count = max(1, backend_scopes + len(direct_credentials))
+        backend_cap = budget_remaining(fallback_root_budget) * backend_scopes // fallback_scope_count
+        fallback_byte_budget = scoped_budget(fallback_root_budget, backend_cap)
+        remaining_bytes = fallback_byte_budget["max_bytes"]
         fallback_stop_reason = resource_guard() if resource_guard else None
         if selected_fallback_count and fallback_stop_reason:
             attempts.append({"source": "resource_guard", "scope": "vcenter+esxi_hosts", "started_at": now_utc_iso(), "finished_at": now_utc_iso(), "status": fallback_stop_reason, "categories": fallback_keys, "vcenter_categories": selected_vcenter})
@@ -1954,8 +2317,12 @@ class PyVmomiDeepCollector:
             for host in ordered_hosts:
                 host_id = str(getattr(host, "_moId", ""))
                 add_limited_records(self._entity(host, "HostSystem"), selected_by_host.get(host_id, []), "time_window_seek_not_supported", "DeepCollectionPolicy.time_window")
-        elif selected_fallback_count and time.perf_counter() - self._collection_started_at < policy.budget_seconds:
-            backend = PowerCliBackend(self.host, self.username, self.password, timeout=min(60, policy.budget_seconds), request_timeout=30, retry_attempts=1, cancel_requested=self.cancel_requested, stop_reason=resource_guard)
+        elif selected_fallback_count and (policy.budget_seconds is None or time.perf_counter() - self._collection_started_at < policy.budget_seconds):
+            backend = PowerCliBackend(
+                self.host, self.username, self.password,
+                timeout=min(60, policy.budget_seconds) if policy.budget_seconds is not None else 60,
+                request_timeout=30, retry_attempts=1, cancel_requested=self.cancel_requested, stop_reason=resource_guard,
+            )
             attempt_started = now_utc_iso()
             fallback_hosts = [host for host in ordered_hosts if selected_by_host.get(str(getattr(host, "_moId", "")))]
             try:
@@ -2043,8 +2410,17 @@ class PyVmomiDeepCollector:
                     records.extend(normalize_powercli_logs(dataset_id=dataset_id, entity=self._entity(host, "HostSystem"), collected_at=collected_at, payloads=unavailable_log_payloads("budget_exceeded", tuple(categories)), max_file_bytes=max_file_bytes, byte_budget=fallback_byte_budget))
 
         if not selected_fallback_count and not any(item.get("source") == "PowerCLI.Get-Log" for item in attempts):
-            attempts.append({"source": "PowerCLI.Get-Log", "scope": "vcenter+esxi_hosts", "status": "not_attempted", "reason": "no missing or incomplete categories required a fallback read"})
+            attempts.append({
+                "source": "PowerCLI.Get-Log", "scope": "vcenter+esxi_hosts", "status": "not_attempted",
+                "reason": (
+                    "host categories scheduled for authenticated direct ESXi fallback"
+                    if direct_credentials
+                    else "no missing or incomplete categories required a fallback read"
+                ),
+            })
 
+        settle_budget(fallback_root_budget, fallback_byte_budget)
+        fallback_byte_budget = fallback_root_budget
         direct_log_records, direct_log_attempts = self._collect_direct_esxi_log_fallback(
             ordered_hosts,
             records,
@@ -2097,23 +2473,50 @@ class PyVmomiDeepCollector:
     ) -> tuple[list[DatasetRecord], list[dict[str, Any]]]:
         direct_records: list[DatasetRecord] = []
         attempts: list[dict[str, Any]] = []
+
+        def credential_gaps(unmapped_hosts: list[Any]) -> None:
+            for host in unmapped_hosts:
+                entity = self._entity(host, "HostSystem")
+                complete = {
+                    record.metadata.get("log_category")
+                    for record in existing_records
+                    if record.entity.stable_id == entity.stable_id
+                    and record.metadata.get("log_status") in {"ok", "empty"}
+                    and not record.metadata.get("truncated")
+                }
+                payloads = [{
+                    "key": category, "status": "credentials_required",
+                    "reason": "esxi_credentials_required", "lines": [],
+                    "source": "DirectESXi.credentials",
+                } for category in LOG_CATEGORIES if category not in complete]
+                direct_records.extend(normalize_powercli_logs(
+                    dataset_id=dataset_id, entity=entity, collected_at=collected_at,
+                    payloads=payloads, max_file_bytes=max_file_bytes, byte_budget=byte_budget,
+                ))
+
         if not self.host_log_credentials:
+            credential_gaps(hosts)
             attempts.append({"source": "workbook.esxi_host_credentials", "scope": "esxi_inventory", "status": "unavailable", "reason": "no per-host credentials supplied"})
             attempts.append({"source": "vim.DiagnosticManager.DirectESXi", "scope": "esxi_hosts", "status": "not_attempted", "reason": "no per-host credentials supplied"})
             return direct_records, attempts
         credential_by_host, mapping_attempt = self._map_esxi_log_credentials(hosts, self.host_log_credentials)
         attempts.append(mapping_attempt)
         if not credential_by_host:
+            credential_gaps(hosts)
             attempts.append({"source": "vim.DiagnosticManager.DirectESXi", "scope": "esxi_hosts", "status": "not_attempted", "reason": "no workbook host credential row mapped to an inventoried host"})
             return direct_records, attempts
 
         from pyVim.connect import Disconnect, SmartConnect
 
         direct_source = "vim.DiagnosticManager.DirectESXi.BrowseDiagnosticLog"
+        shared_byte_budget = byte_budget
+        host_budgets = FairLogBudgets(shared_byte_budget, len(credential_by_host))
         for host in hosts:
+            byte_budget = shared_byte_budget
             host_id = str(getattr(host, "_moId", "") or "")
             credential = credential_by_host.get(host_id)
             if credential is None:
+                credential_gaps([host])
                 continue
             entity = self._entity(host, "HostSystem")
             already_ok = {
@@ -2122,6 +2525,7 @@ class PyVmomiDeepCollector:
                 if record.entity.stable_id == entity.stable_id and record.metadata.get("log_status") in {"ok", "empty"} and not record.metadata.get("truncated")
             }
             categories = tuple(category for category in LOG_CATEGORIES if category not in already_ok)
+            byte_budget = host_budgets.take()
             attempt_scope = f"direct_esxi:{entity.stable_id}"
             started = now_utc_iso()
             if not categories:
@@ -2139,7 +2543,7 @@ class PyVmomiDeepCollector:
                 direct_records.extend(normalize_powercli_logs(dataset_id=dataset_id, entity=entity, collected_at=collected_at, payloads=payloads, max_file_bytes=max_file_bytes, byte_budget=byte_budget))
                 attempts.append({"source": "vim.DiagnosticManager.DirectESXi", "scope": attempt_scope, "started_at": started, "finished_at": now_utc_iso(), "status": stop_reason, "category_count": len(categories)})
                 continue
-            if time.perf_counter() - self._collection_started_at >= policy.budget_seconds:
+            if policy.budget_seconds is not None and time.perf_counter() - self._collection_started_at >= policy.budget_seconds:
                 status = "budget_exceeded"
                 payloads = [{"key": category, "status": status, "reason": status, "lines": [], "source": "DeepCollectionPolicy.resource_guard"} for category in categories]
                 direct_records.extend(normalize_powercli_logs(dataset_id=dataset_id, entity=entity, collected_at=collected_at, payloads=payloads, max_file_bytes=max_file_bytes, byte_budget=byte_budget))
@@ -2153,7 +2557,7 @@ class PyVmomiDeepCollector:
                     user=credential.username,
                     pwd=credential.password,
                     port=credential.port,
-                    sslContext=None if credential.ssl_verify else ssl._create_unverified_context(),  # noqa: SLF001
+                    sslContext=tls_policy.create_ssl_context(),
                     httpConnectionTimeout=30,
                 )
                 direct_content = direct_si.RetrieveContent()
@@ -2206,6 +2610,7 @@ class PyVmomiDeepCollector:
                 direct_records.extend(normalize_powercli_logs(dataset_id=dataset_id, entity=entity, collected_at=collected_at, payloads=payloads, max_file_bytes=max_file_bytes, byte_budget=byte_budget))
                 attempts.append({"source": "vim.DiagnosticManager.DirectESXi", "scope": attempt_scope, "started_at": started, "finished_at": now_utc_iso(), "status": status, "error_type": self._error_details(exc)["error_type"], **({"missing_privilege_id": privilege_id} if privilege_id else {})})
             finally:
+                host_budgets.settle(byte_budget)
                 if direct_si is not None:
                     try:
                         Disconnect(direct_si)
@@ -2223,7 +2628,9 @@ class PyVmomiDeepCollector:
         remaining_total_bytes: int,
         budget_seconds: int,
         resource_guard: Callable[[], str | None] | None,
+        select_signals: bool = False,
     ) -> dict[str, Any]:
+        selection = LogLineSelection() if select_signals else None
         lines: list[str] = []
         source_line_numbers: list[int] = []
         truncation_reasons: set[str] = set()
@@ -2249,7 +2656,7 @@ class PyVmomiDeepCollector:
         while len(lines) < MAX_LOG_LINES_PER_FILE:
             stop_status = resource_guard() if resource_guard else None
             collection_started = getattr(self, "_collection_started_at", None)
-            if not stop_status and collection_started is not None and time.perf_counter() - collection_started >= budget_seconds:
+            if not stop_status and collection_started is not None and budget_seconds is not None and time.perf_counter() - collection_started >= budget_seconds:
                 stop_status = "budget_exceeded"
             if stop_status:
                 truncation_reasons.add(stop_status)
@@ -2263,7 +2670,7 @@ class PyVmomiDeepCollector:
 
             page_start_requested = cursor
             try:
-                kwargs = {"key": descriptor_key, "start": page_start_requested, "lines": MAX_LOG_LINES_PER_PAGE}
+                kwargs = {"key": descriptor_key, "start": page_start_requested, "lines": min(200, MAX_LOG_LINES_PER_PAGE)}
                 if host is not None:
                     kwargs["host"] = host
                 page = manager.BrowseDiagnosticLog(**kwargs)
@@ -2315,11 +2722,12 @@ class PyVmomiDeepCollector:
                     truncation_reasons.add(reason)
                     stop_for_size = True
                 if line:
-                    lines.append(line)
-                    source_line_numbers.append(source_line_number)
                     byte_count += len(encoded)
                     first_line_number = source_line_number if first_line_number is None else first_line_number
                     last_line_number = source_line_number
+                    if selection is None or selection.keep(line, parse_log_line_timestamp(line)):
+                        lines.append(line)
+                        source_line_numbers.append(source_line_number)
                 if stop_for_size:
                     break
                 if len(lines) >= MAX_LOG_LINES_PER_FILE:
@@ -2365,7 +2773,7 @@ class PyVmomiDeepCollector:
             "line_end": last_line_number,
             "page_count": page_count,
             "returned_line_count": returned_line_count,
-            "retained_bytes": byte_count,
+            "retained_bytes": sum(len(line.encode("utf-8")) for line in lines),
             "source_bytes_read": byte_count,
             "truncated": bool(truncation_reasons) or not pagination_complete,
             "truncation_reasons": sorted(truncation_reasons),
@@ -2373,6 +2781,7 @@ class PyVmomiDeepCollector:
             "duplicate_line_count": duplicate_line_count,
             "error_type": error_type,
             "missing_privilege_id": missing_privilege_id,
+            **(selection.summary() if selection else {}),
         }
 
     def _browse_diagnostic_log_window_pages(
@@ -2386,15 +2795,18 @@ class PyVmomiDeepCollector:
         remaining_total_bytes: int,
         budget_seconds: int,
         resource_guard: Callable[[], str | None] | None,
+        select_signals: bool = False,
     ) -> dict[str, Any]:
         """Read backward from the verified log tail and stop once older pages begin."""
         cutoff_utc = cutoff_utc.astimezone(UTC)
         cutoff_epoch = cutoff_utc.timestamp()
+        selection = LogLineSelection() if select_signals else None
         backstep_tolerance_seconds = 5.0
         lines_by_number: dict[int, str] = {}
         source_bytes_read = 0
         retained_bytes = 0
         page_count = 0
+        returned_line_count = 0
         locator_call_count = 0
         scanned_line_count = 0
         out_of_window_line_count = 0
@@ -2426,7 +2838,7 @@ class PyVmomiDeepCollector:
                 "scanned_line_count": 0, "out_of_window_line_count": 0, "unknown_time_line_count": 0,
                 "order_violation_count": 0,
             }
-        if time.perf_counter() - self._collection_started_at >= budget_seconds:
+        if budget_seconds is not None and time.perf_counter() - self._collection_started_at >= budget_seconds:
             return {
                 "status": "budget_exceeded", "reason": "budget_exceeded", "lines": [], "source_line_numbers": [],
                 "truncated": True, "truncation_reasons": ["budget_exceeded"], "page_count": 0,
@@ -2453,11 +2865,13 @@ class PyVmomiDeepCollector:
                     timestamp = parse_log_line_timestamp(value)
                     if timestamp is None:
                         unknown_time_line_count += 1
-                        lines_by_number[number] = value
-                        retained_bytes += encoded_size
+                        if selection is None or selection.keep(value, timestamp):
+                            lines_by_number[number] = value
+                            retained_bytes += encoded_size
                     elif timestamp.timestamp() >= cutoff_epoch:
-                        lines_by_number[number] = value
-                        retained_bytes += encoded_size
+                        if selection is None or selection.keep(value, timestamp):
+                            lines_by_number[number] = value
+                            retained_bytes += encoded_size
                     else:
                         out_of_window_line_count += 1
                     source_bytes_read += encoded_size
@@ -2528,7 +2942,7 @@ class PyVmomiDeepCollector:
         stop_reason: str | None = None
         while cursor >= 1:
             stop_reason = resource_guard() if resource_guard else None
-            if not stop_reason and time.perf_counter() - self._collection_started_at >= budget_seconds:
+            if not stop_reason and budget_seconds is not None and time.perf_counter() - self._collection_started_at >= budget_seconds:
                 stop_reason = "budget_exceeded"
             if stop_reason:
                 truncation_reasons.add(stop_reason)
@@ -2596,8 +3010,9 @@ class PyVmomiDeepCollector:
                 if timestamp is None:
                     unknown_time_line_count += 1
                     page_unknown_count += 1
-                    lines_by_number[source_line_number] = line
-                    retained_bytes += encoded_size
+                    if selection is None or selection.keep(line, timestamp):
+                        lines_by_number[source_line_number] = line
+                        retained_bytes += encoded_size
                     continue
                 stamp = timestamp.timestamp()
                 page_times.append(stamp)
@@ -2606,8 +3021,9 @@ class PyVmomiDeepCollector:
                 page_previous_timestamp = stamp
                 if stamp >= cutoff_epoch:
                     page_recent_count += 1
-                    lines_by_number[source_line_number] = line
-                    retained_bytes += encoded_size
+                    if selection is None or selection.keep(line, timestamp):
+                        lines_by_number[source_line_number] = line
+                        retained_bytes += encoded_size
                 else:
                     page_old_count += 1
                     out_of_window_line_count += 1
@@ -2681,9 +3097,23 @@ class PyVmomiDeepCollector:
             "truncation_reasons": sorted(truncation_reasons),
             **({"error_type": error_type} if error_type else {}),
             **({"missing_privilege_id": missing_privilege_id} if missing_privilege_id else {}),
+            **(selection.summary() if selection else {}),
         }
 
-    def _read_diagnostic_log_scope(self, manager: Any, host: Any | None, entity: DeepEntity, categories: tuple[str, ...], dataset_id: str, collected_at: str, *, file_budget: dict[str, int] | None = None, byte_budget: dict[str, Any] | None = None, max_file_bytes: int = MAX_LOG_FILE_BYTES, budget_seconds: int = 1800, resource_guard: Callable[[], str | None] | None = None, preflight_missing_privilege_id: str | None = None, direct_host_scope: bool = False, attempt_scope: str | None = None) -> tuple[list[DatasetRecord], list[dict[str, Any]], list[str]]:
+    def _read_diagnostic_log_scope(
+        self, manager: Any, host: Any | None, entity: DeepEntity, categories: tuple[str, ...],
+        dataset_id: str, collected_at: str, *, file_budget=None, byte_budget=None,
+        max_file_bytes: int = MAX_LOG_FILE_BYTES, budget_seconds: int | None = 1800,
+        resource_guard=None, preflight_missing_privilege_id=None, direct_host_scope=False,
+        attempt_scope=None, stream_complete=False, shared_seen=None, stream_route=None,
+    ) -> tuple[list[DatasetRecord], list[dict[str, Any]], list[str]]:
+        if stream_complete:
+            from vstacklens.deep.log_stream import read_complete_scope
+            return read_complete_scope(
+                self, manager, host, entity, categories, dataset_id, collected_at,
+                resource_guard=resource_guard, direct_host_scope=direct_host_scope,
+                shared_seen=shared_seen, stream_route=stream_route,
+            )
         file_budget = file_budget if file_budget is not None else {"max_files": MAX_LOG_FILES, "attempted": 0}
         byte_budget = byte_budget if byte_budget is not None else {"max_bytes": MAX_LOG_TOTAL_BYTES, "used_bytes": 0, "probe_bytes": 0}
         scope = attempt_scope or ("vcenter" if host is None else str(getattr(host, "name", "host")))
@@ -2693,6 +3123,7 @@ class PyVmomiDeepCollector:
         started = now_utc_iso()
         stop_reason = resource_guard() if resource_guard else None
         preflight_skipped = False
+        reported_descriptor_count = 0
         if stop_reason:
             query_status = stop_reason
             descriptors = []
@@ -2705,7 +3136,8 @@ class PyVmomiDeepCollector:
         else:
             try:
                 descriptors = list((manager.QueryDescriptions(host=host) if host is not None else manager.QueryDescriptions()) or [])
-                descriptors = descriptors[:max(len(categories) * 4, len(categories))]
+                reported_descriptor_count = len(descriptors)
+                descriptors = descriptors[:512]
                 query_status = "ok"
                 missing_privilege_id = None
             except Exception as exc:  # noqa: BLE001 - permission/interface status is retained per category.
@@ -2728,6 +3160,14 @@ class PyVmomiDeepCollector:
         if attempts:
             attempts[0]["descriptor_category_counts"] = descriptor_category_counts
             attempts[0]["unclassified_descriptor_count"] = descriptor_category_counts.get("unclassified", 0)
+            attempts[0]["descriptors"] = [{
+                "key": str(getattr(item, "key", "") or ""),
+                "file_name": str(getattr(item, "fileName", "") or ""),
+                "creator": str(getattr(item, "creator", "") or ""),
+                "category": log_category_for_descriptor(item, scope=descriptor_scope),
+            } for item in descriptors]
+            attempts[0]["reported_descriptor_count"] = reported_descriptor_count
+            attempts[0]["descriptor_list_truncated"] = reported_descriptor_count > len(descriptors)
         payloads: list[dict[str, Any]] = []
         scope_reserved_bytes = 0
         scope_read_bytes = 0
@@ -2776,6 +3216,7 @@ class PyVmomiDeepCollector:
                     remaining_total_bytes=remaining_total_bytes,
                     budget_seconds=budget_seconds,
                     resource_guard=resource_guard,
+                    select_signals=True,
                 )
             else:
                 page_result = self._browse_diagnostic_log_pages(
@@ -2786,6 +3227,7 @@ class PyVmomiDeepCollector:
                     remaining_total_bytes=remaining_total_bytes,
                     budget_seconds=budget_seconds,
                     resource_guard=resource_guard,
+                    select_signals=True,
                 )
             page_source_bytes = int(page_result.get("source_bytes_read", page_result["retained_bytes"]))
             scope_reserved_bytes += page_source_bytes
@@ -2821,6 +3263,14 @@ class PyVmomiDeepCollector:
                     "unknown_time_line_count": page_result.get("unknown_time_line_count", 0),
                     "source_bytes_read": page_source_bytes,
                     "locator_call_count": page_result.get("locator_call_count", 0),
+                    **{
+                        field: page_result.get(field)
+                        for field in (
+                            "selection_mode", "ordinary_line_count", "ordinary_first_time",
+                            "ordinary_last_time", "window_start", "window_end",
+                        )
+                        if page_result.get(field) is not None
+                    },
                     **({"missing_privilege_id": browse_privilege_id} if browse_privilege_id else {}),
                 }
             )
@@ -2836,7 +3286,7 @@ class PyVmomiDeepCollector:
                 "file_name": file_name,
                 "creator": creator,
                 "page_count": page_result["page_count"],
-                "requested_lines_per_page": MAX_LOG_LINES_PER_PAGE,
+                "requested_lines_per_page": min(200, MAX_LOG_LINES_PER_PAGE),
                 "returned_line_count": page_result["returned_line_count"],
                 "retained_line_count": len(page_result["lines"]),
                 "retained_bytes": page_result["retained_bytes"],
@@ -2879,44 +3329,110 @@ class PyVmomiDeepCollector:
         byte_budget["probe_bytes"] = int(byte_budget.get("probe_bytes", 0)) + max(0, scope_read_bytes - retained_bytes_from_scope)
         return records, attempts, fallback_categories
 
-    def _task_history_records(self, content: Any, dataset_id: str, collected_at: str) -> list[DatasetRecord]:
+    def _task_history_records(
+        self, content: Any, dataset_id: str, collected_at: str, *, policy: DeepCollectionPolicy | None = None,
+        resource_guard: Callable[[], str | None] | None = None,
+        entities: dict[str, DeepEntity] | None = None,
+    ) -> list[DatasetRecord]:
+        self._task_query_meta = {"skipped_count": 0, "parsed_count": 0, "error_types": {}}
         manager = getattr(content, "taskManager", None)
         if manager is None:
             return []
-        try:
-            tasks = list(getattr(manager, "recentTask", []) or [])
-        except Exception:
-            return []
+        from vstacklens.deep.task_collection import collect_tasks
+        from vstacklens.deep.history_records import task_failure_fields, task_method_name
+        from vstacklens.deep.migration_presence import migration_task
+        from vstacklens.deep.task_failures import failure_groups
+        from vstacklens.deep.pyvmomi_types import record_decode_name, recover_history_references
+        policy = policy or DeepCollectionPolicy()
+        def stop():
+            return "cancelled" if self.cancel_requested() else resource_guard() if resource_guard else None
+
+        def reading(counters):
+            self._advance("task.history", **counters, detail=f"已读 {counters['completed']} 条任务")
+
+        tasks, history_meta = collect_tasks(
+            manager, days=policy.event_history_days, limit=policy.max_history_records, stop=stop,
+            progress=reading if self.progress_callback else None,
+        )
+        self._task_query_meta.update(history_meta)
+        retention = history_meta.get("retention", "recentTask")
         failed: list[dict[str, Any]] = []
-        for task in tasks:
-            info = getattr(task, "info", None)
-            state = str(getattr(info, "state", "") or "").lower() if info else ""
-            if state in {"error", "failed", "failure"}:
-                completed = getattr(info, "completeTime", None) or getattr(info, "queueTime", None)
-                timestamp = completed.astimezone(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z") if hasattr(completed, "astimezone") else None
-                failed.append(
-                    {
-                        "name": str(getattr(info, "name", "task") or "task"),
-                        "entity": str(getattr(info, "entityName", "") or ""),
-                        "timestamp": timestamp,
-                    }
-                )
-        by_name: dict[str, list[dict[str, Any]]] = {}
-        buckets: dict[tuple[str, str], list[dict[str, Any]]] = {}
-        for item in failed:
-            name = item["name"]
-            by_name.setdefault(name, []).append(item)
-            if item["timestamp"]:
-                bucket = str(item["timestamp"])[:13] + ":00:00Z"
-                buckets.setdefault((name, bucket), []).append(item)
+        successes: dict[str, dict[str, Any]] = {}
+        entities = entities or {}
+        skipped = parsed = 0
+        error_types: Counter[str] = Counter()
+        for index, task in enumerate(tasks):
+            if retention == "recentTask" and (reason := stop()):
+                history_meta.update(degraded=True, reason=reason, not_read_count=len(tasks) - index)
+                self._task_query_meta.update(history_meta)
+                break
+            try:
+                if retention == "recentTask":
+                    with recover_history_references(self._task_query_meta):
+                        info = getattr(task, "info", task)
+                else:
+                    info = task
+                state = str(getattr(info, "state", "") or "").lower() if info else ""
+                if state == "success":
+                    name = getattr(info, "descriptionId", "") or task_method_name(getattr(info, "name", None))
+                    moid = str(getattr(getattr(info, "entity", None), "_moId", "") or "").casefold()
+                    entity = entities.get(moid)
+                    completed = getattr(info, "completeTime", None)
+                    if migration_task(name) and entity and entity.type == "VirtualMachine" and isinstance(completed, datetime) and completed.tzinfo:
+                        timestamp = completed.astimezone(UTC).isoformat()
+                        prior = successes.get(entity.stable_id)
+                        if prior is None or timestamp > prior["timestamp"]:
+                            successes[entity.stable_id] = {
+                                "entity_id": entity.stable_id, "timestamp": timestamp, "task_key": getattr(info, "key", None),
+                            }
+                if state in {"error", "failed", "failure"}:
+                    completed = getattr(info, "completeTime", None) or getattr(info, "queueTime", None)
+                    timestamp = (
+                        completed.astimezone(UTC).isoformat().replace("+00:00", "Z")
+                        if hasattr(completed, "astimezone") else None
+                    )
+                    moid = str(getattr(getattr(info, "entity", None), "_moId", "") or "").casefold()
+                    entity = entities.get(moid)
+                    failed.append({
+                        "name": task_method_name(getattr(info, "name", None)),
+                        "description_id": str(getattr(info, "descriptionId", "") or ""),
+                        "entity": str(getattr(info, "entityName", "") or (entity.display_ref if entity else "")),
+                        "entity_id": entity.stable_id if entity else f"moid:{moid}" if moid else None,
+                        "entity_type": entity.type if entity else None,
+                        "task_key": getattr(info, "key", None), "timestamp": timestamp,
+                        **task_failure_fields(info),
+                    })
+                parsed += 1
+            except Exception as exc:
+                if isinstance(exc, KeyError):
+                    record_decode_name(self._task_query_meta, exc)
+                skipped += 1
+                error_types[type(exc).__name__] += 1
+                if skipped <= 5:
+                    self._error_details(exc, "task.history.record")
+            if retention == "recentTask":
+                self._advance("task.history", completed=index + 1, total=len(tasks), detail=f"已读取 {parsed} 条任务")
+        skipped += int(history_meta.get("skipped_count") or 0)
+        error_types.update(history_meta.get("skipped_error_types", {}))
+        self._task_query_meta.update(
+            skipped_count=skipped, parsed_count=parsed, error_types=dict(error_types),
+            skipped_error_types=dict(error_types),
+        )
+        self._advance("task.history", outcome="partial" if skipped or history_meta.get("degraded") else None, emit=False)
+        grouped, rejected = failure_groups(failed)
+        buckets = {}
+        for (operation, target), entries in grouped.items():
+            method = entries[0][3]
+            for item, stamp, _, _ in entries:
+                bucket = stamp.replace(minute=0, second=0, microsecond=0).isoformat().replace("+00:00", "Z")
+                buckets.setdefault((operation, target, method, bucket), []).append(item)
         repeated = [
-            {"task_name": name, "count": len(items), "entities": sorted({item["entity"] for item in items if item["entity"]})}
-            for name, items in by_name.items()
-            if len(items) >= TASK_REPEAT_THRESHOLD
+            {"task_name": entries[0][3], "count": len(entries), "entities": [entries[0][0]["entity"]]}
+            for entries in grouped.values() if len(entries) >= TASK_REPEAT_THRESHOLD
         ]
         clusters = [
             {"task_name": name, "window_start": bucket, "count": len(items), "entities": sorted({item["entity"] for item in items if item["entity"]})}
-            for (name, bucket), items in buckets.items()
+            for (_, _, name, bucket), items in buckets.items()
             if len(items) >= TASK_REPEAT_THRESHOLD
         ]
         finding = bool(repeated or clusters)
@@ -2927,7 +3443,37 @@ class PyVmomiDeepCollector:
         else:
             summary = "recentTask 保留窗口内未发现失败任务。"
         entity = self._environment_entity()
-        return [DatasetRecord(record_id="task-history-recent", dataset_id=dataset_id, kind="task", entity=entity, collected_at_utc=collected_at, source=DeepSource(api="TaskManager.recentTask", collector="pyvmomi.deep", collected_at_utc=collected_at), selector={"rule_id": "TASK-DEEP-001"}, window=DeepWindow(start=collected_at, end=collected_at, sample_count=len(tasks), expected_sample_count=len(tasks), completeness=1.0), value={"failed_count": len(failed), "repeated_task_types": repeated, "time_clusters": clusters}, unit="count", raw_pointer="events/task.ndjson#recentTask", finding=finding, summary=summary, metadata={"rule_id": "TASK-DEEP-001", "retention": "recentTask", "repeat_threshold": TASK_REPEAT_THRESHOLD, "failed_tasks": failed})]
+        if retention == "task_history":
+            summary = summary.replace("recentTask 保留窗口", f"最近 {policy.event_history_days} 天任务窗口")
+        if skipped:
+            summary += f"另有 {skipped} 条任务无法读取，未据此判断该部分正常。"
+        return [DatasetRecord(
+            record_id="task-history-recent", dataset_id=dataset_id, kind="task", entity=entity,
+            collected_at_utc=collected_at,
+            source=DeepSource(
+                api=history_meta.get("source", "TaskManager.recentTask"),
+                collector="pyvmomi.deep", collected_at_utc=collected_at
+            ),
+            selector={"rule_id": "TASK-DEEP-001"},
+            window=DeepWindow(
+                start=history_meta["window_start"], end=history_meta["window_end"], sample_count=parsed,
+                expected_sample_count=parsed + skipped, completeness=0.0 if skipped or history_meta.get("degraded") else 1.0,
+            ),
+            value={
+                "failed_count": len(failed), "repeated_task_types": repeated, "time_clusters": clusters,
+                "unidentified_failure_count": rejected["type_or_object_or_time"],
+                "coverage_complete": not skipped and not history_meta.get("degraded"),
+            },
+            unit="count", raw_pointer="events/task.ndjson#recentTask", finding=finding, summary=summary,
+            metadata={
+                "rule_id": "TASK-DEEP-001", "retention": retention,
+                "retention_reason": history_meta.get("retention_reason"),
+                "coverage_complete": not skipped and not history_meta.get("degraded") and retention == "task_history",
+                "repeat_threshold": TASK_REPEAT_THRESHOLD, "failed_tasks": failed,
+                "successful_migrations": list(successes.values()),
+                "skipped_task_count": skipped, "collection_degraded": bool(skipped or history_meta.get("degraded")),
+            },
+        )]
 
     def _certificate_records(self, hosts: list[Any], dataset_id: str, collected_at: str, *, resource_guard: Callable[[], str | None] | None = None) -> list[DatasetRecord]:
         result: list[DatasetRecord] = []
@@ -2943,7 +3489,8 @@ class PyVmomiDeepCollector:
                     not_after = parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
                 except (TypeError, ValueError):
                     status = "unavailable"
-            days = (not_after.date() - datetime.now(UTC).date()).days if not_after else None
+            captured = datetime.fromisoformat(collected_at.replace("Z", "+00:00")).astimezone(UTC)
+            days = (not_after - captured).days if not_after else None
             value = {
                 "certificate_status": status if not not_after else "available",
                 "not_after_utc": not_after.replace(microsecond=0).isoformat().replace("+00:00", "Z") if not_after else None,
@@ -3010,11 +3557,15 @@ class PyVmomiDeepCollector:
             if resource_guard and resource_guard():
                 return None
             try:
-                with socket.create_connection((endpoint, 443), timeout=5):
-                    pass
-                if resource_guard and resource_guard():
-                    return None
-                pem = ssl.get_server_certificate((endpoint, 443), timeout=5)
+                context = tls_policy.create_ssl_context()
+                with socket.create_connection((endpoint, 443), timeout=5) as connection:
+                    if resource_guard and resource_guard():
+                        return None
+                    with context.wrap_socket(connection, server_hostname=endpoint) as channel:
+                        certificate = channel.getpeercert(binary_form=True)
+                if not certificate:
+                    continue
+                pem = ssl.DER_cert_to_PEM_cert(certificate)
                 with tempfile.NamedTemporaryFile("w", suffix=".pem", delete=False, encoding="ascii") as handle:
                     handle.write(pem)
                     cert_path = handle.name
@@ -3031,7 +3582,7 @@ class PyVmomiDeepCollector:
 
     def _snapshot_records(self, vms: list[Any], dataset_id: str, collected_at: str) -> list[DatasetRecord]:
         result: list[DatasetRecord] = []
-        for vm in vms:
+        for vm in self._track_objects("vm.snapshot", vms):
             entity = self._entity(vm, "VirtualMachine")
             snapshots = getattr(getattr(vm, "snapshot", None), "rootSnapshotList", None) or []
             dates = [getattr(item, "createTime", None) for item in self._walk_snapshots(snapshots)]
@@ -3061,7 +3612,7 @@ class PyVmomiDeepCollector:
         resource_guard: Callable[[], str | None] | None = None,
     ) -> list[DatasetRecord]:
         result: list[DatasetRecord] = []
-        for cluster in clusters:
+        for cluster in self._track_objects("cluster.drift", clusters):
             entity = self._entity(cluster, "ClusterComputeResource")
             cluster_hosts = list(getattr(cluster, "host", []) or [])
             fingerprints: list[dict[str, Any]] = []
@@ -3211,8 +3762,12 @@ class PyVmomiDeepCollector:
         resource_guard: Callable[[], str | None] | None = None,
         progress_callback: Callable[[str, int, int], None] | None = None,
         clusters: list[Any] | None = None,
+        vm_identities: dict[str, dict[str, Any]] | None = None,
     ) -> list[DatasetRecord]:
         """Compare each VM Guest OS support level with its current compute resource."""
+        from vstacklens.deep.system_vms import vm_identity
+
+        vm_identities = vm_identities or {}
         cache: dict[tuple[str, str, str], dict[str, Any]] = {}
         browser_cache: dict[tuple[str, str], Any | None] = {}
         resource_scopes: dict[str, dict[str, Any]] = {}
@@ -3507,6 +4062,7 @@ class PyVmomiDeepCollector:
                     "unqueried_host_count": unqueried_host_count,
                 }
             )
+            record.metadata["vm_identity"] = vm_identities.get(entity.stable_id) or vm_identity(vm)
             records.append(record)
             if progress_callback:
                 progress_callback("vm_completed", vm_index, len(vms))
@@ -3563,12 +4119,14 @@ class PyVmomiDeepCollector:
             affects_rules=["VM-DEEP-008"],
         )
 
-    def _vm_hidden_risk_records(self, vms: list[Any], dataset_id: str, collected_at: str) -> list[DatasetRecord]:
+    def _vm_hidden_risk_records(
+        self, vms: list[Any], dataset_id: str, collected_at: str, *, minimum_version: str | None = None,
+    ) -> list[DatasetRecord]:
+        from vstacklens.deep.system_vms import vm_identity
+        from vstacklens.deep.config_grades import vm_resource_state
         result: list[DatasetRecord] = []
-        versions = [str(getattr(getattr(vm, "config", None), "version", "") or "") for vm in vms]
-        version_counts = {version: versions.count(version) for version in set(versions) if version}
-        mainstream_version = max(version_counts, key=version_counts.get) if version_counts else ""
-        for vm in vms:
+        baseline_cache = {}
+        for vm in self._track_objects("vm.hidden_risk", vms):
             entity = self._entity(vm, "VirtualMachine")
             runtime = getattr(vm, "runtime", None)
             connection_state = str(getattr(runtime, "connectionState", "") or "").lower()
@@ -3592,7 +4150,17 @@ class PyVmomiDeepCollector:
             }
             result.append(self._record(dataset_id, collected_at, "config", entity, "VM-DEEP-003", tools_evidence, "state", tools_bad, f"VMware Tools running={tools_status or 'unknown'}; version={tools_version_status or 'unknown'}", not_applicable=power_state not in {"poweredon", "powered_on"} or not (tools_status or tools_version_status)))
             version = str(getattr(getattr(vm, "config", None), "version", "") or "")
-            result.append(self._record(dataset_id, collected_at, "config", entity, "VM-DEEP-004", version, "version", bool(mainstream_version and version and version != mainstream_version), f"virtual hardware version is {version or 'unknown'}; mainstream is {mainstream_version or 'unknown'}", not_applicable=not bool(version or mainstream_version)))
+            baseline = hardware_baseline(vm, baseline_cache, minimum_version)
+            hardware_record = self._record(
+                dataset_id, collected_at, "config", entity, "VM-DEEP-004", version, "version",
+                below_baseline(version, baseline),
+                f"虚拟硬件版本为 {version or '未知'}，基线来源：{baseline['baseline_source']}。",
+            )
+            hardware_record.metadata["hardware_baseline"] = baseline
+            if not baseline["baseline_available"] or version_number(version) is None:
+                hardware_record.window.completeness = 0
+                hardware_record.metadata["coverage_complete"] = False
+            result.append(hardware_record)
             config = getattr(vm, "config", None)
             cpu_allocation = getattr(config, "cpuAllocation", None) if config else None
             memory_allocation = getattr(config, "memoryAllocation", None) if config else None
@@ -3607,6 +4175,9 @@ class PyVmomiDeepCollector:
                 "memory_limit_mb": memory_limit,
                 "cpu_reservation_mhz": cpu_reservation,
                 "memory_reservation_mb": memory_reservation,
+                "vcpu_count": vm_vcpu_count(vm),
+                "memory_configured_mb": getattr(getattr(config, "hardware", None), "memoryMB", None),
+                "is_template": getattr(config, "template", None),
                 "cpu_shares": {
                     "level": str(getattr(cpu_shares, "level", "") or "") if cpu_shares else None,
                     "shares": getattr(cpu_shares, "shares", None) if cpu_shares else None,
@@ -3616,26 +4187,30 @@ class PyVmomiDeepCollector:
                     "shares": getattr(memory_shares, "shares", None) if memory_shares else None,
                 },
             }
-            has_limit = any(isinstance(value, (int, float)) and value >= 0 for value in (cpu_limit, memory_limit))
-            has_custom_shares = any(
-                str(getattr(shares, "level", "") or "").casefold() == "custom"
-                for shares in (cpu_shares, memory_shares)
-                if shares is not None
-            )
-            result.append(self._record(dataset_id, collected_at, "config", entity, "VM-DEEP-005", allocation, "configuration", has_limit or has_custom_shares, "VM CPU or memory reservation, limit, or custom shares require review", not_applicable=config is None))
+            resource_state = vm_resource_state(allocation)
+            applicable = allocation["is_template"] is not True
+            result.append(self._record(dataset_id, collected_at, "config", entity, "VM-DEEP-005", allocation, "configuration",
+                                       applicable and any(resource_state.values()), "已读取虚拟机资源配置", not_applicable=not applicable))
             guest_actual = str(getattr(guest, "guestFullName", "") or "").strip() if guest else ""
             guest_configured = str(getattr(config, "guestFullName", "") or getattr(config, "guestId", "") or "").strip() if config else ""
             tools_running = tools_status == "guesttoolsrunning"
             os_mismatch = bool(guest_actual and guest_configured and tools_running and guest_actual.casefold() != guest_configured.casefold())
             os_evidence = {"configured_guest_os": guest_configured or None, "reported_guest_os": guest_actual or None, "tools_running": tools_running}
-            result.append(self._record(dataset_id, collected_at, "config", entity, "VM-DEEP-007", os_evidence, "guest_os", os_mismatch, "configured and guest-reported operating system do not match" if os_mismatch else "guest OS support evidence captured", not_applicable=not (guest_actual and guest_configured and tools_running)))
+            os_record = self._record(
+                dataset_id, collected_at, "config", entity, "VM-DEEP-007", os_evidence, "guest_os", os_mismatch,
+                "configured and guest-reported operating system do not match" if os_mismatch else "guest OS support evidence captured",
+                not_applicable=not (guest_actual and guest_configured and tools_running),
+            )
+            os_record.metadata["vm_identity"] = vm_identity(vm, guest=guest)
+            result.append(os_record)
         return result
 
     def _cluster_hidden_risk_records(self, clusters: list[Any], dataset_id: str, collected_at: str) -> list[DatasetRecord]:
         result: list[DatasetRecord] = []
-        evc_modes: list[str] = []
-        resource_pool_counts: list[int] = []
-        for cluster in clusters:
+        from vstacklens.deep.host_preflight import field
+
+        missing = object()
+        for cluster in self._track_objects("cluster.hidden_risk", clusters):
             entity = self._entity(cluster, "ClusterComputeResource")
             config = getattr(cluster, "configurationEx", None)
             das = getattr(config, "dasConfig", None) if config else None
@@ -3664,10 +4239,8 @@ class PyVmomiDeepCollector:
                 ha_risk_reasons.append("admission_control_disabled")
             if explicit_heartbeat_issue:
                 ha_risk_reasons.append("user_selected_heartbeat_datastores_below_two")
-            if configured_isolation.casefold() == "none":
-                ha_risk_reasons.append("isolation_response_none")
-            if vm_none_overrides:
-                ha_risk_reasons.append("vm_isolation_response_none")
+            if ha_enabled is True and configured_isolation.casefold() in {"poweroff", "shutdown"}:
+                ha_risk_reasons.append("isolation_response_power_off")
             ha_evidence = {
                 "ha_enabled": ha_enabled,
                 "admission_control": admission,
@@ -3705,19 +4278,24 @@ class PyVmomiDeepCollector:
             result.append(ha_record)
             rules = getattr(config, "rule", []) if config else []
             disabled_rules = sum(1 for rule in rules or [] if getattr(rule, "enabled", None) is False)
-            drs_enabled = bool(getattr(drs, "enabled", False)) if drs else False
-            drs_risk = bool(drs) and (not drs_enabled or disabled_rules > 0)
-            result.append(self._record(dataset_id, collected_at, "config", entity, "CL-DEEP-005", {"enabled": drs_enabled, "disabled_rule_count": disabled_rules}, "configuration", drs_risk, "DRS configuration requires review", not_applicable=not bool(drs)))
-            summary = getattr(cluster, "summary", None)
-            evc_mode = str(getattr(summary, "currentEVCModeKey", "") or getattr(summary, "currentEVCMode", "") or "") if summary else ""
-            if evc_mode:
-                evc_modes.append(evc_mode)
-            pool = getattr(cluster, "resourcePool", None)
-            pool_count = len(getattr(pool, "resourcePool", []) or []) if pool else 0
-            resource_pool_counts.append(pool_count)
-        applicable = bool(evc_modes or resource_pool_counts)
-        inconsistent = len(set(evc_modes)) > 1
-        result.append(self._record(dataset_id, collected_at, "config", self._environment_entity(), "CL-DEEP-008", {"evc_modes": sorted(set(evc_modes)), "resource_pool_counts": resource_pool_counts, "cluster_count": len(clusters)}, "configuration", inconsistent, "EVC modes differ across clusters; Resource Pool summaries recorded for review" if inconsistent else "EVC and Resource Pool summaries captured", not_applicable=not applicable))
+            drs_enabled = field(drs, "enabled")
+            automation = field(drs, "defaultVmBehavior")
+            drs_risk = drs_enabled is False or drs_enabled is True and (automation == "manual" or disabled_rules > 0)
+            result.append(self._record(
+                dataset_id, collected_at, "config", entity, "CL-DEEP-005",
+                {"enabled": drs_enabled, "automation": automation, "disabled_rule_count": disabled_rules},
+                "configuration", drs_risk, "已读取集群 DRS 配置",
+            ))
+            summary = field(cluster, "summary")
+            mode = field(summary, "currentEVCModeKey", field(summary, "currentEVCMode", missing))
+            host_modes = {}
+            for host in field(cluster, "host") or ():
+                host_mode = field(field(host, "summary"), "currentEVCModeKey", missing)
+                host_modes[self._entity(host, "HostSystem").stable_id] = None if host_mode is missing else str(host_mode or "")
+            known = {item for item in host_modes.values() if item is not None}
+            evc = {"evc_modes": sorted(known), "host_evc_modes": host_modes, "evc_enabled": None if mode is missing else bool(mode)}
+            result.append(self._record(dataset_id, collected_at, "config", entity, "CL-DEEP-008", evc, "configuration",
+                                       evc["evc_enabled"] is False or len(known) > 1, "已读取集群与成员主机 EVC 状态"))
         result.append(self._resource_pool_tree_record(clusters, dataset_id, collected_at))
         return result
 
@@ -3938,9 +4516,10 @@ class PyVmomiDeepCollector:
 
     def _storage_hidden_risk_records(self, hosts: list[Any], datastores: list[Any], dataset_id: str, collected_at: str) -> list[DatasetRecord]:
         result: list[DatasetRecord] = []
-        for host in hosts:
+        shared = shared_identifiers(hosts, datastores)
+        for host in self._track_objects("storage.hidden_risk", hosts):
             entity = self._entity(host, "HostSystem")
-            evidence = self._storage_path_evidence(host)
+            evidence = self._storage_path_evidence(host, shared)
             if evidence is None:
                 record = self._record(
                     dataset_id,
@@ -3970,10 +4549,13 @@ class PyVmomiDeepCollector:
                     evidence,
                     "storage_path",
                     False,
-                    "没有发现适用的共享块存储多路径对象；路径冗余检查不适用",
-                    not_applicable=True,
+                    ("没有适用的共享块存储多路径对象；路径冗余检查不适用" if evidence["coverage_complete"]
+                     else "部分设备的共享属性无法确认，缺少设备类型或共享存储映射，不能判为正常"),
+                    not_applicable=bool(evidence["coverage_complete"]),
                 )
                 record.metadata["coverage_complete"] = bool(evidence["coverage_complete"])
+                if not evidence["coverage_complete"]:
+                    record.window.completeness = 0
                 result.append(record)
                 continue
 
@@ -4135,6 +4717,9 @@ class PyVmomiDeepCollector:
                         "major_version": major_version,
                         "extent_count": extent_count,
                         "upgradable": bool(upgradable) if upgradable_ok and upgradable is not None else None,
+                        "extent_device_ids": [
+                            str(identifier) for extent in extents or [] if (identifier := getattr(extent, "diskName", None))
+                        ],
                     }
                     vmfs_detail_complete = bool(version_ok and version and extent_ok and extents is not None)
                     vmfs_detail_count += int(vmfs_detail_complete)
@@ -4679,7 +5264,7 @@ class PyVmomiDeepCollector:
 
     def _hardware_sensor_records(self, hosts: list[Any], dataset_id: str, collected_at: str) -> list[DatasetRecord]:
         result: list[DatasetRecord] = []
-        for host in hosts:
+        for host in self._track_objects("hardware.sensors", hosts):
             sensors = self._hardware_sensor_issues(host)
             entity = self._entity(host, "HostSystem")
             result.append(
@@ -4718,10 +5303,13 @@ class PyVmomiDeepCollector:
             stub = getattr(service_instance, "_stub", None)
             if stub is None:
                 return {"status": "unavailable", "reason": "vSAN API stub unavailable", "supported_metrics": [], "sample_counts": {}}
+            context = tls_policy.create_ssl_context()
             try:
-                mos = vsanapiutils.GetVsanVcMos(stub, version=vsanapiutils.GetLatestVmodlVersion())
+                mos = vsanapiutils.GetVsanVcMos(
+                    stub, context=context, version=vsanapiutils.GetLatestVmodlVersion()
+                )
             except TypeError:
-                mos = vsanapiutils.GetVsanVcMos(stub)
+                mos = vsanapiutils.GetVsanVcMos(stub, context=context)
             manager = mos.get("vsan-performance-manager")
             if manager is None:
                 return {"status": "unavailable", "reason": "vSAN Performance Manager unavailable", "supported_metrics": [], "sample_counts": {}}
@@ -4731,6 +5319,7 @@ class PyVmomiDeepCollector:
             graphs = list(getattr(cluster_entity, "graphs", []) or []) if cluster_entity else []
             supported_metrics: list[str] = []
             graph_labels: dict[str, list[str]] = {}
+            graph_units: dict[str, str] = {}
             for graph in graphs:
                 graph_id = str(getattr(graph, "id", "") or "")
                 if graph_id.endswith(".latency"):
@@ -4744,6 +5333,7 @@ class PyVmomiDeepCollector:
                 if labels:
                     supported_metrics.append(metric_id)
                     graph_labels[metric_id] = labels
+                    graph_units[metric_id] = str(getattr(graph, "unit", "") or "")
             stop_reason = resource_guard() if resource_guard else None
             if stop_reason:
                 return {"status": "not_requested", "reason": stop_reason, "supported_metrics": sorted(set(supported_metrics)), "sample_counts": {}}
@@ -4776,22 +5366,22 @@ class PyVmomiDeepCollector:
                 except Exception as exc:  # noqa: BLE001 - empty or unsupported stats are capability evidence.
                     sample_counts[metric_id] = 0
                     continue
-                values: list[float] = []
-                for entity_metric in output:
-                    for series in getattr(entity_metric, "value", []) or []:
-                        for raw in getattr(series, "value", []) or []:
-                            try:
-                                numeric = float(raw)
-                            except (TypeError, ValueError):
-                                continue
-                            if isfinite(numeric):
-                                values.append(numeric)
+                from vstacklens.deep.vsan_congestion import response_samples
+
+                values, timestamps = response_samples(output)
+                unit = graph_units[metric_id]
+                if metric_id == "vsan.latency":
+                    scale = {"time_ms": 1, "time_us": 0.001, "time_s": 1000, "time_ns": 0.000001}.get(unit)
+                    values = [value * scale for value in values] if scale else values
+                    unit = "millisecond" if scale else "unknown"
                 sample_counts[metric_id] = len(values)
                 if values:
                     records.append(
                         {
                             "metric": metric_id,
                             "values": values,
+                            "timestamps": timestamps, "unit": unit,
+                            "cluster_id": self._entity(cluster, "ClusterComputeResource").stable_id,
                             "start": str(time_range.startTime),
                             "end": str(time_range.endTime),
                         }
@@ -4810,7 +5400,7 @@ class PyVmomiDeepCollector:
         summaries = performance.get("records") or []
         if not summaries or not clusters:
             return []
-        entity = self._entity(clusters[0], "ClusterComputeResource")
+        by_id = {self._entity(cluster, "ClusterComputeResource").stable_id: cluster for cluster in clusters}
         rules = {
             "vsan.latency": ("VSAN-DEEP-006", "millisecond", "TH-STORAGE-LATENCY-HIGH"),
             "vsan.congestion": ("VSAN-DEEP-005", "count", "TH-VSAN-CONGESTION-HIGH"),
@@ -4818,11 +5408,18 @@ class PyVmomiDeepCollector:
         records: list[DatasetRecord] = []
         thresholds = default_threshold_registry()
         for item in summaries:
+            identifier = item.get("cluster_id")
+            cluster = by_id.get(identifier) if identifier else clusters[0] if len(clusters) == 1 else None
+            if cluster is None:
+                performance.setdefault("record_limitations", []).append("性能响应缺少唯一集群身份，未生成定级记录")
+                continue
+            entity = self._entity(cluster, "ClusterComputeResource")
             metric = str(item.get("metric") or "")
             rule_info = rules.get(metric)
             if rule_info is None:
                 continue
             rule_id, unit, threshold_id = rule_info
+            unit = item.get("unit", unit)
             values = [float(value) for value in item.get("values") or []]
             if not values:
                 continue
@@ -4841,9 +5438,13 @@ class PyVmomiDeepCollector:
                     value={"first": values[0], "last": values[-1], "min": min(values), "max": max(values), "average": sum(values) / len(values)},
                     unit=unit,
                     raw_pointer=f"vsan/performance/{metric}.ndjson",
-                    finding=max(values) >= threshold.value,
+                    finding=max(values) >= threshold.value and unit != "unknown",
                     summary=f"vSAN {metric} sample maximum is {max(values):.2f}{unit}",
-                    metadata={"rule_id": rule_id, "metric": metric, "sample_values": values, "threshold_id": threshold_id},
+                    metadata={
+                        "rule_id": rule_id, "metric": metric, "sample_values": values, "threshold_id": threshold_id,
+                        "sample_timestamps": item.get("timestamps"), "cluster_identity_verified": True,
+                        "coverage_complete": unit != "unknown",
+                    },
                 )
             )
         return records
@@ -4885,36 +5486,64 @@ class PyVmomiDeepCollector:
         content: Any | None = None,
         resource_guard: Callable[[], str | None] | None = None,
     ) -> list[DatasetRecord]:
+        from vstacklens.deep.host_preflight import field
+        from vstacklens.deep.uplink_redundancy import (
+            collect_storage_bindings, collect_vmkernel_bindings, switch_service_bindings, switch_vmkernel_usage, vmkernel_portgroup_keys, vsan_network_keys,
+        )
+
         result: list[DatasetRecord] = []
         cluster_by_host: dict[str, str] = {}
+        cluster_scope = {}
         for cluster in clusters or []:
             cluster_id = self._entity(cluster, "ClusterComputeResource").stable_id
-            for host in getattr(cluster, "host", []) or []:
+            members = getattr(cluster, "host", None)
+            enabled = None
+            if not resource_guard or not resource_guard():
+                enabled = field(field(field(cluster, "configurationEx"), "vsanConfigInfo"), "enabled")
+            cluster_scope[cluster_id] = {"host_count": len(members) if isinstance(members, (list, tuple)) else None,
+                                         "vsan_enabled": enabled if type(enabled) is bool else None}
+            for host in members or ():
                 host_moid = str(getattr(host, "_moId", "") or "")
                 if host_moid:
                     cluster_by_host[host_moid] = cluster_id
 
         host_signatures: list[dict[str, Any]] = []
-        for host in hosts:
+        for host in self._track_objects("network.hidden_risk", hosts):
             entity = self._entity(host, "HostSystem")
-            network = getattr(getattr(host, "config", None), "network", None)
+            config = getattr(host, "config", None)
+            network = getattr(config, "network", None)
             switches = self._network_uplink_entries(network)
+            bindings = collect_vmkernel_bindings(host, config, resource_guard=resource_guard) if network is not None else {}
+            storage_notes = []
+            if network is not None and any(type(item["uplink_count"]) is int and item["uplink_count"] < 2 for item in switches):
+                bindings.update(collect_storage_bindings(host, config, resource_guard=resource_guard, diagnostics=storage_notes))
+            storage_sources = list(storage_notes)
+            storage_notes = [note for note in storage_notes if note["status"] != "available"]
+            services = switch_service_bindings(network, bindings)
+            vmkernel_switches, usage_complete = switch_vmkernel_usage(network)
+            for switch in switches:
+                switch["services"] = services.get(switch["key"], [])
+                switch["vmkernel_in_use"] = True if switch["key"] in vmkernel_switches else False if usage_complete else None
+                if storage_notes and switch["vmkernel_in_use"] is not False:
+                    switch["storage_binding_notes"] = storage_notes
             known_switches = [item for item in switches if item["uplink_count"] is not None]
             single_uplink = [item for item in known_switches if item["uplink_count"] < 2]
             unique_uplinks = sorted({pnic for item in known_switches for pnic in item["uplinks"]})
             uplink_value = {
                 "switch_count": len(switches),
                 "known_switch_count": len(known_switches),
+                "uplink_switches": switches,
                 "single_or_zero_uplink_switches": single_uplink,
                 "unknown_uplink_switches": [item for item in switches if item["uplink_count"] is None],
                 "host_unique_uplink_count": len(unique_uplinks),
                 "host_unique_uplinks": unique_uplinks,
+                "storage_binding_sources": storage_sources,
             }
             uplink_finding = bool(single_uplink)
             uplink_summary = (
-                f"{len(single_uplink)} 个 vSwitch/VDS proxy 的已知物理上联少于 2 条"
+                f"{len(single_uplink):,} 个交换机的已知物理上联少于 2 条"
                 if uplink_finding
-                else f"已检查 {len(known_switches)} 个 vSwitch/VDS proxy；没有发现单上联网络"
+                else f"已检查 {len(known_switches):,} 个交换机的物理上联"
             )
             uplink_record = self._record(
                 dataset_id,
@@ -4945,10 +5574,15 @@ class PyVmomiDeepCollector:
                     "host_id": entity.stable_id,
                     "cluster_id": cluster_by_host.get(host_moid),
                     "signature": self._network_signature(network) if network is not None else None,
+                    "vmkernel_bindings": bindings,
+                    "vmkernel_portgroups": vmkernel_portgroup_keys(network),
+                    "vsan_network_keys": vsan_network_keys(network, bindings),
                 }
             )
 
         differences, comparable_property_count, compared_cluster_count, compared_host_count = self._network_signature_differences(host_signatures)
+        raw_difference_count = len(differences)
+        differences = deduplicate_network_differences(differences, host_signatures)
         distributed_network_profiles = self._collect_distributed_network_profiles(content, resource_guard=resource_guard)
         network_hosts = sum(1 for item in host_signatures if item.get("signature") is not None)
         expected_hosts = len(hosts)
@@ -4963,9 +5597,11 @@ class PyVmomiDeepCollector:
                 "same_cluster_count": compared_cluster_count,
                 "comparable_network_property_count": comparable_property_count,
                 "difference_count": len(differences),
+                "raw_difference_count": raw_difference_count,
             },
             "differences": differences,
             "host_signatures": host_signatures,
+            "cluster_scope": cluster_scope,
             "distributed_network_profiles": distributed_network_profiles,
         }
         drift_record = self._record(
@@ -5009,7 +5645,8 @@ class PyVmomiDeepCollector:
             key = str(getattr(switch, "dvsUuid", "") or getattr(switch, "dvsName", "") or getattr(switch, "key", "") or "distributed-vSwitch")
             pnic = getattr(switch, "pnic", None)
             uplinks = sorted({str(item).strip() for item in pnic or [] if str(item).strip()}) if pnic is not None else None
-            result.append({"type": "vDS proxy", "key": key, "uplink_count": len(uplinks) if uplinks is not None else None, "uplinks": uplinks or []})
+            result.append({"type": "vDS", "key": key, "name": str(getattr(switch, "dvsName", "") or ""),
+                           "uplink_count": len(uplinks) if uplinks is not None else None, "uplinks": uplinks or []})
         return sorted(result, key=lambda item: (item["type"], item["key"]))
 
     def _collect_distributed_network_profiles(
@@ -5266,7 +5903,27 @@ class PyVmomiDeepCollector:
                             )
         return differences, comparable_properties, compared_clusters, len(compared_hosts)
 
-    def _thin_provision_records(self, vms: list[Any], datastores: list[Any], dataset_id: str, collected_at: str) -> list[DatasetRecord]:
+    def _thin_provision_records(self, datastores: list[Any], dataset_id: str, collected_at: str) -> list[DatasetRecord]:
+        from vstacklens.deep.config_grades import numeric
+        from vstacklens.deep.host_preflight import field
+
+        threshold = default_threshold_registry().get("TH-THIN-PROVISION-RATIO").value
+        records = []
+        for datastore in datastores:
+            summary = field(datastore, "summary")
+            capacity, free, uncommitted = (numeric(field(summary, name)) for name in ("capacity", "freeSpace", "uncommitted"))
+            ratio = None
+            if capacity and capacity > 0 and free is not None and 0 <= free <= capacity and uncommitted is not None and uncommitted >= 0:
+                ratio = round((capacity - free + uncommitted) / capacity * 100, 2) / 100
+            record = self._record(dataset_id, collected_at, "config", self._entity(datastore, "Datastore"), "STO-DEEP-005",
+                                  ratio, "ratio", ratio is not None and ratio > threshold, "已读取数据存储容量和未提交空间")
+            record.metadata["ratio_basis"] = "committed_and_uncommitted"
+            records.append(record)
+        return records
+
+    @staticmethod
+    def _thin_allocation_ratios(vms: list[Any], datastores: list[Any]) -> list[float]:
+        # Preserve the established historical metric and do not mix two capacity formulas.
         virtual_capacity: dict[str, float] = {}
         for vm in vms:
             vm_datastores = {str(getattr(item, "name", "") or "") for item in getattr(vm, "datastore", []) or []}
@@ -5277,33 +5934,25 @@ class PyVmomiDeepCollector:
                 targets = [datastore_name] if datastore_name else list(vm_datastores) if len(vm_datastores) == 1 else []
                 for name in targets:
                     virtual_capacity[name] = virtual_capacity.get(name, 0.0) + float(getattr(disk, "capacityInKB", 0) or 0)
-        threshold = default_threshold_registry().get("TH-THIN-PROVISION-RATIO").value
-        result: list[DatasetRecord] = []
+        ratios = []
         for datastore in datastores:
             name = str(getattr(datastore, "name", "") or "")
             capacity = float(getattr(getattr(datastore, "summary", None), "capacity", 0) or 0)
             virtual = virtual_capacity.get(name, 0.0) * 1024
-            ratio = virtual / capacity if capacity > 0 else None
-            result.append(self._record(dataset_id, collected_at, "config", self._entity(datastore, "Datastore"), "STO-DEEP-005", ratio, "ratio", bool(ratio is not None and ratio >= threshold), f"virtual to physical capacity ratio is {ratio:.2f}" if ratio is not None else "virtual capacity unavailable", not_applicable=ratio is None))
-        return result
+            if capacity > 0 and isfinite(ratio := virtual / capacity):
+                ratios.append(ratio)
+        return ratios
 
     def _capacity_trend_records(self, vms: list[Any], datastores: list[Any], dataset_id: str, collected_at: str) -> list[DatasetRecord]:
         environment = self._environment_entity()
         records = [self._record(dataset_id, collected_at, "perf", environment, "CAP-DEEP-002", len(vms), "count", False, f"vCenter inventory contains {len(vms)} virtual machines")]
-        ratios: list[float] = []
-        for record in self._thin_provision_records(vms, datastores, dataset_id, collected_at):
-            try:
-                ratio = float(record.value)
-            except (TypeError, ValueError):
-                continue
-            if isfinite(ratio):
-                ratios.append(ratio)
+        ratios = self._thin_allocation_ratios(vms, datastores)
         if ratios:
             average = sum(ratios) / len(ratios)
             records.append(self._record(dataset_id, collected_at, "perf", environment, "CAP-DEEP-003", round(average, 4), "ratio", False, f"average thin provision ratio across {len(ratios)} datastores is {average:.2f}"))
         return records
 
-    def _lifecycle_records(self, content: Any, hosts: list[Any], clusters: list[Any], dataset_id: str, collected_at: str) -> list[DatasetRecord]:
+    def _lifecycle_records(self, content: Any, hosts: list[Any], clusters: list[Any], dataset_id: str, collected_at: str, *, resource_guard=None) -> list[DatasetRecord]:
         result: list[DatasetRecord] = []
         environment = self._environment_entity()
         license_manager = getattr(content, "licenseManager", None)
@@ -5321,7 +5970,7 @@ class PyVmomiDeepCollector:
             collection_status = "unavailable"
             error_type = self._error_details(exc, "LicenseManager.licenses")["error_type"]
 
-        expiry_window_days = int(default_threshold_registry().get("TH-LIFECYCLE-EXPIRY-WINDOW").value)
+        expiry_window_days = int(default_threshold_registry().get("TH-LICENSE-EXPIRY-WINDOW").value)
         license_items: list[dict[str, Any]] = []
         evaluation = False
         expired_or_soon_count = 0
@@ -5411,6 +6060,7 @@ class PyVmomiDeepCollector:
         )
         license_record.metadata.update({"collection_status": collection_status, "coverage_complete": license_coverage_complete})
         result.append(license_record)
+        result.extend(self._assigned_license_records(content, hosts, dataset_id, collected_at, resource_guard))
         for cluster in clusters:
             entity = self._entity(cluster, "ClusterComputeResource")
             versions: list[str] = []
@@ -5425,26 +6075,49 @@ class PyVmomiDeepCollector:
             result.append(self._record(dataset_id, collected_at, "config", entity, "LIFE-DEEP-002", distinct, "version_set", len(distinct) > 1, f"cluster contains {len(distinct)} ESXi version/build combinations", not_applicable=not bool(distinct)))
         return result
 
+    def _assigned_license_records(self, content, hosts, dataset_id, collected_at, resource_guard):
+        from vstacklens.collection.license_state import query_entity_license
+        from vstacklens.deep.host_preflight import field
+
+        instance = str(field(field(content, "about"), "instanceUuid") or "")
+        now = datetime.fromisoformat(collected_at.replace("Z", "+00:00"))
+        targets = [(self._environment_entity(), instance)]
+        targets.extend((self._entity(host, "HostSystem"), str(field(host, "_moId") or "")) for host in hosts)
+        for entity, identifier in targets:
+            if resource_guard and resource_guard():
+                value = {"assignment_status": "unknown", "query_status": "not_requested", "reason": "资源保护线触发，未读取许可证分配。"}
+            else:
+                value = query_entity_license(content, identifier, entity.type, instance, now=now)
+            record = self._record(dataset_id, collected_at, "config", entity, "SEC-DEEP-004", value, "state", False, value.get("reason", ""))
+            record.record_id += "-assigned"
+            record.selector["license_scope"] = "assigned"
+            record.raw_pointer = f"config/config.ndjson#{record.record_id}"
+            record.source = DeepSource(api="LicenseAssignmentManager.QueryAssignedLicenses", collector="pyvmomi.deep.lifecycle", collected_at_utc=collected_at)
+            yield record
+
     def _collect_vsan_management_inventory(
         self,
         service_instance: Any,
         clusters: list[Any],
         vms: list[Any],
+        content: Any = None,
     ) -> dict[str, Any]:
         """Reuse the established standard vSAN collector on this read-only session."""
 
-        from vstacklens.collection.pyvmomi_collector import PyVmomiCollector
+        from vstacklens.deep.vsan_health import CachedVsanHealthCollector, request_health_locale
 
-        collector = PyVmomiCollector(
+        collector = CachedVsanHealthCollector(
             self.host,
             self.username,
             self.password,
             self.port,
             self.ssl_verify,
             timeout=30,
+            locale=request_health_locale(self, content, clusters),
         )
         try:
             result = collector.collect_vsan_management_inventory(service_instance, clusters, vms)
+            result["knowledge_health_checks"] = collector.health_checks
             self._api_diagnostics.extend(result.get("api_diagnostics") or [])
             return result
         except Exception as exc:  # noqa: BLE001 - a vSAN API failure is a capability result.
@@ -5582,120 +6255,8 @@ class PyVmomiDeepCollector:
             metadata={"rule_id": rule_id, "source": source_detail},
         )
 
-    def _storage_path_evidence(self, host: Any) -> dict[str, Any] | None:
-        storage = getattr(getattr(host, "config", None), "storageDevice", None)
-        multipath = getattr(storage, "multipathInfo", None) if storage else None
-        luns = getattr(multipath, "lun", None) if multipath else None
-        if luns is None:
-            return None
-        bad_states = {"dead", "error", "off", "disabled", "lost"}
-        usable_states = {"active", "standby"}
-        local_identifiers: set[str] = set()
-        for item in getattr(storage, "scsiLun", []) or []:
-            if not bool(getattr(item, "localDisk", False)):
-                continue
-            for attribute in ("key", "uuid", "canonicalName", "displayName", "devicePath"):
-                value = str(getattr(item, attribute, "") or "").strip()
-                if value:
-                    local_identifiers.add(value.casefold())
-        target_luns: list[dict[str, Any]] = []
-        issues: list[dict[str, Any]] = []
-        expected_path_count = 0
-        known_path_count = 0
-        unknown_path_count = 0
-        skipped_local_lun_count = 0
-        for lun_index, lun in enumerate(luns or []):
-            raw_lun = getattr(lun, "lun", None)
-            lun_key = str(
-                getattr(lun, "key", None)
-                or getattr(lun, "id", None)
-                or getattr(raw_lun, "key", None)
-                or getattr(raw_lun, "value", None)
-                or getattr(raw_lun, "uuid", None)
-                or getattr(raw_lun, "canonicalName", None)
-                or getattr(raw_lun, "deviceName", None)
-                or f"lun-{lun_index}"
-            )
-            lun_identifiers = {
-                str(getattr(lun, attribute, "") or "").strip().casefold()
-                for attribute in ("key", "id")
-                if getattr(lun, attribute, None)
-            }
-            if raw_lun is not None:
-                lun_identifiers.update(
-                    str(getattr(raw_lun, attribute, "") or "").strip().casefold()
-                    for attribute in ("key", "value", "uuid", "canonicalName", "displayName", "devicePath")
-                    if getattr(raw_lun, attribute, None)
-                )
-            is_local = bool(getattr(raw_lun, "localDisk", False)) or bool(lun_identifiers & local_identifiers)
-            if is_local:
-                skipped_local_lun_count += 1
-                continue
-            raw_paths = getattr(lun, "path", None)
-            if raw_paths is None:
-                unknown_path_count += 1
-                target_luns.append({"lun_ref": lun_key, "status": "path_list_unavailable"})
-                continue
-            paths = list(raw_paths or [])
-            state_counts: Counter[str] = Counter()
-            unknown_states = 0
-            for path in paths:
-                state = str(getattr(path, "pathState", "") or "").casefold()
-                if state and state != "unknown":
-                    state_counts[state] += 1
-                    known_path_count += 1
-                else:
-                    if state:
-                        state_counts[state] += 1
-                    unknown_states += 1
-                    unknown_path_count += 1
-            expected_path_count += len(paths)
-            usable_count = sum(state_counts[state] for state in usable_states)
-            failed_count = sum(state_counts[state] for state in bad_states)
-            row = {
-                "lun_ref": lun_key,
-                "path_count": len(paths),
-                "path_state_counts": dict(sorted(state_counts.items())),
-                "usable_path_count": usable_count,
-                "failed_path_count": failed_count,
-                "unknown_path_count": unknown_states,
-            }
-            if not paths:
-                row["status"] = "no_paths_returned"
-                unknown_path_count += 1
-            elif failed_count or (usable_count < 2 and unknown_states == 0):
-                row["status"] = "redundancy_issue"
-                reasons = []
-                if failed_count:
-                    reasons.append("failed_path")
-                if usable_count < 2:
-                    reasons.append("fewer_than_two_usable_paths")
-                row["risk_reasons"] = reasons
-                issues.append({"lun_ref": lun_key, "usable_path_count": usable_count, "failed_path_count": failed_count, "risk_reasons": reasons})
-            elif unknown_states:
-                row["status"] = "partial_path_state"
-            else:
-                row["status"] = "redundant"
-            target_luns.append(row)
-        coverage_complete = unknown_path_count == 0 and all(
-            item.get("status") not in {"path_list_unavailable", "no_paths_returned", "partial_path_state"}
-            for item in target_luns
-        )
-        return {
-            "scope_status": "evaluated" if target_luns else "no_shared_block_luns",
-            "shared_block_lun_count": len(target_luns),
-            "local_lun_excluded_count": skipped_local_lun_count,
-            "expected_path_count": expected_path_count,
-            "known_path_count": known_path_count,
-            "unknown_path_count": unknown_path_count,
-            "failed_path_count": sum(int(item.get("failed_path_count") or 0) for item in target_luns),
-            "single_or_zero_usable_path_count": sum(1 for item in target_luns if item.get("usable_path_count", 0) < 2),
-            "issues": issues,
-            "target_luns": target_luns,
-            "coverage_complete": coverage_complete,
-            "usable_path_states": sorted(usable_states),
-            "failed_path_states": sorted(bad_states),
-        }
+    def _storage_path_evidence(self, host: Any, shared: dict | None = None) -> dict[str, Any] | None:
+        return storage_path_evidence(host, shared)
 
     def _record(self, dataset_id: str, collected_at: str, kind: str, entity: DeepEntity, rule_id: str, value: Any, unit: str, finding: bool, summary: str, *, not_applicable: bool = False) -> DatasetRecord:
         return DatasetRecord(record_id=f"{rule_id}-{entity.stable_id}", dataset_id=dataset_id, kind=kind, entity=entity, collected_at_utc=collected_at, source=DeepSource(api="pyVmomi", collector="pyvmomi.deep", collected_at_utc=collected_at), selector={"rule_id": rule_id}, window=DeepWindow(start=collected_at, end=collected_at, sample_count=1, expected_sample_count=1, completeness=1.0), value=value, unit=unit, raw_pointer=f"{kind}/{entity.stable_id}.ndjson", finding=finding, summary=summary, metadata={"rule_id": rule_id, "not_applicable": not_applicable})
@@ -5714,7 +6275,15 @@ class PyVmomiDeepCollector:
             result.extend(self._walk_snapshots(getattr(item, "childSnapshotList", []) or []))
         return result
 
-    def _entity(self, obj: Any, object_type: str) -> DeepEntity:
+    def _entity(self, obj: Any, object_type: str, *, allow_remote: bool = True) -> DeepEntity:
+        from vstacklens.deep.identity import canonical_type
+
+        object_type = canonical_type(object_type)
+        if not allow_remote:
+            from pyVmomi import VmomiSupport
+
+            if isinstance(obj, VmomiSupport.ManagedObject):
+                return DeepEntity(type=object_type, stable_id=f"moid:{obj._moId}", display_ref=obj._moId)
         props = getattr(getattr(obj, "config", None), "instanceUuid", None) or getattr(getattr(obj, "config", None), "uuid", None) or getattr(getattr(obj, "summary", None), "url", None)
         name = str(getattr(obj, "name", "unknown") or "unknown")
         stable = str(props or "")

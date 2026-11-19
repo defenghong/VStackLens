@@ -21,6 +21,8 @@ def staged_report(destination: Path):
     try:
         yield stage, destination
         os.rename(stage, destination)
+        from vstacklens.application.artifact_safety import relocate_scan_receipts
+        relocate_scan_receipts(stage, destination)
     finally:
         if stage.exists():
             shutil.rmtree(stage)
@@ -37,3 +39,5 @@ def staged_file(destination: Path, *, secrets: tuple[str, ...] = ()):
         yield stage
         ensure_artifacts_safe([stage], secrets=secrets)
         os.replace(stage, destination)
+        from vstacklens.application.artifact_safety import relocate_scan_receipts
+        relocate_scan_receipts(stage, destination)

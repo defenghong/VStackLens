@@ -45,8 +45,8 @@ def load_registry() -> RuleRegistry:
 
 def test_promoted_rule_copy_is_customer_ready_and_default_count_is_m2b1() -> None:
     registry = load_registry()
-    assert len(registry.rules) == 67
-    assert len(registry.executable_rules) == 67
+    assert len(registry.rules) == 85
+    assert len(registry.executable_rules) == 85
     by_id = {rule.rule_id: rule for rule in registry.rules}
     forbidden = ["目录展示", "后续补齐", "当前版本将该项纳入规则目录", "插件后再进入执行链路"]
     for rule_id in M2A_RULE_IDS | M2B1_RULE_IDS:

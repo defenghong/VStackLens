@@ -1,4 +1,4 @@
-"""Bounded NSX 4.2.3 reads and conservative, evidence-bearing checks.
+"""Bounded NSX reads and conservative, evidence-bearing checks.
 
 Only the static routes below are callable.  The instance's Manager and Policy
 specifications are independent gates; a documentation example is never runtime
@@ -11,7 +11,8 @@ from typing import Any
 
 from .model import finish_module, make_check, make_source, new_module, sanitize_public
 from .certificates import certificate_dates as _certificate_dates
-from .management_scope import alarm_lifecycle_of, mark_management_scope, resolve_scope, select_routes
+from .management_scope import PRODUCT_SCOPE_ID, alarm_lifecycle_of, mark_management_scope, resolve_scope, select_routes
+from .support_lifecycle import general_support
 from .transport import CollectionError, ReadTransport, Route
 
 
@@ -30,6 +31,8 @@ def _route(path, purpose, page=False, parameters=(), timeout=None):
 ROUTES = {
     "manager_spec": _route("/api/v1/spec/openapi/nsx_api.json", "读取本机 Manager OpenAPI 说明", timeout=45),
     "policy_spec": _route("/api/v1/spec/openapi/nsx_policy_api.json", "读取本机 Policy OpenAPI 说明", timeout=45),
+    "legacy_version": Route("/api/1.0/appliance-management/global/info", "识别 NSX for vSphere 版本",
+                            "https://dp-downloads.broadcom.com/api-content/apis/API_NFVA_001/6.3/html/nsxvapi.html"),
     "node": _route("/api/v1/node", "读取本机版本与身份"),
     "cluster": _route("/api/v1/cluster", "读取集群配置与身份"),
     "cluster_status": _route("/api/v1/cluster/status", "读取集群原生状态"),
@@ -49,7 +52,7 @@ ROUTES = {
     "syslog": _route("/api/v1/cluster/{node_id}/node/services/syslog/exporters", "读取日志目标配置", True),
     "syslog_status": _route("/api/v1/cluster/{node_id}/node/services/syslog/status", "读取已有日志服务状态"),
     "services": _route("/api/v1/cluster/{node_id}/node/services", "读取管理服务清单", True),
-    "alarms": _route("/api/v1/alarms", "仅读取既有原生告警", True),
+    "alarms": _route("/api/v1/alarms", "仅读取既有原生告警", True, parameters=("status",)),
     "licenses": _route("/api/v1/licenses", "读取授权类型与容量，输出剔除密钥", True),
     "backup": _route("/api/v1/cluster/backups/overview", "读取已有备份配置与结果"),
     "compute_managers": _route("/api/v1/fabric/compute-managers", "读取登记清单，不连接所登记系统", True),
@@ -93,30 +96,46 @@ ROUTES["bgp_status"] = _route("/policy/api/v1/infra/tier-0s/{gateway_id}/locale-
 
 
 _MATRIX_ROWS = (
-    ("version", "A1 版本、构建、身份与可见范围", "node,cluster,nodes", "版本及稳定身份；成功读取仅证明当前账号可见范围"),
-    ("cluster", "A2 集群与Manager部署成员", "cluster_status,nodes,node_runtime", "原生角色与Manager成员分别判断后保守汇总；Manager设备只计manager_role记录，控制角色配置不充设备数量"),
-    ("services", "A2 Manager关键服务", "services,service_*", "与原生集群健康独立；已核Manager角色的关键服务按生命周期判断，其他停止状态保留适用性复核"),
-    ("resources", "A3 设备内部资源与分区", "node_resources,local_resources,node_runtime", "字段完整仅代表采集完整；无阈值或原生资源健康结论时需按业务基线复核，不由快照断言负载健康"),
-    ("alarms", "A4 NSX原生告警", "alarms", "原生状态、严重程度和建议，不映射P等级"),
-    ("certificates", "A5 管理证书", "nodes,cluster_certificate,certificate_details", "证书有效期与当前UTC比较；不设临近到期天数阈值"),
+    ("version", "A1 版本与构建号", "node", "采用设备版本及已核实的一般支持日期"),
+    ("cluster", "A2 管理集群与节点", "cluster_status,nodes,node_runtime", "原生角色与Manager成员分别判断后保守汇总；Manager设备只计manager_role记录，控制角色配置不充设备数量"),
+    ("services", "A2 Manager 关键服务", "services,service_*", "与原生集群健康独立；已核Manager角色的关键服务按生命周期判断，其他停止状态保留适用性复核"),
+    ("resources", "A3 设备内部资源与分区", "node_resources,local_resources,node_runtime", "CPU、内存达到 85% 为 P2、90% 为 P1。磁盘达到 80% 为 P3、90% 为 P2"),
+    ("alarms", "A4 NSX原生告警", "alarms", "对当前告警按严重程度定级，保留设备原级别"),
+    ("certificates", "A5 管理证书", "nodes,cluster_certificate,certificate_details", "按采集UTC计算剩余天数：30天内P1，90天内P2"),
     ("licenses", "A6 授权、能力与容量", "licenses", "原生过期状态；不输出授权密钥"),
     ("backup", "A7 备份计划与既有结果", "backup", "部署和版本证据限定组件适用性；未知适用性或缺适用结果不作整体正常／完整结论，配置、原生整体状态与各组件历史分别表达"),
     ("dns", "A8 DNS配置", "dns,local_dns,search_domains", "配置不证明解析可用"),
-    ("ntp", "A8 NTP配置与服务", "ntp,ntp_status", "服务运行不证明时间同步或服务器可达"),
+    ("ntp", "A8 NTP配置与服务", "ntp,ntp_status", "分别核对时间服务器设置、服务运行和实际同步情况"),
     ("syslog", "A8 远程日志", "syslog,syslog_status", "配置与本机服务不证明远端收到日志"),
     ("interfaces", "A8 管理网卡", "interfaces,local_interfaces", "逐接口链路状态，不执行主动诊断"),
-    ("vcenter", "B1 vCenter登记与已有状态", "compute_managers,compute_status,compute_state", "独立部署未登记是not_deployed，不是Manager异常"),
-    ("hosts", "B2 ESXi NSX接入", "transport_nodes,transport_status,transport_modules", "部署、组件与管理控制连接原值；不复写ESXi通用资产"),
+    ("vcenter", "B1 vCenter登记与已有状态", "compute_managers,compute_status,compute_state", "读取 NSX 已登记的 vCenter 及连接状态"),
+    ("hosts", "B2 主机传输节点", "transport_nodes,transport_status,transport_modules", "部署、组件与管理控制连接原值；不复写ESXi通用资产"),
     ("uplink_tunnels", "B3 上联与隧道", "transport_nodes,uplink_profile,tunnels,remote_transport_status", "已有端点和两端状态，不发送测试流量"),
     ("segments", "B4 业务网络与端口", "segments,segment_ports,port_status,realized_status", "配置、关联及已有实现状态分别展示"),
-    ("edge", "B5 Edge、集群与冗余", "transport_nodes,transport_status,transport_resources,edge_clusters,edge_cluster_status", "逐节点和组状态，不执行切换、不自设冗余数量标准"),
-    ("gateways", "B6 网关、路由与BGP", "t0,t1,*_interfaces,*_static_routes,bgp_neighbors,bgp_status,*_state", "没有预期路由清单不判断完整正确"),
+    ("edge", "B5 Edge 与集群", "transport_nodes,transport_status,transport_resources,edge_clusters,edge_cluster_status", "逐节点和组状态，不执行切换、不自设冗余数量标准"),
+    ("gateways", "B6 网关、路由与 BGP", "t0,t1,*_interfaces,*_static_routes,bgp_neighbors,bgp_status,*_state", "没有预期路由清单不判断完整正确"),
     ("nat", "B7 NAT规则", "t0_nat,t1_nat,*_nat_rules", "启停、转换地址端口及关联对象；不证明转发成功"),
     ("security", "B8 安全策略与下发状态", "domains,security_policies,security_rules,groups,service_definitions,realized_status,gateway_policies,gateway_rules", "宽泛放行人工复核，不断言错误或建议删除"),
 )
+_RISK_POLICIES = {
+    'version': {'mode': 'lifecycle'}, 'cluster': {'mode': 'cluster'},
+    'services': {'mode': 'services', 'level': 'P2'},
+    'resources': {'mode': 'resources'},
+    'alarms': {'mode': 'alarms'}, 'certificates': {'mode': 'certificate', 'P1_days': 30, 'P2_days': 90},
+    'licenses': {'mode': 'license'}, 'backup': {'mode': 'backup'},
+    'dns': {'mode': 'dns', 'level': 'P3'}, 'ntp': {'mode': 'ntp', 'level': 'P3'}, 'syslog': {'mode': 'syslog'},
+    'interfaces': {'mode': 'interfaces', 'level': 'P2'}, 'vcenter': {'mode': 'runtime', 'level': 'P2'},
+    'hosts': {'mode': 'hosts'},
+    'uplink_tunnels': {'mode': 'tunnels'}, 'segments': {'mode': 'segments', 'level': 'P2'},
+    'edge': {'mode': 'edge'},
+    'gateways': {'mode': 'gateways'},
+    'nat': {'mode': 'display'}, 'security': {'mode': 'security', 'level': 'P3'},
+}
 CHECK_MATRIX = [dict(id="nsx." + key, title=title, data=basis, source=source,
                      version_basis=VERSION_BASIS, judgement_basis=basis,
-                     limitations=BUSINESS_LIMIT if key in {"hosts", "uplink_tunnels", "segments", "edge", "gateways", "nat", "security"} else NO_THRESHOLD,
+                     risk_policy=_RISK_POLICIES[key],
+                     limitations=('CPU 核数和负载均值不用于推算 CPU 使用率。' if key == 'resources' else BUSINESS_LIMIT
+                                  if key in {"hosts", "uplink_tunnels", "segments", "edge", "gateways", "nat", "security"} else NO_THRESHOLD),
                      verification="pending_live_comparison") for key, title, source, basis in _MATRIX_ROWS]
 
 
@@ -230,26 +249,15 @@ class InstanceSpec:
         return False
 
 
-class _SpecDependencySkipped(CollectionError):
-    """A local skip references one original spec failure, never a new request."""
-    def __init__(self, domain, error):
-        super().__init__(error.kind, "本机接口说明读取失败，后续接口未调用；原始错误见coverage.interface_specifications。",
-                         http_status=error.http_status, stage="specification_dependency")
-        self.domain = domain
-
-    def as_dict(self):
-        return {**super().as_dict(), "dependency": "coverage.interface_specifications." + self.domain, "request_attempted": False}
-
-
 class _Collector:
-    def __init__(self, target, credential, transport, *, management=True):
+    def __init__(self, target, credential, transport, *, management=True, inspection_scope=None):
         self.target, self.credential, self.transport = target, credential, transport
         self.module = new_module(target)
-        self.management = management
-        if management:
-            mark_management_scope(self.module)
+        self.scope = resolve_scope("nsx", inspection_scope) if management else None
+        self.product_scope = self.scope is not None and self.scope.scope_id == PRODUCT_SCOPE_ID
+        if self.scope is not None:
+            mark_management_scope(self.module, self.scope.scope_id)
         self.specs = {}
-        self.spec_errors = {}
         self.sources, self.errors = [], []
         self.nodes, self.tns, self.gateways = [], [], []
         self.role_configurations = []
@@ -259,9 +267,10 @@ class _Collector:
         self.tns_available = False
         self.gateways_available = False
         self.transport_node_sources = []
+        self.transport_node_errors = []
         self.gateway_discovery_sources = []
         self.stop_error = None
-        self.version_supported = True
+        self.legacy_product = False
         self.page_budget = 20
         self.record_budget = 2000
         self.record_count = 0
@@ -279,12 +288,11 @@ class _Collector:
             error = CollectionError("invalid_response", "本地解析失败，异常类型：" + type(error).__name__)
         safe = error.as_dict()
         self.errors.append(safe)
-        # Dependency skips share the one retained original download/parse
-        # failure.  A fatal error reused by later checks is also stored once.
-        if not isinstance(error, _SpecDependencySkipped) and error not in self._recorded_errors:
+        if error not in self._recorded_errors:
             self.module["errors"].append(safe)
             self._recorded_errors.add(error)
-        if error.kind in {"authentication", "rate_limit", "budget", "cancelled"}:
+        exhausted_target = error.kind == "budget" and error.http_status is None and error.stage != "pagination"
+        if error.kind in {"authentication", "rate_limit", "cancelled"} or exhausted_target:
             self.stop_error = error
         return error
 
@@ -296,23 +304,23 @@ class _Collector:
         path = route.path
         for name, value in (params or {}).items():
             path = path.replace("{" + name + "}", str(value))
-        source = make_source(path, version_basis=VERSION_BASIS)
+        source = make_source(path, version_basis=route.version_basis)
         source["object_parameters"] = dict(params or {})
         source["attempted"] = False
         self.sources.append(source)
-        if key not in {"manager_spec", "policy_spec"}:
+        if key not in {"manager_spec", "policy_spec", "legacy_version"}:
             domain = "policy" if route.path.startswith("/policy/") else "manager"
-            if domain not in self.specs:
-                source["note"] = "依赖本机接口说明读取失败；本接口未调用，见coverage.interface_specifications。"
-                cause = self.spec_errors.get(domain) or CollectionError("invalid_response", "本机对应接口说明未读取。", stage="specification")
-                raise _SpecDependencySkipped(domain, cause)
-            if not self.specs[domain].supports(route):
-                raise CollectionError("unsupported", "本机接口说明未列出该读取接口。", stage="specification")
-            if key != "node" and not self.version_supported:
-                raise CollectionError("unsupported", "检测版本未在4.2.3首批验证范围，跳过后续采集。", stage="version")
+            spec = self.specs.get(domain)
+            if spec is None:
+                source["version_basis"] = DOC
+                source["note"] = "实例接口说明未读到，使用程序内已核对的只读接口。"
+            elif not spec.supports(route):
+                raise CollectionError("unsupported", "设备接口说明没有列出该读取接口。", stage="specification")
             for name in query or {}:
-                if name not in route.query_parameters or not self.specs[domain].parameter(route, name):
-                    raise CollectionError("unsupported", "本机接口说明未确认读取参数：" + name, stage="specification")
+                if name not in route.query_parameters or spec is not None and not spec.parameter(route, name):
+                    raise CollectionError("unsupported", "设备接口说明未确认读取参数：" + name, stage="specification")
+        if query:
+            source["query"] = dict(query)
         source["attempted"] = True
         result = self.transport.get(key, path_params=params or {}, query=query or {})
         source["succeeded"] = True
@@ -331,12 +339,12 @@ class _Collector:
             return None
 
     def _remember_sensitive(self, value, depth=0):
+        from vstacklens.application.artifact_safety import credential_field
         if depth > 30:
             return
         if isinstance(value, dict):
             for name, item in value.items():
-                normalized = str(name).lower().replace("-", "_")
-                if normalized in {"password", "passwd", "passphrase", "license_key", "authorization", "cookie", "sessionid", "token", "access_token", "private_key"} and isinstance(item, str) and item:
+                if credential_field(name) and isinstance(item, str) and item:
                     self.hidden_values.append(item)
                     remember = getattr(self.credential, "remember_secret", None)
                     if remember:
@@ -347,10 +355,10 @@ class _Collector:
             for item in value:
                 self._remember_sensitive(item, depth + 1)
 
-    def pages(self, key, params=None, list_field="results"):
+    def pages(self, key, params=None, list_field="results", *, query=None):
         rows, seen, cursor, expected = [], set(), None, None
         for _ in range(self.page_budget):
-            page = self.read(key, params, {"cursor": cursor} if cursor else {})
+            page = self.read(key, params, {**(query or {}), **({"cursor": cursor} if cursor else {})})
             if page is None:
                 return rows
             self.transport.metrics["pages"] = self.transport.metrics.get("pages", 0) + 1
@@ -376,7 +384,7 @@ class _Collector:
                 self._error(CollectionError("invalid_response", "分页游标无效或重复，停止该列表。"))
                 return rows
             seen.add(cursor)
-        self._error(CollectionError("budget", "分页预算已达上限，保留已取得数据。"))
+        self._error(CollectionError("budget", "分页预算已达上限，保留已取得数据。", stage="pagination"))
         return rows
 
     def check(self, key, operation):
@@ -393,21 +401,30 @@ class _Collector:
             if "cancelled" in kinds:
                 status = "cancelled"
             elif not self.successful_reads:
-                status = "permission_denied" if kinds <= {"permission"} else "unsupported" if kinds <= {"unsupported"} else "collection_failed"
+                status = "permission_denied" if kinds <= {"permission"} else "insufficient_data" if kinds <= {"unsupported"} else "collection_failed"
             elif status not in {"abnormal", "attention"}:
                 status = "insufficient_data"
+        if self.legacy_product:
+            status = "unsupported"
+        elif self.errors and status == "insufficient_data" and "unsupported" in kinds:
+            summary = "当前设备没有提供此项所需的接口，无法完成检查。"
+        elif self.errors and status not in {"abnormal", "attention"}:
+            summary = {"permission_denied": "没有读取此项所需的权限。", "cancelled": "此项检查已取消。"}.get(
+                status, "没有完整读取此项所需的数据。")
         row = self.matrix["nsx." + key]
         limitations = [row["limitations"]]
         if key in {"dns", "ntp", "syslog", "interfaces"}:
             limitations.append("未主动执行ping、解析、同步或日志发送测试。")
         if self.errors:
             limitations.append("存在接口失败或不完整数据；本项不能作为完整检查通过。")
-        result = make_check("nsx." + key, row["title"], status, values=values, summary=summary,
+        title = re.sub(r"^[AB]\d+\s+", "", row["title"])
+        from .customer_text import check_advice, check_basis
+        result = make_check("nsx." + key, title, status, values=values, summary=summary,
                             sources=self.sources, judgement="NSX_NATIVE" if key == "alarms" else "PROGRAM",
-                            basis=row["judgement_basis"], limitations=limitations,
+                            basis=check_basis("nsx", "nsx." + key), limitations=limitations,
                             verification=self.verification if values else "unverified",
                             completeness="partial" if self.errors or status == "insufficient_data" else "complete",
-                            recommendation="结合管理页面核实缺失字段与业务基线。" if status not in {"normal", "not_deployed", "not_applicable"} else "")
+                            recommendation=check_advice("nsx", "nsx." + key) if status not in {"normal", "not_deployed", "not_applicable"} else "")
         result["errors"] = list(self.errors)
         if key == "security" and self.security_supporting_records:
             result["supporting_records"] = self.security_supporting_records
@@ -418,11 +435,12 @@ class _Collector:
             result["completeness"] = "partial"
         if key == "backup" and (_dict(values).get("applicability_review_required") or _dict(values).get("missing_applicable_results") or _dict(values).get("history_data_incomplete") or _dict(values).get("configuration_data_incomplete")):
             result["completeness"] = "partial"
-            result["limitations"].append("组件部署适用范围或适用组件结果未完整核实；仅保留已读取组件的历史事实。")
-        self.module["checks"].append(result)
+            result["limitations"].append("部分备份内容和最近任务结果未取得，请在备份和还原页面核对。")
+        from .check_policy import assess_check
+        self.module["checks"].append(assess_check(result, row, self.module))
 
     def load_specs(self):
-        documents = (("manager", "manager_spec"),) if self.management else (("manager", "manager_spec"), ("policy", "policy_spec"))
+        documents = (("manager", "manager_spec"),) if not self.product_scope and self.scope else (("manager", "manager_spec"), ("policy", "policy_spec"))
         for domain, key in documents:
             self.sources, self.errors = [], []
             payload = self.read(key)
@@ -432,37 +450,46 @@ class _Collector:
                     raise CollectionError(latest.get("kind", "invalid_response"), latest.get("reason", "实例接口说明读取失败。"), http_status=latest.get("http_status"), stage="specification")
                 self.specs[domain] = InstanceSpec(payload)
             except CollectionError as error:
-                self.spec_errors[domain] = error
                 if payload is not None:
                     self._error(error)
             self.module.setdefault("coverage", {}).setdefault("interface_specifications", []).append({"kind": domain, "read": domain in self.specs,
-                "version": self.specs[domain].version if domain in self.specs else None, "sources": list(self.sources), "errors": list(self.errors)})
+                "version": self.specs[domain].version if domain in self.specs else None,
+                "fallback": "built_in_read_routes" if domain not in self.specs and not self.stop_error else None,
+                "sources": list(self.sources), "errors": list(self.errors)})
 
     def version(self):
         data = self.read("node")
         if data is None:
-            return {}, "insufficient_data", "版本与账号读取范围无法确认。"
+            if self.product_scope and not self.stop_error and self.errors and (
+                self.errors[-1].get("http_status") in {404, 405}
+                or self.errors[-1].get("kind") == "unsupported" and "manager" in self.specs
+            ):
+                legacy = self.read("legacy_version") or {}
+                if legacy.get("nsx_v_version"):
+                    self.legacy_product = True
+                    self.module["version"] = legacy["nsx_v_version"]
+                    self.module["build"] = legacy.get("build", "")
+                    self.module["limitations"].append("不支持 NSX-V。")
+                    return legacy, "unsupported", "不支持 NSX-V。"
+            return {}, "insufficient_data", "未取得设备版本。"
         self.node_data = data
         version = data.get("product_version") or data.get("node_version")
         self.module["version"] = _text(version) or ""
         build = data.get("build_number") or data.get("build")
-        if build is None and isinstance(version, str) and re.fullmatch(r"4\.2\.3\.\d+\.\d+\.\d{5,}", version):
+        if build is None and isinstance(version, str) and re.fullmatch(r"\d+(?:\.\d+){4}\.\d{5,}", version):
             build = version.rsplit(".", 1)[1]
         self.module["build"] = _text(build) or ""
         identity = _pick(data, ("node_uuid", "uuid", "id", "hostname", "fully_qualified_domain_name", "node_type"))
         self.module["target_identity"] = {**_dict(self.module.get("target_identity")), **identity}
         values = {"product_version": _text(version), "build": _text(build), "identity": identity,
-                  "account_scope": "当前提供账号成功读取的对象；未读取全角色权限表，不声明全局可见。"}
-        if not isinstance(version, str) or not version:
-            self.version_supported = False
-            return values, "insufficient_data", "响应缺少可识别版本，无法确认版本适用范围。"
-        self.version_supported = bool(re.match(r"^4\.2\.3(?:\.|$)", version))
-        status = "normal" if self.version_supported and build is not None else "insufficient_data" if self.version_supported else "attention"
-        return values, status, "读取到4.2.3版本分支；缺失构建号时保留数据不足。" if self.version_supported else "检测到非首批验证版本，后续读取跳过。"
+                  "general_support": general_support("nsx", self.module["version"])}
+        status = "normal" if self.module["version"] and self.module["build"] else "insufficient_data"
+        return values, status, "已读取设备版本和构建号。" if status == "normal" else "设备未返回完整的版本或构建号。"
 
     def cluster(self):
         self.cluster_data = self.read("cluster_status") or {}
         config = self.read("cluster") or {}
+        membership_errors = len(self.errors)
         self.role_configurations = self.pages("nodes")
         # ClusterNodeConfig is a role record, not necessarily an appliance.
         # In the 4.2.3 lab a controller-only UUID and one Manager UUID are
@@ -479,6 +506,7 @@ class _Collector:
             if manager_id not in manager_ids:
                 self.nodes.append(node)
                 manager_ids.add(manager_id)
+        membership_complete = membership_errors == len(self.errors)
         self.node_sources = list(self.sources)
         states, roles, nodes, configurations, member_states = [], [], [], [], []
         for role in ("mgmt_cluster_status", "control_cluster_status"):
@@ -512,9 +540,14 @@ class _Collector:
         self.module["inventory"].extend({"object_type": "NSXManagerNode", **row} for row in nodes)
         self.module["inventory"].extend({"object_type": "NSXClusterRoleConfiguration", **row} for row in configurations if not row["manager_appliance_record"])
         values = {"cluster_identity": _pick(config, ("cluster_id", "cluster_uuid", "id")), "actual_deployed_count": len(self.nodes),
+                  "manager_membership_complete": membership_complete,
                   "deployment_count_basis": "distinct manager_role appliance records; controller-only records excluded",
                   "role_configuration_count": len(configurations), "role_configurations": configurations, "roles": roles, "nodes": nodes,
                   "native_detailed_status": _pick(self.cluster_data.get("detailed_cluster_status"), ("cluster_id", "overall_status"))}
+        config_id = config.get("cluster_id") or config.get("cluster_uuid")
+        runtime_id = values["native_detailed_status"].get("cluster_id")
+        if isinstance(config_id or runtime_id, str) and not (config_id and runtime_id and config_id != runtime_id):
+            self.module.setdefault("coverage", {})["device_cluster_id"] = config_id or runtime_id
         role_assessment = _state(states)
         member_assessment = "abnormal" if "abnormal" in member_states else "attention" if "attention" in member_states else "insufficient_data" if not member_states or "insufficient_data" in member_states else "normal"
         values.update({"native_role_assessment": role_assessment, "manager_member_assessment": member_assessment,
@@ -525,7 +558,7 @@ class _Collector:
         if not roles or not nodes:
             return values, "insufficient_data", "集群角色或实际成员数据不足。"
         assessment = "abnormal" if "abnormal" in (role_assessment, member_assessment) else "attention" if "attention" in (role_assessment, member_assessment) else "insufficient_data" if "insufficient_data" in (role_assessment, member_assessment) else "normal"
-        summary = "原生角色汇总与Manager成员状态分别保存；至少一个Manager成员接口报告异常，不能概括为正常。" if member_assessment == "abnormal" else "原生角色汇总与Manager成员状态分别保存；成员证据不完整，不能据角色STABLE认定全部正常。" if member_assessment == "insufficient_data" else "原生集群角色健康与Manager成员事实分别展示；控制角色配置不增加Manager设备数，服务状态另项保存。"
+        summary = "至少一个 NSX Manager 节点状态异常，请在管理集群页面核对。" if member_assessment == "abnormal" else "部分 NSX Manager 节点状态未取得，请在管理集群页面逐项核对。" if member_assessment == "insufficient_data" else "已读取管理集群和节点状态，各项管理服务另列。"
         return values, assessment, summary
 
     def manager_services(self):
@@ -565,7 +598,7 @@ class _Collector:
             status = "insufficient_data"
         else:
             status = "normal"
-        return {"services": rows, "unobserved_expected_services": missing_expected}, status, "Manager服务独立于集群原生健康；未核适用性的停止服务列关注，不据此宣布集群故障。"
+        return {"services": rows, "unobserved_expected_services": missing_expected}, status, "已读取管理服务运行情况，停止的可选服务是否需要启用，请结合当前部署方式核对。"
 
     def _node_ids(self):
         for node in self.nodes:
@@ -601,23 +634,26 @@ class _Collector:
             if data is not None:
                 rows.append({"scope": "entered_manager_only", **self._resources(data)})
         complete = bool(rows) and all(all(row.get(key) is not None for key in ("cpu_cores", "mem_total", "mem_used", "uptime")) and row["file_systems"] for row in rows)
-        return {"nodes": rows, "threshold": None}, "attention" if complete else "insufficient_data", "已读取设备内部资源采样值，业务基线待复核；字段完整不代表负载健康，不依据快照断言长期过载。"
+        summary = '已读取设备内存和分区使用量，CPU 使用率待核对。'
+        return {"nodes": rows}, "attention" if complete else "insufficient_data", summary
 
     def alarms(self):
-        rows = self.pages("alarms")
+        spec = self.specs.get("manager")
+        query = {"status": "OPEN,ACKNOWLEDGED,SUPPRESSED"} if spec is None or spec.parameter(ROUTES["alarms"], "status") else None
+        rows = self.pages("alarms", query=query)
         safe = []
         for row in rows:
             record = _pick(row, ("id", "status", "severity", "node_id", "entity_id", "entity_resource_type", "event_type", "event_type_display_name", "feature_name", "description", "recommended_action", "recommended_action_description", "last_reported_time", "first_reported_time", "last_updated_time"))
             record["origin"] = "NSX_NATIVE"
             record["lifecycle"] = alarm_lifecycle_of("nsx", record)
             safe.append(record)
-        self.module["native_alerts"] = safe
+        self.module["native_alerts"] = [row for row in safe if row["lifecycle"] != "cleared"]
         active = [row for row in safe if row["lifecycle"] == "active"]
         cleared = [row for row in safe if row["lifecycle"] == "cleared"]
         unknown = [row for row in safe if row["lifecycle"] == "unknown"]
         status = "insufficient_data" if unknown else "attention" if active else "normal"
         return {"total_read": len(rows), "unresolved_count": len(active), "active_count": len(active),
-                "cleared_count": len(cleared), "unknown_state_count": len(unknown), "native_alerts": safe}, status, "原生状态、严重程度与时间原值保留；已清除属于历史，未知或屏蔽状态不按已清除处理。"
+                "cleared_count": len(cleared), "unknown_state_count": len(unknown), "native_alerts": self.module["native_alerts"]}, status, "显示尚未解决或状态待核对的设备告警。"
 
     def certificates(self):
         self.sources.extend(self.node_sources)
@@ -662,13 +698,15 @@ class _Collector:
         if not records:
             return {"certificates": [], "unparsed_bindings": missing}, "insufficient_data", "已检查节点接口证书绑定，未取得可解析的有效期。"
         status = "abnormal" if any(row["expired"] or row["not_yet_valid"] for row in records) else "insufficient_data" if missing else "normal"
-        return {"certificates": records, "unparsed_bindings": missing, "near_expiry_threshold_days": None, "transport_security": dict(self.transport.transport_security)}, status, "仅展示证书用途和有效期；未验证证书链或设置临近到期阈值。"
+        values = {"certificates": records, "unparsed_bindings": missing,
+                  "expiry_thresholds_days": {"P1": 30, "P2": 90}, "transport_security": dict(self.transport.transport_security)}
+        return values, status, "已读取管理证书用途和到期日期。"
 
     def licenses(self):
         rows = self.pages("licenses")
         safe = [_pick(row, ("description", "license_type", "capacity_type", "is_eval", "is_expired", "expiry", "quantity", "usage", "used_capacity", "capacity")) for row in rows]
         status = "abnormal" if any(row.get("is_expired") is True for row in safe) else "normal" if safe and all(row.get("is_expired") is False for row in safe) else "insufficient_data"
-        return {"licenses": safe}, status, "授权能力与容量只显示接口提供字段；密钥已剔除。"
+        return {"licenses": safe}, status, "已读取许可类型、状态和容量。"
 
     def backup(self):
         data = self.read("backup")
@@ -677,19 +715,22 @@ class _Collector:
         config = _dict(data.get("backup_config")); history = _dict(data.get("backup_operation_history"))
         schedule = _dict(config.get("backup_schedule"))
         schedule_returned = "backup_schedule" in config and isinstance(config.get("backup_schedule"), dict)
-        safe_schedule = _pick(schedule, ("resource_type", "hour", "minute", "days_of_week", "interval", "interval_seconds", "enabled"))
-        safe_schedule["days_of_week"] = _strings(schedule.get("days_of_week"))
+        safe_schedule = _pick(schedule, ("resource_type", "hour", "minute", "hour_of_day", "minute_of_day", "interval", "interval_seconds",
+                                        "seconds_between_backups", "enabled"))
+        safe_schedule["days_of_week"] = [day for day in _list(schedule.get("days_of_week")) if type(day) is int and 0 <= day <= 6]
         components = ("cluster_backup_statuses", "node_backup_statuses", "inventory_backup_statuses")
-        completed, input_kinds = [], {}
+        completed, input_kinds, component_complete = [], {}, {}
         malformed = not isinstance(data.get("backup_operation_history"), dict)
         for name in components:
             raw = history.get(name)
+            component_complete[name] = isinstance(raw, list) and not bool(data.get("cursor"))
             input_kinds[name] = "missing" if name not in history else "null" if raw is None else "empty_list" if raw == [] else "list" if isinstance(raw, list) else "invalid_type"
             if input_kinds[name] == "invalid_type":
                 malformed = True
             for row in _list(raw):
                 if not isinstance(row, dict):
                     malformed = True
+                    component_complete[name] = False
                     continue
                 safe = _pick(row, ("success", "start_time", "end_time", "error_code"))
                 safe["component"] = name
@@ -697,6 +738,7 @@ class _Collector:
                     completed.append(safe)
                 else:
                     malformed = True
+                    component_complete[name] = False
         def time(row):
             value = row.get("end_time")
             return value if isinstance(value, (int, float)) else 0
@@ -723,10 +765,17 @@ class _Collector:
                   "latest_success": successful[0] if successful else None, "latest_failure": failed[0] if failed else None,
                   "latest_by_component": latest, "restore_verified": False,
                   "native_overall_backup_status": native_overall, "component_applicability": applicability,
-                  "component_history_input": input_kinds, "missing_applicable_results": missing_applicable,
+                  "component_history_input": input_kinds, "component_history_complete": component_complete, "missing_applicable_results": missing_applicable,
                   "applicability_review_required": applicability_unknown, "history_data_incomplete": malformed or bool(data.get("cursor")),
                   "configuration_data_incomplete": configuration_incomplete,
                   "applicability_deployment": {"version": self.module.get("version"), "manager_node_ids": list(self._node_ids())}}
+        if schedule.get("resource_type") == "WeeklyBackupSchedule":
+            values["schedule_timezone"] = _text(self.node_data.get("timezone"))
+            for check in self.module["checks"]:
+                if check.get("check_id") == "nsx.version":
+                    self.sources.extend({**source, "inherited_from_check": "nsx.version",
+                                         "note": "备份周计划使用本次设备身份接口返回的时区。"}
+                                        for source in check.get("sources") or [] if source.get("succeeded"))
         applicable_failure = any(latest[name] and latest[name].get("success") is False for name in components if applicability[name]["state"] == "applicable")
         if str(native_overall).upper() == "FAILED" or applicable_failure:
             status = "abnormal"
@@ -738,13 +787,13 @@ class _Collector:
             status = "insufficient_data"
         else:
             status = "normal"
-        details = ["已读原生整体或已确认适用组件报告失败。"] if status == "abnormal" else []
+        details = ["设备报告最近一次备份失败。"] if status == "abnormal" else []
         if not isinstance(data.get("backup_config"), dict):
-            details.append("备份配置字段未返回或结构无效，无法确认启用与计划。")
+            details.append("未取得完整备份设置，请在备份和还原页面核对。")
         else:
-            details.append("自动备份启用状态明确为关闭。" if enabled is False else "自动备份启用状态为开启。" if enabled is True else "备份启用字段未返回或类型无效，无法确认启用状态。")
-            details.append("备份计划字段未返回或无法识别，无法确认是否已配置。" if not schedule_returned else "备份计划返回空对象，无法确认有效计划。" if not schedule else "已读取备份计划。")
-        details.append("原生整体状态、已读组件历史与适用性缺口分别保留；不能据单个成功结果判整体正常。")
+            details.append("自动备份启用状态明确为关闭。" if enabled is False else "自动备份启用状态为开启。" if enabled is True else "未取得自动备份是否启用，请在备份计划页面核对。")
+            details.append("未取得完整备份计划，请在备份计划页面核对。" if not schedule_returned else "未取得有效备份计划，请在备份计划页面核对。" if not schedule else "已读取备份计划。")
+        details.append("部分备份内容和最近任务结果尚待在备份和还原页面核对。")
         summary = "".join(details)
         return values, status, summary
 
@@ -754,32 +803,44 @@ class _Collector:
             data = self.read("dns", {"node_id": nid})
             domains = self.read("search_domains", {"node_id": nid})
             if data is not None:
-                rows.append({"node_id": nid, "name_servers": _strings(data.get("name_servers")), "search_domains": _strings(_dict(domains).get("search_domains"))})
+                rows.append({"node_id": nid, "name_servers": _strings(data.get("name_servers")),
+                             "name_servers_present": isinstance(data.get('name_servers'), list),
+                             "search_domains": _strings(_dict(domains).get("search_domains"))})
         if not self.nodes:
             data = self.read("local_dns")
             if data is not None:
-                rows.append({"scope": "entered_manager_only", "name_servers": _strings(data.get("name_servers"))})
+                rows.append({"scope": "entered_manager_only", "name_servers": _strings(data.get("name_servers")),
+                             "name_servers_present": isinstance(data.get('name_servers'), list)})
         status = "normal" if rows and all(row["name_servers"] for row in rows) else "insufficient_data"
-        return {"nodes": rows, "resolution_tested": False}, status, "读取Manager实际DNS配置，未测试DNS服务器可达或解析。"
+        return {"nodes": rows, "resolution_tested": False}, status, "已读取 DNS 服务器设置，解析是否正常需在 DNS 设置页面核对。"
 
     def _service_config(self, key):
         rows, states = [], []
         for nid in self._node_ids():
+            configuration_errors = len(self.errors)
             config = self.read(key, {"node_id": nid}) if key == "ntp" else {"results": self.pages("syslog", {"node_id": nid})}
+            configuration_verified = configuration_errors == len(self.errors)
             state = self.read(key + "_status", {"node_id": nid}) or {}
             values = {"node_id": nid, "status": _pick(state, ("health", "runtime_state", "monitor_runtime_state"))}
             states.extend(values["status"].values())
             if key == "ntp":
                 prop = _dict(_dict(config).get("service_properties"))
-                values.update({"servers": _strings(prop.get("servers")), "start_on_boot": _text(prop.get("start_on_boot")), "synchronization_confirmed": False})
+                values.update({"servers": _strings(prop.get("servers")), "servers_present": isinstance(prop.get('servers'), list),
+                               "start_on_boot": _text(prop.get("start_on_boot")), "synchronization_confirmed": False})
             else:
                 values["exporters"] = [_pick(row, ("exporter_name", "server", "server_ip", "port", "protocol", "level", "facility")) for row in _list(_dict(config).get("results"))]
+                values["exporters_present"] = configuration_verified
                 values["delivery_confirmed"] = False
             rows.append(values)
         configured = bool(rows) and all(row.get("servers") if key == "ntp" else row.get("exporters") for row in rows)
         if key == "syslog" and rows and not self.errors and any(not row["exporters"] for row in rows):
-            return {"nodes": rows, "remote_logging_configured_for_all_nodes": False}, "attention", "完整读取到至少一个Manager未配置远程日志目标；请按运维要求复核，未验证日志送达。"
-        return {"nodes": rows}, _state(states) if configured else "insufficient_data", "读取已有配置及本机服务状态；不据此宣称远端可用。"
+            return {"nodes": rows, "remote_logging_configured_for_all_nodes": False}, "attention", "至少一个 NSX Manager 未配置远程日志接收地址，请在远程日志设置中核对。"
+        status = _state(states) if configured else "insufficient_data"
+        if key == "ntp":
+            if status == "normal":
+                status = "insufficient_data"
+            return {"nodes": rows}, status, "已检查 NTP 服务器配置和服务状态，尚无法确认设备时间是否已同步。"
+        return {"nodes": rows}, status, "已读取远程日志配置和本机服务状态，尚无法确认远端是否收到日志。"
 
     def interfaces(self):
         rows, states = [], []
@@ -793,7 +854,7 @@ class _Collector:
         status = _state(states)
         if any(not row.get("addresses") or row.get("link_status") is None or row.get("admin_status") is None for row in rows):
             status = "insufficient_data" if status == "normal" else status
-        return {"interfaces": rows, "end_to_end_tested": False}, status, "逐接口读取地址、MTU、管理与链路状态；UNKNOWN不计正常。"
+        return {"interfaces": rows, "end_to_end_tested": False}, status, "已读取各管理网卡的地址、最大传输单元和连接状态，未取得的状态需在网卡页面核对。"
 
     def vcenter(self):
         entries = []
@@ -807,7 +868,7 @@ class _Collector:
                             "state": _pick(state, ("state", "registration_status")),
                             "runtime": _pick(runtime, ("connection_status", "compute_manager_status", "last_sync_time", "inventory_sync_status"))})
         states = [val for row in entries for part in (row["state"], row["runtime"]) for key, val in part.items() if "status" in key or key == "state"]
-        return {"registrations": entries, "connected_to_vcenter": False}, _state(states) if entries else "not_deployed", "NSX登记记录与已有连接同步状态；未登记不作为Manager故障。"
+        return {"registrations": entries, "connected_to_vcenter": False}, _state(states) if entries else "not_deployed", "已读取登记的 vCenter 及其连接状态。" if entries else "NSX 尚未登记 vCenter。"
 
     def _tn_status(self, row):
         tid = _id(row)
@@ -823,6 +884,7 @@ class _Collector:
     def hosts(self):
         self.tns = self.pages("transport_nodes")
         self.transport_node_sources = list(self.sources)
+        self.transport_node_errors = list(self.errors)
         self.tns_available = not self.errors
         rows = []
         for row in self.tns:
@@ -835,14 +897,21 @@ class _Collector:
             rows.append(safe)
         self.module["inventory"].extend({"object_type": "NSXHostTransportNode", **row} for row in rows)
         states = [row["runtime"].get("status") for row in rows]
-        return {"host_transport_nodes": rows}, _state(states) if rows else "not_deployed", "NSX接入状态逐主机展示；通用硬件资产由VC巡检保留。"
+        return {"host_transport_nodes": rows}, _state(states) if rows else "not_deployed", "已读取各主机的 NSX 接入情况。"
+
+    def _inherit_partial_transport_discovery(self):
+        if not self.tns_available:
+            self.sources.extend({**source, "inherited_from_check": "nsx.hosts"} for source in self.transport_node_sources)
+            self.errors.extend(self.transport_node_errors)
 
     def uplinks(self):
+        self._inherit_partial_transport_discovery()
         if not self.tns_available and not self.tns:
             return {}, "insufficient_data", "传输节点清单不可用，不能判断未部署上联或隧道。"
         if not self.tns:
             self._inherit_empty_scope_sources("nsx.hosts", self.transport_node_sources)
-            return {"transport_nodes": []}, "not_deployed", "本轮完整传输节点清单为空；依赖父清单，未执行逐节点上联或隧道GET。"
+            return {"transport_nodes": []}, "not_deployed", "尚未部署传输节点。"
+
         rows, states = [], []
         for row in self.tns:
             tid = _id(row)
@@ -874,12 +943,14 @@ class _Collector:
                     states.append(safe[name].get("status"))
                 remote.append(safe)
             tunnels = []
+            tunnel_errors = len(self.errors)
             for tunnel in self.pages("tunnels", {"transport_id": tid}, list_field="tunnels"):
                 record = _pick(tunnel, ("name", "local_ip", "remote_ip", "remote_node_id", "egress_interface", "encap", "status"))
                 record["bfd"] = _pick(tunnel.get("bfd"), ("state", "remote_state", "diagnostic", "remote_diagnostic", "active", "forwarding"))
                 tunnels.append(record); states.append(record.get("status"))
-            rows.append({"transport_id": tid, "host_switches": switches, "remote_endpoints": remote, "tunnels": tunnels})
-        return {"transport_nodes": rows}, _state(states) if rows else "not_deployed", "读取上联与已有对端状态；未主动建立或测试隧道。"
+            rows.append({**_identity(row), **_pick(row, ("maintenance_mode",)), "transport_id": tid, "host_switches": switches, "remote_endpoints": remote,
+                         "tunnels": tunnels, "tunnel_inventory_complete": tunnel_errors == len(self.errors)})
+        return {"transport_nodes": rows}, _state(states) if rows else "not_deployed", "已读取上联和隧道连接状态。"
 
     def _realized(self, intent):
         data = self.read("realized_status", query={"intent_path": intent}) or {}
@@ -905,6 +976,7 @@ class _Collector:
         return {"segments": rows}, _state(states) if rows else "not_deployed", "网络、端口关联及实现状态按对象展示；未测试实际业务路径。"
 
     def edge(self):
+        self._inherit_partial_transport_discovery()
         nodes, clusters, states = [], [], []
         for row in self.tns:
             deployment = _dict(row.get("node_deployment_info"))
@@ -922,7 +994,7 @@ class _Collector:
             safe["member_status"] = [_pick(member, ("transport_node_id", "member_index", "status", "node_status", "high_availability_status")) for member in _list(runtime.get("member_status"))]
             clusters.append(safe); states.append(safe["runtime"].get("edge_cluster_status"))
         status = _state(states) if nodes or clusters else "not_deployed" if self.tns_available else "insufficient_data"
-        return {"nodes": nodes, "clusters": clusters}, status, "Edge与HA按实际成员展示；未执行切换或转发测试。"
+        return {"nodes": nodes, "clusters": clusters}, status, "已读取 Edge 节点、集群和成员状态，故障接管情况仍需另行验收。"
 
     def gateways_check(self):
         values, states = [], []
@@ -937,20 +1009,35 @@ class _Collector:
                 safe = {"tier": tier, **_identity(row), **_pick(row, ("ha_mode", "tier0_path", "failover_mode")), "state": {name: _pick(state.get(name), ("state", "status")) for name in ("tier0_state", "tier1_state")}}
                 safe["static_routes"] = [{**_identity(route), **_pick(route, ("network",)), "next_hops": [_pick(hop, ("ip_address", "admin_distance", "scope")) for hop in _list(route.get("next_hops"))]} for route in self.pages(tier + "_static_routes", {"gateway_id": gid})]
                 safe["locales"] = []
-                for locale in self.pages(tier + "_locales", {"gateway_id": gid}):
+                locale_errors = len(self.errors)
+                locales = self.pages(tier + "_locales", {"gateway_id": gid})
+                safe["locales_complete"] = locale_errors == len(self.errors)
+                for locale in locales:
                     lid = _id(locale)
                     params = {"gateway_id": gid, "locale_id": lid}
                     entry = {**_identity(locale), **_pick(locale, ("edge_cluster_path", "preferred_edge_paths"))}
                     entry["interfaces"] = [{**_identity(interface), **_pick(interface, ("type", "segment_path", "edge_path", "mtu")), "subnets": [{"ip_addresses": _strings(subnet.get("ip_addresses")), **_pick(subnet, ("prefix_len",))} for subnet in _list(interface.get("subnets"))]} for interface in self.pages(tier + "_interfaces", params)]
                     if tier == "t0":
-                        entry["bgp_neighbors"] = [{**_identity(neighbor), **_pick(neighbor, ("neighbor_address", "remote_as_num", "allow_as_in", "keep_alive_time", "hold_down_time"))} for neighbor in self.pages("bgp_neighbors", params)]
+                        bgp_errors = len(self.errors)
+                        entry["bgp_neighbors"] = [{**_identity(neighbor), **_pick(neighbor, ("neighbor_address", "remote_as_num", "allow_as_in", "keep_alive_time", "hold_down_time", "enabled"))} for neighbor in self.pages("bgp_neighbors", params)]
                         entry["bgp_status"] = [_pick(neighbor, ("neighbor_address", "remote_as_number", "connection_status", "source_address", "last_updated_timestamp")) for neighbor in self.pages("bgp_status", params)]
-                        states.extend(neighbor.get("connection_status") for neighbor in entry["bgp_status"])
+                        entry["bgp_coverage_complete"] = bgp_errors == len(self.errors)
+                        bgp_states = {"ESTABLISHED": "UP", "NOT_ESTABLISHED": "DOWN",
+                                      "IDLE": "DOWN", "CONNECT": "DOWN", "ACTIVE": "DOWN",
+                                      "OPEN_SENT": "DOWN", "OPEN_CONFIRM": "DOWN"}
+                        states.extend(bgp_states.get(str(neighbor.get("connection_status", "")).upper(),
+                                                     neighbor.get("connection_status")) for neighbor in entry["bgp_status"])
+                        observed = {neighbor.get("neighbor_address") for neighbor in entry["bgp_status"]}
+                        if any(neighbor.get("neighbor_address") not in observed for neighbor in entry["bgp_neighbors"]):
+                            states.append(None)
                     safe["locales"].append(entry)
                 states += [value for part in safe["state"].values() for value in part.values()]
                 values.append(safe)
         self.gateways_available = not self.errors
-        return {"gateways": values, "expected_route_manifest_provided": False}, _state(states) if values else "not_deployed", "路由与邻居仅按已配置对象核实；缺少预期清单不判断路由完整。"
+        result = {"gateways": values, "gateway_inventory_complete": self.gateways_available,
+                  "expected_route_manifest_provided": False}
+        summary = '不涉及（未部署网关）' if self.gateways_available and not values else '已读取网关、路由与邻居状态。'
+        return result, _state(states) if values else "not_deployed", summary
 
     def nat(self):
         if not self.gateways_available and not self.gateways:
@@ -964,7 +1051,7 @@ class _Collector:
                 nid = _id(section)
                 for rule in self.pages(tier + "_nat_rules", {"gateway_id": gid, "nat_id": nid}):
                     rows.append({"gateway_id": gid, "tier": tier, "nat_id": nid, **_identity(rule), **_pick(rule, ("enabled", "action", "source_network", "destination_network", "translated_network", "translated_ports", "service", "sequence_number", "firewall_match", "logging"))})
-        return {"rules": rows, "traffic_verified": False}, "attention" if rows else "not_deployed", "NAT配置已读取，实际转发未验证，按业务基线人工复核。"
+        return {"rules": rows, "traffic_verified": False}, "attention" if rows else "not_deployed", "NAT配置已读取，实际转发未验证，请结合业务地址和端口要求核对。"
 
     def _rules(self, rows):
         result = []
@@ -1002,7 +1089,7 @@ class _Collector:
         if any(rule["manual_review"] for policy in policies for rule in policy["rules"]) and status == "normal":
             status = "attention"
         return {"policies": policies, "referenced_groups": groups, "service_definitions": services,
-                "unresolved_references": unresolved, "dfw_enforcement_tested": False}, status, "配置、引用、下发状态分开；宽泛放行仅供人工复核，不推断流量实际拦截。"
+                "unresolved_references": unresolved, "dfw_enforcement_tested": False}, status, "已读取安全策略和下发状态，宽泛放行规则需人工核对业务必要性。"
 
     @staticmethod
     def _referenced_security_objects(policies, groups, services):
@@ -1049,13 +1136,17 @@ class _Collector:
                 ("segments", self.segments), ("edge", self.edge), ("gateways", self.gateways_check), ("nat", self.nat), ("security", self.security))
         # Select execution before collection; never collect business objects
         # and then hide them from a management result.
-        allowed = resolve_scope("nsx").check_ids if self.management else {"nsx." + key for key, _ in operations}
+        allowed = self.scope.check_ids if self.scope else {"nsx." + key for key, _ in operations}
         for key, operation in operations:
             if "nsx." + key not in allowed:
                 continue
             self.check(key, operation)
+            if self.legacy_product:
+                break
         self.module["limitations"].append(NO_THRESHOLD)
-        if not self.management:
+        if self.product_scope:
+            self.module["limitations"].append(BUSINESS_LIMIT)
+        elif self.scope is None:
             self.module["limitations"].extend([BUSINESS_LIMIT, "跨站点、WAF/入侵防护、容器网络与全面策略冲突分析未纳入完整专项判断。"])
         self.module["request_metrics"] = dict(self.transport.metrics)
         self.module["transport_security"] = dict(self.transport.transport_security)
@@ -1069,10 +1160,11 @@ class _Collector:
 def collect_nsx(target, credential, *, cancel_requested=None, transport_factory=ReadTransport, inspection_scope=None):
     if getattr(target, "product", None) != "nsx":
         raise ValueError("NSX采集器只接受NSX目标。")
+    inspection_scope = PRODUCT_SCOPE_ID if inspection_scope is None else inspection_scope
     routes = select_routes("nsx", ROUTES, inspection_scope)
     transport = transport_factory(target, credential, routes, cancel_requested=cancel_requested)
     try:
-        return _Collector(target, credential, transport).run()
+        return _Collector(target, credential, transport, inspection_scope=inspection_scope).run()
     finally:
         transport.close()
 

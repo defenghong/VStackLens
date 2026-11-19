@@ -1,0 +1,282 @@
+# 知识规则表 v0 —— NSX（子代理 C 编写，2026-11-07）
+# 已定口径：NSX 原生告警不定级、单列、不计数，所以本文件全部是说明型规则（levels: []），
+# 只给命中的原生告警配中文含义、建议和 KB。证书到期、Syslog、手动停用等已由别处实现，这里不重复。
+# match.alarm_names：采集端 products/nsx.py 第 624-632 行从 /api/v1/alarms 保留 event_type（如 control_channel_to_transport_node_down）、
+# event_type_display_name（如 Control Channel To Transport Node Down）和 feature_name。这里同时列显示名和 event_type，
+# 按格式说明第二轮第 9 条不区分大小写、与 event_type_display_name 或 event_type 任一相等即命中。
+
+- id: KB-NSX-001
+  title: 控制平面与传输节点断开
+  domain: nsx
+  class: A
+  sources:
+    - nsx_alarm
+  match:
+    alarm_names:
+      - Control Channel To Transport Node Down
+      - Control Channel To Transport Node Down Long
+      - Control Channel To Transport Node Down Too Long
+      - Control Channel to Manager Node Down
+      - Control Channel to Manager Node Down Too Long
+      - control_channel_to_transport_node_down
+      - control_channel_to_transport_node_down_long
+      - control_channel_to_manager_node_down
+  group_by: object
+  evaluator: presence
+  params: {}
+  levels: []
+  exclude: []
+  meaning: NSX 控制器和这台传输节点（主机或 Edge）之间的控制连接断了 3 分钟以上（长时间告警为 15 分钟以上）。已有的转发不受影响，但新的网络、防火墙配置下发不到这个节点。
+  advice: 在该节点上查看控制器连接状态，确认到各 NSX Manager 的 1235 端口可达、DNS 能解析 Manager 名称、证书没有被拒；如果告警指向的主机已经从 NSX 移除，按残留记录清理；刚升级过 NSX 的，先核对是不是升级后遗留的误报。
+  kb: [371674, 371677, 410581, 324400, 432441, 317680, 398710, 345801]
+  versions: NSX 3.2 及以后
+  fixed_in: ""
+  verified: true
+  note: "3.2.0/3.2.1/4.0.0 升级后可能出现长时间告警的误报，3.2.2、4.0.1、4.1.0 修复；已移除的传输节点也会留下这类告警。"
+  overlap: ""
+
+- id: KB-NSX-002
+  title: 管理通道与传输节点断开
+  domain: nsx
+  class: A
+  sources:
+    - nsx_alarm
+  match:
+    alarm_names:
+      - Management Channel To Transport Node Down
+      - Management Channel To Transport Node Down Long
+      - management_channel_to_transport_node_down
+  group_by: object
+  evaluator: presence
+  params: {}
+  levels: []
+  exclude: []
+  meaning: NSX Manager 和这台传输节点之间的管理通道断开 5 分钟以上，Manager 看不到这个节点的状态，也改不了它的配置，界面上常显示主机已断开。
+  advice: 从该节点测试到 NSX Manager 的 1234 端口是否可达，检查中间防火墙策略和是否有 IP 冲突；节点已移除但告警还在的，清理 Manager 里的残留记录。
+  kb: [377799, 406123, 398710, 374341]
+  versions: ""
+  fixed_in: ""
+  verified: true
+  note: ""
+  overlap: ""
+
+- id: KB-NSX-003
+  title: Edge 隧道全部断开
+  domain: nsx
+  class: A
+  sources:
+    - nsx_alarm
+  match:
+    alarm_names:
+      - Edge Tunnels Down
+  group_by: object
+  evaluator: presence
+  params: {}
+  levels: []
+  exclude: []
+  meaning: 这台 Edge 到主机或其他 Edge 的隧道（BFD 检测）都不通，经过它的南北向流量和覆盖网络业务会中断。
+  advice: 核对 Edge 与主机隧道端点所在的 VLAN、子网、网关和 MTU；主机上行用了链路聚合的，确认传输节点配置文件里的上行映射到了聚合组，而不是空的上行占位。
+  kb: [397420, 379112, 317168]
+  versions: NSX 3.x、4.x
+  fixed_in: ""
+  verified: true
+  note: "KB 原文同时有 Edge Tunnels Down 与 Edge tunnels down 两种大小写。事件类型名没有在 KB 原文中找到，只列显示名。"
+  overlap: ""
+
+- id: KB-NSX-004
+  title: 隧道端点故障
+  domain: nsx
+  class: A
+  sources:
+    - nsx_alarm
+  match:
+    alarm_names:
+      - Faulty TEP
+      - faulty_tep
+  group_by: object
+  evaluator: presence
+  params: {}
+  levels: []
+  exclude: []
+  meaning: 主机上某个隧道端点（TEP）没有拿到 IP，或者它发出的所有隧道检测都不通。用这个端点的覆盖网络虚拟机会断网。
+  advice: 检查该 vmk 隧道端点的 IP 是否有效、有没有和别的设备冲突，以及对应上行的 VLAN、MTU 和网关；网卡型号或驱动不兼容也会出现这个告警，需对照兼容列表。主机重新加入 NSX 后旧告警不消失的，重启主机上的 NSX 配置代理服务。
+  kb: [418506, 322448, 405174, 396197, 428352]
+  versions: NSX 4.1 及以后
+  fixed_in: ""
+  verified: true
+  note: "该告警从 4.1.0 开始提供。"
+  overlap: ""
+
+- id: KB-NSX-005
+  title: Edge 网卡链路断开
+  domain: nsx
+  class: A
+  sources:
+    - nsx_alarm
+  match:
+    alarm_names:
+      - Edge NIC Link Status Down
+      - edge_nic_link_status_down
+  group_by: object
+  evaluator: presence
+  params: {}
+  levels: []
+  exclude: []
+  meaning: Edge 报告某块网卡链路断开。在较旧的 NSX 版本上，这个告警经常是 Edge 自身状态检查读文件失败造成的误报。
+  advice: 先在 Edge 上确认该网卡实际状态；网卡实际正常而告警反复出现的，属已知误报，可重启 Edge 上的健康检查服务，长期办法是升级到 3.2.4 或 4.2.0 以上；网卡确实断开的，查承载 Edge 的端口组和物理链路。
+  kb: [322880, 314224, 434759]
+  versions: ""
+  fixed_in: ""
+  verified: true
+  note: "误报问题在 NSX 3.2.4、4.2.0 修复。"
+  overlap: ""
+
+- id: KB-NSX-006
+  title: Edge 数据面 CPU 使用率高
+  domain: nsx
+  class: A
+  sources:
+    - nsx_alarm
+  match:
+    alarm_names:
+      - edge_datapath_cpu_high
+      - edge_datapath_cpu_very_high
+      - Edge Datapath CPU very high
+  group_by: object
+  evaluator: presence
+  params: {}
+  levels: []
+  exclude: []
+  meaning: Edge 转发数据包的 CPU 核接近满载，到 100% 时开始丢包，严重时会引起 BFD 检测抖动。
+  advice: 看是哪些服务（防火墙、NAT、负载均衡）占用最多；Edge 上三层防火墙规则超过 5000 条会明显拉高 CPU，需要精简；业务量确实大的，换更大规格的 Edge 或把服务分摊到其他 Edge。
+  kb: [330479, 374139, 375776, 423167]
+  versions: ""
+  fixed_in: ""
+  verified: true
+  note: "单个 SNAT 地址端口耗尽也会连带推高 CPU，该问题在 4.2.2、VCF 9.0 有改进。"
+  overlap: ""
+
+- id: KB-NSX-007
+  title: Edge 内存使用率很高
+  domain: nsx
+  class: A
+  sources:
+    - nsx_alarm
+  match:
+    alarm_names:
+      - Edge Memory Usage Very High
+      - edge_memory_usage_very_high
+      - edge_memory_usage_high
+  group_by: object
+  evaluator: presence
+  params: {}
+  levels: []
+  exclude: []
+  meaning: Edge 内存使用率超过高水位（很高档为 90%）。持续不降可能导致 Edge 主备切换、数据面中断。
+  advice: 在 Edge 上看是哪个进程占内存：负载均衡相关进程持续上涨的，4.2.x 上属已知问题，升级到 4.2.1.3 或关闭 Cookie 加扰；路由进程在 BGP 抖动后暴涨的，安排把 Edge 置维护后重启；长期偏高的，按业务量调整 Edge 规格。
+  kb: [412629, 452779, 386421, 400109]
+  versions: ""
+  fixed_in: ""
+  verified: true
+  note: "4.2.x 负载均衡内存持续上涨问题在 4.2.1.3 修复。"
+  overlap: ""
+
+- id: KB-NSX-008
+  title: NSX Manager 集群降级
+  domain: nsx
+  class: A
+  sources:
+    - nsx_alarm
+  match:
+    alarm_names:
+      - Cluster Degraded
+      - cluster_degraded
+      - cluster_unavailable
+  group_by: object
+  evaluator: presence
+  params: {}
+  levels: []
+  exclude: []
+  meaning: NSX Manager 集群里有成员节点或某项服务停了。降级时集群还能工作但没有余量，再坏一个节点就可能不可用；不可用时界面和接口都无法管理。
+  advice: 在任一 Manager 上查看集群状态，找出停掉的节点和服务；检查 Manager 所在存储的延迟（要求低于 10 毫秒）、临时目录是否写满；集群节点数必须是 3 个，多出来的旧节点要按流程分离。
+  kb: [413552, 422186, 384356, 458916, 451335, 411180]
+  versions: ""
+  fixed_in: ""
+  verified: true
+  note: ""
+  overlap: ""
+
+- id: KB-NSX-009
+  title: NSX Manager 磁盘使用率高
+  domain: nsx
+  class: A
+  sources:
+    - nsx_alarm
+  match:
+    alarm_names:
+      - Manager Disk Usage Very High
+      - Manager Disk Usage High
+      - manager_disk_usage_very_high
+      - manager_disk_usage_high
+  group_by: object
+  evaluator: presence
+  params: {}
+  levels: []
+  exclude: []
+  meaning: NSX Manager 某个分区使用率超过 80%（很高档更高）。根分区或日志分区写满会导致服务异常、集群降级。
+  advice: 看告警里是哪个分区：安装包目录满的，清理旧版本升级包；日志目录满的，检查有没有人手工解压了旧日志或残留大文件，按原厂步骤清理。
+  kb: [427737, 430499, 409430]
+  versions: ""
+  fixed_in: ""
+  verified: true
+  note: ""
+  overlap: ""
+
+- id: KB-NSX-010
+  title: NSX 组件进程崩溃
+  domain: nsx
+  class: A
+  sources:
+    - nsx_alarm
+  match:
+    alarm_names:
+      - Application Crashed
+      - application_crashed
+  group_by: object
+  evaluator: presence
+  params: {}
+  levels: []
+  exclude: []
+  meaning: NSX 节点上有进程崩溃并留下了转储文件。进程一般会自动拉起，但依赖它的功能可能暂时不正常。
+  advice: 记下崩溃的节点和进程，收集支持包后再删除转储文件消除告警；4.0.0.1 上主机里与 NSX 无关的转储文件也会触发，属已知问题。
+  kb: [345792, 318301, 312630]
+  versions: ""
+  fixed_in: ""
+  verified: true
+  note: "4.0.0.1 的误报在 4.0.1.1 修复；4.2.1 及以后不再有这个告警。"
+  overlap: ""
+
+- id: KB-NSX-011
+  title: Edge BGP 或 BFD 邻居断开
+  domain: nsx
+  class: A
+  sources:
+    - nsx_alarm
+  match:
+    alarm_names:
+      - BGP Down
+      - bgp_down
+      - bfd_down_on_external_interface
+  group_by: object
+  evaluator: presence
+  params: {}
+  levels: []
+  exclude: []
+  meaning: Edge 和上游路由器之间的 BGP 会话或 BFD 检测断开，南北向路由可能撤销，出入数据中心的流量受影响。
+  advice: 对照断开时间查上联交换机和链路是否在维护或抖动；Edge 被 vMotion 时短暂断开属预期，应避免迁移活动的 Edge；无明显原因、只在某一台 Edge 上反复出现的，在维护窗口重启该 Edge。
+  kb: [319087, 406488, 371151, 452779]
+  versions: ""
+  fixed_in: ""
+  verified: true
+  note: ""
+  overlap: ""

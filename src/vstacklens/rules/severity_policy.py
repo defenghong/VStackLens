@@ -15,3 +15,4 @@ class SeverityPolicyEngine:
                 if self.expression.evaluate(str(item["when"]), context):
                     return RiskLevel(item["level"])
         return rule.severity_policy.default_level
+

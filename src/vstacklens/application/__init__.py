@@ -23,6 +23,7 @@ from vstacklens.application.inspection_service import (
     ModelConfigProfile,
     ReportCenterItem,
     ReportHistoryItem,
+    ReportRegenerationUnavailable,
     RulepackValidationResult,
     VCenterCenterItem,
 )
@@ -78,6 +79,7 @@ __all__ = [
     "PasswordPolicy",
     "ReportCenterItem",
     "ReportHistoryItem",
+    "ReportRegenerationUnavailable",
     "RulepackValidationResult",
     "VCenterCenterItem",
     "UpgradeCompatConfig",

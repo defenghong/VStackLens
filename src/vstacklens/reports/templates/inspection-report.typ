@@ -1,31 +1,13 @@
+#import "report-style.typ": *
 #let data = json("payload.json")
 #let wording = data.wording
+#set document(title: data.at("document_title", default: "虚拟化巡检报告"), author: "VStackLens")
 
-#let navy = rgb("#163B63")
-#let blue = rgb("#2F72B7")
-#let sky = rgb("#5C9BD1")
-#let ink = rgb("#24364A")
-#let muted = rgb("#607387")
-#let border = rgb("#B9C8D6")
-#let surface = rgb("#E9EEF3")
-#let surface-2 = rgb("#F0F3F6")
-#let pale-blue = rgb("#EDF3F8")
-#let green = rgb("#398260")
-#let pale-green = rgb("#E4F0E9")
-#let amber = rgb("#B98220")
-#let pale-amber = rgb("#F4EAD3")
-#let red = rgb("#B84545")
-#let pale-red = rgb("#F8EDED")
-#let white = rgb("#FFFFFF")
 #let field-text(value) = if type(value) == bool { repr(value) } else { str(value) }
 #let field(label, value, suffix: "") = if value == none or field-text(value).trim() == "" { "" } else { label + field-text(value) + suffix }
 #let join-fields(values) = values.filter(value => value != none and field-text(value).trim() != "").map(value => field-text(value)).join(" · ")
 
-#set page(
-  paper: "a4",
-  flipped: true,
-  margin: (left: 10mm, right: 10mm, top: 21mm, bottom: 16mm),
-  fill: white,
+#show: report-page.with(fonts: ("Microsoft YaHei", "SimSun"),
   header: context [
     #grid(columns: (1fr, 1fr),
       text(size: 10pt, weight: "semibold", fill: navy)[#join-fields((data.customer_name, "虚拟化巡检报告"))],
@@ -35,16 +17,21 @@
     #line(length: 100%, stroke: 0.6pt + border)
   ],
   footer: context [
+    #set par(leading: 0.65em, spacing: 4pt)
     #line(length: 100%, stroke: 0.5pt + border)
     #v(2pt)
+    #if data.product_report != none and counter(page).get().first() == counter(page).final().first() [
+      #text(size: 10pt, fill: muted)[
+        #if "client_contract_version" in data.product_report [工程附件可回查表中资料编号。] else [工程附件：#data.product_report.evidence_filename]
+      ]
+      #linebreak()
+    ]
     #grid(columns: (1fr, 1fr),
-      text(size: 10pt, fill: muted)[采集日期：#data.capture_date],
+      text(size: 10pt, fill: muted)[#if data.at("named_report", default: false) { data.document_title } else { [采集日期：#data.capture_date] }],
       align(right)[#text(size: 10pt, fill: muted)[第 #counter(page).display("1 / 1", both: true) 页]],
     )
   ],
 )
-#set text(font: ("Microsoft YaHei", "SimSun"), size: 11pt, fill: ink)
-#set par(leading: 0.65em, spacing: 4pt)
 #show heading: set block(above: 5mm, below: 3mm)
 #set table(inset: (x: 3pt, y: 2pt), stroke: (x: none, y: 0.45pt + border))
 
@@ -53,8 +40,8 @@
 #let priority-color(level) = if level == "P1" { red } else if level == "P2" { amber } else { blue }
 #let priority-fill(level) = if level == "P1" { pale-red } else if level == "P2" { pale-amber } else { pale-blue }
 #let header-cell(value) = block(width: 100%, fill: navy, inset: (x: 4pt, y: 5pt), align(center)[#text(size: 10pt, weight: "bold", fill: white)[#value]])
-#let body-cell(value) = block(width: 100%, fill: surface, inset: (x: 4pt, y: 10pt), text(size: 10pt, fill: ink)[#value])
-#let compact-cell(value) = block(width: 100%, fill: surface, inset: (x: 3pt, y: 4pt), text(size: 10pt, fill: ink)[#value])
+#let body-cell(value) = block(width: 100%, fill: surface, inset: (x: 4pt, y: 10pt), text(size: 10pt, fill: ink)[#fitting-text(value)])
+#let compact-cell(value) = block(width: 100%, fill: surface, inset: (x: 3pt, y: 4pt), text(size: 10pt, fill: ink)[#fitting-text(value)])
 #let check-result-chip(value, level, positive) = {
   let fill-color = if positive { priority-fill(level) } else { pale-green }
   let text-color = if positive { priority-color(level) } else { green }
@@ -72,7 +59,7 @@
   heading(level: 1, numbering: none, outlined: true, grid(columns: (12mm, 1fr), gutter: 2.5mm, align: (left, horizon),
     block(width: 10mm, fill: navy, inset: 4pt, radius: 2pt, align(center)[#text(size: 11pt, weight: "bold", fill: white)[#number]]),
     stack(dir: ttb, spacing: 5pt,
-      block[#text(size: 15pt, weight: "bold", fill: navy)[#title]],
+      block[#text(size: 15pt, weight: "bold", fill: navy)[#fitting-text(title)]],
       if subtitle != none { block[#text(size: 10.5pt, weight: "regular", fill: muted)[#subtitle]] },
     ),
   ))
@@ -162,12 +149,14 @@
     ),
     // Product rows are bounded, lossless fragments with repeated identity and
     // evidence cells. Keep each fragment together, not an unbounded raw row.
-    ..rows.flatten().map(value => table.cell(breakable: false, text(size: 10.5pt)[#if value != "" and value != none and value != "未采集" and value != "未记录" [#value]])),
+    ..rows.flatten().map(value => table.cell(breakable: false, text(size: 10.5pt)[
+      #if value != "" and value != none and value != "未采集" and value != "未记录" { fitting-text(value) }
+    ])),
   )#marker]
 }
 #let action-card(item, namespace: "") = {
   let origin = label(namespace + "problem-" + item.rule_id)
-  [#block(breakable: false, above: 5mm, below: 2mm)[
+  [#block(breakable: false, above: 6mm, below: 2mm)[
     #text(size: 13pt, weight: "bold", fill: priority-color(item.level))[#join-fields((item.level, item.title))]
     #v(2mm)
     #block[#text(size: 11pt)[影响对象：#item.count_label。]]
@@ -224,12 +213,13 @@
   text(size: 11pt, weight: "bold")[#join-fields((report.customer, report.site))]
   par[#join-fields((field("范围：", report.scope), field("生成时间：", report.generated_at)))]
   story(report.summary)
-  par[按产品展示状态、证据与限制，不计算跨产品健康分数。]
-  record-table("本次选定目标与检查范围", "integration-targets", (1fr, 1fr, 2fr), ("产品与目标", "执行状态", "检查限制"),
-    report.targets.map(target => (target.product_name + " " + target.name + "\n" + target.address,
-      "采集：" + target.collection + "\n分析：" + target.analysis + "\n" + target.delivery, target.limits)))
-  par[报告章节]
-  for entry in report.navigation { par[ #entry ] }
+  if "priority_rows" in report and report.priority_rows.len() > 0 {
+    record-table("优先处理事项（前5类）", "integration-priorities", (0.5fr, 3fr, 0.8fr, 1.2fr),
+      ("等级", "事项", "涉及对象", "时限"), report.priority_rows)
+  }
+  let target-table = report.target_table
+  let target-columns = if target-table.columns.len() == 3 { (3fr, 2fr, 4fr) } else { (3fr, 2fr) }
+  record-table(target-table.title, "integration-targets", target-columns, target-table.columns, target-table.rows)
   for limitation in report.limitations { par[ #limitation ] }
 }
 
@@ -238,14 +228,17 @@
 ]
 
 #if data.has_vcenter [
+#let integrated-client = data.product_report != none and "client_contract_version" in data.product_report
 #for data in if "legacy_reports" in data { data.legacy_reports } else { (data,) } [
 #let namespace = if "vcenter_target_id" in data { data.vcenter_target_id + "-" } else { "" }
 #let record-table(..args) = base-record-table(..args, namespace: namespace)
 #let action-card(item) = base-action-card(item, namespace: namespace)
-#if "vcenter_target_name" in data [
-  #page-title("VC", "VC／vSAN 专项 " + data.vcenter_target_name, subtitle: "目标 ID：" + data.vcenter_target_id)
-]
 // 01 - Cover and decision summary
+#let cover = [
+#if "vcenter_target_name" in data [
+  #page-title("VC", "VC／vSAN 专项 " + data.vcenter_target_name,
+    subtitle: if integrated-client { "" } else { "目标 ID：" + data.vcenter_target_id })
+]
 #grid(columns: (1.05fr, 0.95fr), gutter: 7mm, align: top,
   block(fill: navy, inset: 12mm, radius: 4pt)[
     #text(size: 11pt, weight: "semibold", fill: rgb("#BBD4E9"))[客户交付报告]
@@ -273,6 +266,8 @@
     metric("存储", str(data.counts.datastores) + " 个", accent: blue),
   ),
 )
+]
+#if integrated-client { block(breakable: false)[#cover] } else { cover }
 #v(4mm)
 #grid(columns: (1fr, 1fr), gutter: 3mm,
   metric(data.display_facts.counts.problem_label, str(data.problem_count), detail: join-fields((field("P1 ", data.risk_counts.P1), field("P2 ", data.risk_counts.P2), field("P3 ", data.risk_counts.P3))), accent: blue),
@@ -286,10 +281,15 @@
   #v(1mm)
   #block[#text(size: 10pt, fill: muted)[#join-fields((data.delivery.environment, data.delivery.target, data.delivery.scope))]]
   #for item in data.delivery.priorities [#v(1mm) #block[#text(size: 10pt)[优先确认：#join-fields((item.level, item.title))（#item.objects 个对象）]]]
-  #for limitation in data.delivery.limitations [#v(1mm) #block[#text(size: 10pt, fill: muted)[#limitation]]]
+  #for limitation in data.delivery.limitations.filter(value => value != data.delivery.explanation) [
+    #v(1mm) #block[#text(size: 10pt, fill: muted)[#limitation]]
+  ]
 ]
 #v(3mm)
-#if data.judgment_boundary != "" [
+#if (
+  data.judgment_boundary != "" and data.judgment_boundary != data.delivery.explanation and
+  not data.delivery.limitations.contains(data.judgment_boundary)
+) [
   #text(size: 10pt, fill: muted)[#data.judgment_boundary]
   #v(2mm)
 ]
@@ -725,7 +725,7 @@
 #v(2mm)
 #if data.network.vmkernels.len() > 0 [
 #record-table("VMkernel 网络明细", "vmkernel", (0.9fr, 0.4fr, 0.8fr, 1.2fr, 0.9fr, 0.4fr), ("主机", "设备", "IP", "网络标签", "交换机", "MTU"), data.network.vmkernels.map(vmk => (vmk.host, vmk.device, vmk.ip, vmk.label, vmk.switch, vmk.mtu)))
-]
+] 
 #if data.network.pnic_anomalies.len() > 0 [
   #v(2mm)
   #record-table("物理网卡异常明细", "pnic", (0.9fr, 0.5fr, 1.8fr, 0.8fr), ("主机", "网卡", "使用端口组与角色", "当前状态"), data.network.pnic_anomalies.map(nic => (nic.host, nic.device, nic.portgroups, nic.state)))
@@ -747,7 +747,11 @@
   #for note in data.delivery.limitations.filter(note => note.starts-with("原始证书数据不一致")) [#v(2mm) #block[#text(size: 11pt, fill: amber)[#note]]]
   #if data.certificates.summary != "" [#v(1mm) #text(size: 10pt, fill: muted)[#data.certificates.summary]]
 ]
-#if data.certificates.licenses.len() > 0 [#v(1mm) #text(size: 10pt, fill: muted)[授权：#data.certificates.licenses.join("；")]]
+#let licenses = data.certificates.at("license_table", default: (rows: ()))
+#if licenses.rows.len() > 0 [
+  #v(2mm)
+  #record-table("授权", "licenses", (1.3fr, 2fr, 0.75fr, 0.9fr, 0.85fr), licenses.columns, licenses.rows)
+]
 
 #v(6mm)
 
@@ -859,8 +863,7 @@
     #integration-overview(report)
   ] else [
     #v(4mm)
-    #page-title("P", "综合巡检产品专项", subtitle: report.scope)
-    #par[VC／vSAN 原始等级与历史结论保持原口径。#report.summary]
+    #heading(level: 1, numbering: none)[产品专项检查]
     #for limitation in report.limitations [#par[#limitation]]
   ]
   #par[#report.deduplication]
@@ -869,8 +872,7 @@
     #v(4mm)
     #page-title(module.product_name, module.product_name + " 专项 " + module.name)
     #par[#join-fields((field("目标：", module.address), field("版本：", module.version), field("Build：", module.build)))]
-    #par[采集时间说明：#module.time；逐来源时间见工程证据。]
-    #par[#module.security]
+    #par[采集时间：#module.time]
     #let body = module.body
     #par[#body.conclusion]
     #if body.empty_business_text != "" [#par[#body.empty_business_text]]
@@ -880,7 +882,5 @@
         item.weights.map(weight => weight * 1fr), item.columns, item.rows, split-cells: true)
     ]
   ]
-  #heading(level: 2, numbering: none)[统一检查限制与工程证据]
   #for item in report.constraints [#par[#strong(item.title)：#item.text]]
-  #par[工程附件：#report.evidence_filename。正文 E 编号对应附件 record_index；完整原始字段、内部标识、取数来源及精确采集时间均在附件中保留。]
 ]

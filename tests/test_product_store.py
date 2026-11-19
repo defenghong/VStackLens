@@ -233,14 +233,14 @@ def test_execution_ref_cannot_drop_trusted_identity_or_reuse_stale_name(product_
     {"certificate_pem": "DO-NOT-PERSIST-SECRET"}, {"api_key": "DO-NOT-PERSIST-SECRET"},
     {"raw_response": {"safe_looking": "DO-NOT-PERSIST-SECRET"}},
     {"message": "password=DO-NOT-PERSIST-SECRET"},
-    {"message": "-----BEGIN CERTIFICATE-----\nDO-NOT-PERSIST-SECRET\n-----END CERTIFICATE-----"},
+    {"message": "-----BEGIN PRIVATE KEY-----\nDO-NOT-PERSIST-SECRET\n-----END PRIVATE KEY-----"},
 ])
 def test_sensitive_fields_or_content_rejected_before_any_results_are_written(product_db, sensitive):
     db, _, target, _, _ = product_db
     store.create_run(db, "secret-guard", [target], "离线保密")
     result = module(target)
     result["checks"][0]["values"] = sensitive
-    with pytest.raises(ValueError, match="敏感|认证|证书|原始"):
+    with pytest.raises(ValueError, match="凭据|未投影"):
         store.save_module(db, "secret-guard", result)
     assert store.list_checks(db, run_id="secret-guard") == []
     assert store.load_run(db, "secret-guard")["modules"] == []
@@ -248,7 +248,7 @@ def test_sensitive_fields_or_content_rejected_before_any_results_are_written(pro
         assert "DO-NOT-PERSIST-SECRET" not in "\n".join(conn.iterdump())
 
 
-def test_public_records_preserve_native_severity_distinct_from_priority_and_hide_local_paths(product_db):
+def test_public_records_preserve_native_severity_distinct_from_priority_and_keep_paths(product_db):
     db, _, target, _, _ = product_db
     store.create_run(db, "native-level", [target], "离线原生等级")
     result = module(target, "attention", native=True)
@@ -258,7 +258,7 @@ def test_public_records_preserve_native_severity_distinct_from_priority_and_hide
     assert saved["native_alerts"][0]["severity"] == "MEDIUM"
     assert saved["checks"][0]["native_severity"] == "MEDIUM"
     assert "risk_level" not in saved["checks"][0]
-    assert "Private" not in saved["errors"][0]["reason"]
+    assert saved["errors"][0]["reason"] == result['errors'][0]['reason']
     assert saved["verified_pass_count"] == 0
     with sqlite3.connect(db) as conn:
         assert conn.execute("SELECT COUNT(*) FROM findings").fetchone()[0] == 0

@@ -21,7 +21,7 @@ PATHS = {
 
 def navigation_icon(module, selected=False, size=None):
     size = size or SIZES["navigation_icon"]
-    color = COLORS["text" if selected else "subtext"]
+    color = COLORS["subtext"]
     svg = f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">{PATHS[module]}</svg>'
     pixmap = QPixmap(size * 2, size * 2); pixmap.setDevicePixelRatio(2); pixmap.fill(Qt.transparent)
     painter = QPainter(pixmap); QSvgRenderer(svg.encode()).render(painter, QRectF(0, 0, size, size)); painter.end()
@@ -30,8 +30,8 @@ def navigation_icon(module, selected=False, size=None):
 def group_geometry(font, first=False):
     font = QFont(font); font.setPixelSize(TYPOGRAPHY["navigation_group"])
     text_height = QFontMetrics(font).height()
-    line_y = None if first else SIZES["navigation_line_top_gap"]
-    text_top = 4 if first else SIZES["navigation_line_top_gap"] + 9
+    line_y = None
+    text_top = 4 if first else 12
     return font, line_y, text_top, text_height, text_top + text_height + 4
 
 class NavigationDelegate(QStyledItemDelegate):

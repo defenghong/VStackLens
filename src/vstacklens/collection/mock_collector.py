@@ -13,3 +13,4 @@ class MockCollector:
 
     def collect(self, context: RunContext, plan: CollectionPlan) -> dict:
         return json.loads(self.fixture_path.read_text(encoding="utf-8"))
+

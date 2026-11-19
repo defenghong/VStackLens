@@ -1,0 +1,353 @@
+# 知识规则表 v0 · 网络（子代理 B）
+# KB-NET-001～004 为已确认样例，判断和等级未改；其余为本批新增。
+# KB-NET-013（bnxtnet 224.x 异步驱动）按第二轮补充第 1 条撤下：清单分不出异步/收件箱驱动。编号空着不复用。
+
+- id: KB-NET-001
+  title: VMkernel 网卡 IP 地址冲突
+  domain: network
+  class: A
+  sources: [event, log:vobd, log:vmkernel]
+  match:
+    event_ids: [esx.problem.net.vmknic.ip.duplicate, vob.net.vmknic.ip.duplicate]
+    log_regex: 'Tcpip_Vmk: \S+ arp: (?P<mac>\S+) is using my IP address (?P<ip>\S+) on (?P<object>vmk\S+?)!'
+  group_by: host+vmk
+  still_present: recent
+  evaluator: presence
+  params: {}
+  levels:
+    - {level: P1, when: "vmk_critical"}
+    - {level: P2, when: "count >= 1"}
+  exclude: []
+  meaning: 网络里有另一台设备在用这块 vmk 网卡的 IP。
+  advice: 按日志里记录的对方 MAC 地址，在交换机上找出占用这个 IP 的设备并改掉；同时检查 DHCP 地址池是否覆盖了静态地址段。
+  kb: [317922]
+  versions: ESXi 7.x、8.x、9.x
+  fixed_in: ""
+  verified: true
+  note: 事件消息形如“A duplicate IP address was detected for <IP> on interface vmkN”，加载器需从事件消息里取 vmk 名作分组对象，vmk_critical 才能判断。
+  overlap: ""
+
+- id: KB-NET-002
+  title: Broadcom 网卡固件命令报错
+  domain: network
+  class: A
+  sources: [log:vmkwarning, log:vmkernel]
+  match:
+    event_ids: []
+    log_regex: 'bnxtnet: hwrm_send_msg:\d+: \[(?P<object>vmnic[^\s\]]*) : [^\]]*\] HWRM cmd error, cmd_type (?P<cmd>0x[0-9a-fA-F]+)\(\w+\) error (?P<err>0x[0-9a-fA-F]+)'
+  group_by: host+vmnic
+  still_present: recent
+  evaluator: count
+  params: {}
+  levels:
+    - {level: P2, when: 'near_event("link_down", 10) or near_event("host_disconnected", 10)'}
+  exclude: []
+  meaning: 网卡驱动向网卡固件下发命令，固件返回错误。这类报错的根源在网卡固件，严重时会让主机在 vCenter 里显示“未响应”。
+  advice: 联系服务器厂商检查网卡硬件；把网卡驱动和固件一起升级到兼容列表里配套的版本。
+  kb: [395225]
+  versions: ESXi 8.x
+  fixed_in: ""
+  verified: true
+  note: 样例原文为“Broadcom bnxtnet 网卡固件命令报错”，标题去掉了驱动英文名以符合客户字段口径，判断与等级未改。vmkwarning 与 vmkernel 同一行会各出现一次，加载器按同一秒同内容去重。单独出现（不伴随断链或主机失联）时只进工程师视图：KB 395225 的问题现象是主机失联，这行日志本身在 bnxtnet 上很常见（实验室 .67/.68 每天都有，主机正常）。
+  overlap: NET-LOG-001
+
+- id: KB-NET-003
+  title: Intel i40en 驱动与网卡固件版本不配套
+  domain: network
+  class: B
+  sources: [config]
+  match:
+    event_ids: []
+    config: {driver: i40en, driver_version: "==2.9.2.0", firmware_version: "<9.50"}
+  group_by: host+vmnic
+  still_present: persistent
+  evaluator: config_match
+  params: {}
+  levels:
+    - {level: P2, when: "matched"}
+  exclude: []
+  meaning: 这个驱动版本要求网卡固件至少是 9.50；固件更旧时，网卡会在硬件层面丢包，vMotion 网络上最明显。
+  advice: 向服务器厂商获取 9.50 或更新的网卡固件并升级；升级前先在一台主机上验证。
+  kb: [423293]
+  versions: ESXi 8.0
+  fixed_in: ""
+  verified: true
+  note: i40en 固件字符串形如“9.10 0x8000d1a5 1.3106.0”，比较时只取第一段。
+  overlap: ""
+
+- id: KB-NET-004
+  title: 物理网卡链路反复断开
+  domain: network
+  class: A
+  sources: [event, log:vobd]
+  match:
+    event_ids: [esx.problem.net.vmnic.linkstate.down, vob.net.vmnic.linkstate.down]
+  group_by: host+vmnic
+  still_present: recent
+  evaluator: pair
+  params:
+    start_ids: [esx.problem.net.vmnic.linkstate.down, vob.net.vmnic.linkstate.down]
+    clear_ids: [esx.clear.net.vmnic.linkstate.up, vob.net.vmnic.linkstate.up]
+  levels:
+    - {level: P2, when: "vmnic_is_uplink and (uplinks_left == 0 or (uplinks_left <= 1 and (unresolved or count_24h_max >= 5)))"}
+    - {level: P3, when: "vmnic_is_uplink and uplinks_left <= 1"}
+  exclude: [vmnic_never_up, host_wide_link_down]
+  meaning: 网卡和交换机之间的物理链路断开后又恢复。断开期间这一组上联的冗余减少；同组剩下的上联也断开时，承载的管理、vSAN 或虚拟机网络会中断。
+  advice: 检查网线、光模块和交换机端口；同一块网卡反复断开时，核对网卡驱动和固件是否在兼容列表内并且配套。
+  kb: [401447, 423293, 450320]
+  versions: ""
+  fixed_in: ""
+  verified: true
+  note: 样例建议原文写了“按 KB 401447 处理”，因客户字段不得出现 KB 号，改为直接写处理办法。pair 需要 count_24h_max 变量（格式说明里只给了 count 用）。加 450320 只为核对 esx.problem/esx.clear 两个事件 ID 的原文出处。主机重启、维护模式期间的由通用排除处理。v0.2（用户 11-08 定）：只在影响冗余或业务时报——不是任何交换机上联的网卡不报；同组还剩 2 条及以上上联在线的不报；原本没接线的（采集期内从没 up 过）不报；整机所有上联同时断开属于主机整体故障或端口组全断（KB-NET-005），本条不单独报。
+  overlap: NET-DEEP-001
+
+- id: KB-NET-005
+  title: 端口组上联全部断开
+  domain: network
+  class: A
+  sources: [event, log:vobd]
+  match:
+    event_ids: [esx.problem.net.connectivity.lost, esx.problem.net.dvport.connectivity.lost]
+  group_by: host
+  still_present: recent
+  evaluator: pair
+  params:
+    start_ids: [esx.problem.net.connectivity.lost, esx.problem.net.dvport.connectivity.lost]
+    clear_ids: [esx.clear.net.connectivity.restored, esx.clear.net.vmnic.linkstate.up]
+  levels:
+    - {level: P2, when: "current_connectivity_down"}
+    - {level: P1, when: "count_7d >= 3"}
+    - {level: P2, when: "count >= 1"}
+  exclude: []
+  meaning: 某个虚拟交换机或分布式端口上，所有上联网卡同时断开，接在上面的虚拟机或 VMkernel 网卡在这段时间完全不通。
+  advice: 先确认断开时段两条上联是否接在同一台交换机或同一块网卡上，这种接法一台设备出问题就全断；再查对应网卡的驱动和固件日志、交换机端口和光模块。管理网络出现这种情况时，同时核对主机在 vCenter 里有没有掉线。
+  kb: [421352, 389181, 445061, 453207, 450320]
+  versions: ESXi 7.x、8.x、9.x
+  fixed_in: ""
+  verified: true
+  note: clear 事件 esx.clear.net.connectivity.restored 出自 453207，esx.clear.net.vmnic.linkstate.up 出自 450320；分布式端口的恢复事件 KB 原文没有出现，所以按主机配对，同主机任一网卡恢复即视为恢复。vobd 里同义的 vob.net.pg/dvport.uplink.transition.down 且“0 uplinks up”的行不另计。
+  overlap: ""
+
+- id: KB-NET-006
+  title: 网卡因链路抖动被主机关闭
+  domain: network
+  class: A
+  sources: [event, log:vobd]
+  match:
+    event_ids: [esx.problem.net.vmnic.linkstate.flapping]
+    log_regex: 'Taking down physical NIC (?P<object>vmnic\S*) because the link is flapping'
+  group_by: host+vmnic
+  still_present: state:vmnic_down
+  evaluator: count
+  params: {}
+  levels:
+    - {level: P2, when: "vmnic_is_uplink and current_redundancy_lost"}
+    - {level: P3, when: "vmnic_is_uplink and not current_redundancy_lost"}
+  exclude: ["not vmnic_is_uplink"]
+  meaning: 这块网卡在一分钟内断开恢复的次数超过了主机的保护上限，主机主动把它关掉了。关掉之后它不会自己回来，这一路上联的冗余已经没有了。
+  advice: 先查这块网卡对应的网线、光模块和交换机端口，排除抖动源后再在主机上把网卡重新启用；不要用调高或关闭抖动保护阈值的办法来掩盖问题。
+  kb: [411524, 415809]
+  versions: ""
+  fixed_in: ""
+  verified: true
+  note: 主机默认阈值为每分钟 60 次断开（Net.LinkFlappingThreshold），出现即说明抖动已非常严重。
+  overlap: ""
+
+- id: KB-NET-007
+  title: LACP 上联退出聚合组
+  domain: network
+  class: A
+  sources: [event, log:vobd]
+  match:
+    event_ids: [esx.problem.net.lacp.uplink.transition.down, vob.net.lacp.uplink.transition.down]
+    log_regex: 'LACP warning: Uplink (?P<object>vmnic\S*) on VDS \S+ moved out of the link aggregation group'
+  group_by: host+vmnic
+  still_present: recent
+  evaluator: count
+  params: {}
+  levels:
+    - {level: P2, when: "count >= 3"}
+    - {level: P3, when: "count >= 1"}
+  exclude: ['near_event("link_down", 1)']
+  meaning: 网卡物理链路是通的，但和交换机之间的 LACP 协商没有谈拢，这块网卡被踢出了链路聚合组，聚合带宽和冗余都打了折扣。
+  advice: 对照交换机上的端口聚合配置（模式、成员口、负载均衡算法、VLAN）和分布式交换机上 LAG 的配置，两边必须一致；同一聚合组的成员口应接在同一台交换机或同一组堆叠里。
+  kb: [396077]
+  versions: ""
+  fixed_in: ""
+  verified: true
+  note: 排除前后 1 分钟内同网卡有链路断开的情况，那种由 KB-NET-004 报；本条只留“链路正常但 LACP 掉组”的协商问题。
+  overlap: ""
+
+- id: KB-NET-008
+  title: 网卡发送卡死被驱动重置
+  domain: network
+  class: A
+  sources: [log:vmkernel, log:vmkwarning]
+  match:
+    event_ids: []
+    log_regex: 'Uplink: (?:\S+: )?Queue \d+ of device \S+ stuck, resetting the device|NetSchedHClkWatchdogSysWorld:\d+: \S+ ?: packets completion seems stuck, issuing reset|TX hang detected on TX queue|TX hang detected: reset device|Tx hang detected, device resetting|TX hang detected! Reset Uplink'
+  group_by: host+vmnic
+  still_present: recent
+  evaluator: count
+  params: {retain_below_threshold: true, retain_older: true}
+  levels:
+    - {level: P2, when: "recent_link_down"}
+    - {level: P3, when: "count_7d >= 3"}
+  exclude: []
+  meaning: 发往物理网卡的数据包卡在队列里发不出去，主机或驱动只好把网卡重置。重置过程中这块网卡上的流量会中断，严重时虚拟机或管理网络会掉线。
+  advice: 把这台主机的网卡驱动和固件版本对照兼容列表核对是否配套，不配套的一起升级；如果多台主机在同一时刻都出现，先查物理网络有没有广播风暴或环路；单台主机反复出现时，请服务器厂商检测网卡硬件。
+  kb: [370372, 401583, 448782, 409014, 450960, 411106, 407843, 382782, 326458]
+  versions: ""
+  fixed_in: ""
+  verified: true
+  note: 按同主机的同一网卡统计最近 7 天报错。PCI 地址只能在硬件清单唯一映射时归入网卡，无法对应时按主机汇总并记录原因。同网卡报错前后 60 秒内有断链为 P2，至少 3 次为 P3，较少报错保留历史关注。已知版本问题另由 KB-NET-011、012 按配置单独报。
+  overlap: NET-LOG-001
+
+- id: KB-NET-009
+  title: 博通网卡固件崩溃
+  domain: network
+  class: A
+  sources: [log:vmkernel, log:vmkwarning]
+  match:
+    event_ids: []
+    log_regex: 'bnxtnet: hwrm_snd_fw_msg:\d+: \[(?P<object>vmnic\w*)[^\]]*\] Looks like (?:FW|Firmware) is crashed/non-responsive'
+  group_by: host+vmnic
+  still_present: state:vmnic_down
+  evaluator: presence
+  params: {}
+  levels:
+    - {level: P1, when: 'near_event("link_down", 10) or near_event("host_disconnected", 10)'}
+    - {level: P2, when: "count >= 1"}
+  exclude: []
+  meaning: 网卡上的固件已经崩溃，驱动把这块网卡强制标成断开。这种状态不会自己恢复，要重启主机才能清掉；同一台主机上同型号的几块网卡常常一起出问题，管理网络和虚拟机网络可能同时中断。
+  advice: 尽快安排把这台主机上的虚拟机迁走后重启主机恢复网卡；然后请服务器厂商检测网卡，并把网卡固件和驱动一起升级到兼容列表里配套的版本。
+  kb: [389181, 455552, 459709, 445220]
+  versions: ESXi 7.x、8.x、9.x
+  fixed_in: ""
+  verified: true
+  note: 与 KB-NET-002 同一驱动，但 002 是命令报错，本条是固件已崩溃。按第二轮口径，伴随断链或主机失联才 P1。KB 459709 写明驱动检测到崩溃后会把这块网卡的链路强制报成断开，但没有写明整机必然断网（是否断网取决于有无其他上联），所以没有无条件给 P1；实际中 link_down 通常会同时出现。
+  supersedes: [KB-NET-002]
+  overlap: NET-LOG-001
+
+- id: KB-NET-010
+  title: Intel E810 网卡驱动内存耗尽
+  domain: network
+  class: A
+  sources: [log:vmkwarning, log:vmkernel]
+  match:
+    event_ids: []
+    log_regex: 'icen: icen_\w+:\d+: \S+: (?:Failed to get link state - status: ICE_ERR_NO_MEMORY|Failed to allocate heap)'
+  group_by: host
+  still_present: state:vmnic_down
+  evaluator: count
+  params: {}
+  levels:
+    - {level: P2, when: "count >= 1"}
+  exclude: []
+  meaning: 这类网卡的驱动把自己的内存用光了，之后链路状态变化处理不了：交换机和网卡两边都显示链路是通的，主机里这块网卡却一直是断开，虚拟机会随机不通。
+  advice: 临时恢复要重启主机；根本解决要把这类网卡的驱动升级到 2.2.2.0 或更新，同时让服务器厂商确认配套的网卡固件版本。
+  kb: [432500, 451537, 457376]
+  versions: ESXi 8.x
+  fixed_in: icen 驱动 2.2.2.0（451537：内存泄漏自 1.14.x 引入）
+  verified: true
+  note: ""
+  overlap: NET-LOG-001
+
+- id: KB-NET-011
+  title: Intel 10G 网卡驱动有断链缺陷
+  domain: network
+  class: B
+  sources: [config]
+  match:
+    event_ids: []
+    config: {driver: ixgben, driver_version: "==1.19.3.0|1.20.2.0"}
+  group_by: host+vmnic
+  still_present: persistent
+  evaluator: config_match
+  params: {}
+  levels:
+    - {level: P2, when: "matched"}
+  exclude: []
+  meaning: 这台主机装的 Intel 10G 网卡驱动正好是有已知缺陷的两个版本之一：驱动会误判发送卡死并重置网卡，导致链路短暂断开，做 vMotion 时最容易碰到。
+  advice: 把这类网卡的驱动升级到 1.22.1.0 或更新；升级后如果仍有断链，再请服务器厂商检查网卡和固件。
+  kb: [411106, 436604]
+  versions: ESXi 8.0
+  fixed_in: ixgben 1.22.1.0
+  verified: true
+  note: KB 说的是 Intel 异步驱动，但条件是两个精确版本号，收件箱驱动不用这两个版本号，清单里不会混淆，所以保留。
+  overlap: ""
+
+- id: KB-NET-012
+  title: 板载博通千兆网卡驱动有发送卡死问题
+  domain: network
+  class: B
+  sources: [config]
+  match:
+    event_ids: []
+    config: {driver: ntg3, driver_version: "<4.1.15"}
+  group_by: host+vmnic
+  still_present: persistent
+  evaluator: config_match
+  params: {}
+  levels:
+    - {level: P2, when: 'matched and host_rule_hit("KB-NET-008")'}
+    - {level: P3, when: "matched"}
+  exclude: []
+  meaning: 这类网卡（常见于服务器板载千兆口，很多环境拿来跑管理网络）的驱动在 4.1.15 之前有一个少见的竞争问题，触发后发送队列停住，虚拟机或主机管理网络会不通。
+  advice: 下次维护窗口把 ESXi 升级到 7.0 U3v、8.0 U3e 或更新版本，或单独把这类网卡驱动升到 4.1.15 及以上；如果这类网卡承载管理网络，在升级前确保管理网络有另一块不同型号的网卡做冗余。
+  kb: [370372, 401583]
+  versions: ESXi 7.0.x、8.0.x
+  fixed_in: ESXi 7.0 U3v / 8.0 U3e（ntg3 4.1.15）
+  verified: true
+  note: v0.2（用户 11-08 定）：同主机在采集期内命中 KB-NET-008 的发送卡死日志，说明这个缺陷已经触发，升 P2；这时 KB-NET-008 在该主机上不再单独出发现，它的次数和时间写进本条现象。没有卡死日志的维持 P3。
+  overlap: ""
+  supersedes: [KB-NET-008]
+
+- id: KB-NET-014
+  title: QLogic 网卡驱动会导致主机失联
+  domain: network
+  class: B
+  sources: [config]
+  match:
+    event_ids: []
+    config: {driver: qedentv, driver_version: "==3.70.7.0", esxi_version: [">=7.0.3", "<8.0"]}
+  group_by: host
+  still_present: persistent
+  evaluator: config_match
+  params: {}
+  levels:
+    - {level: P2, when: "matched"}
+  exclude: []
+  meaning: 这个版本的 QLogic 网卡驱动有竞争问题，会让主机管理服务卡死，主机在 vCenter 里间歇性失联，重启管理服务也不一定能恢复。
+  advice: 把这类网卡的驱动升级到 3.70.35.0 或更新；暂时没法升级的，可以按厂商说明关闭驱动的周期性统计参数并重启主机，但升级后要把这个参数改回来。
+  kb: [317890, 432529]
+  versions: ESXi 7.0.3
+  fixed_in: qedentv 3.70.35.0
+  verified: true
+  note: ""
+  overlap: ""
+
+- id: KB-NET-015
+  title: X722 网卡驱动固件组合会断链
+  domain: network
+  class: B
+  sources: [config]
+  match:
+    event_ids: []
+    config: {driver: i40en, driver_version: "==2.8.4.0|2.9.2.0", firmware_version: "==6.50", esxi_version: ">=8.0"}
+  group_by: host+vmnic
+  still_present: persistent
+  evaluator: config_match
+  params: {}
+  levels:
+    - {level: P2, when: "matched"}
+  exclude: []
+  meaning: 这个驱动版本和 6.50 版网卡固件搭配时有兼容问题，Intel X722 网卡在升级到 ESXi 8 之后会频繁断开再恢复。
+  advice: 临时办法是把网卡驱动退回 2.5.2.0；根本办法是向服务器厂商索取针对 X722 链路问题的驱动固件配套包后一起升级。
+  kb: [401447]
+  versions: ESXi 8.x
+  fixed_in: ""
+  verified: true
+  note: KB 原文为“i40en driver 2.8.4.0 or 2.9.2.0 with firmware 6.50”，环境为 ESXi 8.x。驱动 2.9.2.0 + 固件 6.50 也满足 KB-NET-003（固件 < 9.50），按 supersedes 由本条压过。固件字符串只取第一段比较。
+  overlap: ""
+  supersedes: [KB-NET-003]

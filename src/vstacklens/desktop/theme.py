@@ -3,25 +3,25 @@ from __future__ import annotations
 from string import Template
 
 TYPOGRAPHY = {
-    "body": 14, "secondary": 13, "table_header": 14, "page_title": 25,
-    "page_subtitle": 13, "section_title": 18, "health": 28, "number": 36,
-    "priority_number": 25, "risk_badge": 13, "navigation": 14,
-    "navigation_group": 12, "context_value": 14, "risk_title": 25,
+    "body": 14, "secondary": 13, "table_header": 13, "page_title": 22,
+    "page_subtitle": 13, "section_title": 15, "health": 24, "number": 26,
+    "priority_number": 25, "risk_badge": 12, "navigation": 14,
+    "navigation_group": 12, "context_value": 14, "risk_title": 17,
     "detail_heading": 17, "button": 14, "asset_number": 21, "table_body":14,
 }
 SIZES = {
-    "page_margin": 16, "card_padding": 12, "card_gap": 8,
-    "navigation_row": 40, "navigation_compact": 34, "navigation_group": 12,
-    "navigation_icon": 20, "navigation_icon_gap": 12, "context_height": 36,
-    "table_header": 30, "table_row": 34, "cell_padding": 10,
+    "page_margin": 18, "card_padding": 16, "card_gap": 12,
+    "navigation_row": 36, "navigation_compact": 34, "navigation_group": 12,
+    "navigation_icon": 16, "navigation_icon_gap": 9, "context_height": 36,
+    "table_header": 30, "table_row": 34, "cell_padding": 12,
     "primary_button": 34, "secondary_button": 34, "input": 34,
-    "badge_width": 48, "badge_height": 28, "detail_gap": 20,
-    "sidebar": 204, "top_bar": 40, "page_top": 10, "title_strip_width": 4,
-    "title_strip_height": 24, "home_gap": 2, "home_top": 4, "home_bottom": 24,
+    "badge_width": 26, "badge_height": 18, "detail_gap": 20,
+    "sidebar": 172, "top_bar": 48, "page_top": 14, "title_strip_width": 3,
+    "title_strip_height": 28, "home_gap": 2, "home_top": 4, "home_bottom": 24,
     "conclusion_height": 140, "conclusion_divider": 96, "task_icon": 38,
     "task_height": 104, "section_gap": 4, "field_padding_y": 4,
     "primary_padding_x": 20, "navigation_group_later": 38, "navigation_group_compact": 28,
-    "brand_font": 19, "brand_subtitle": 13, "cell_icon_margin": 8,
+    "brand_font": 16, "brand_subtitle": 13, "cell_icon_margin": 8,
     "issues_grade_share":0.07,"issues_title_share":0.22,"issues_objects_share":0.15,
     "number_pair_gap":8,"number_group_gap":32,"asset_pair_gap":8,"asset_group_gap":24,
     "recent_time_width":180,"examples_value_share":0.56,
@@ -32,7 +32,7 @@ SIZES = {
     "batch2_problem_height":112,"batch2_action_height":50,"batch2_step_icon":52,
     "batch2_upgrade_config_height":432,"batch2_card_icon":32,"batch2_fold_height":96,
     "batch2_logo_size":108,"batch2_result_height":208,"batch2_step_icon_radius":26,"navigation_line_top_gap":8,"step_outline_width":2,"step_connector_width":1,"mode_radio_size":16,"mode_radio_gap":10,"mode_radio_dot":4,"fold_arrow":20,
-    "asset_table_shares":(.28,.25,.18,.15),"report_table_shares":(.22,.18,.27),"history_table_shares":(.12,.075,.27,.24,.20),
+    "asset_table_shares":(.28,.25,.18,.15),"report_table_shares":(.20,.15,.25,.24,.16),"history_table_shares":(.12,.075,.27,.24,.20),
 }
 
 
@@ -54,6 +54,8 @@ LIGHT = {
     "selection": "#EAE6DD", "hover": "#EFECE5",
     "divider":"#B7AFA3",
 }
+DARK.update(sunk="#171A21", border_strong="#3B3F4B", plot="#5BB79B")
+LIGHT.update(sunk="#EFECE5", border_strong="#CFC8BB", plot="#2F6E5E")
 for palette in (DARK, LIGHT):
     palette.update(surface_alt=palette["surface"], danger=palette["P1"], warning=palette["P2"])
     palette.update(scrollbar=palette["subtext"], scrollbar_hover=palette["subtext"])
@@ -115,7 +117,7 @@ QFrame#topBar {
     border-bottom: 1px solid ${border};
 }
 QFrame#sidebar {
-    background: ${sidebar};
+    background: ${surface};
     border-right: 1px solid ${border};
 }
 QLabel#brandTitle {
@@ -305,7 +307,7 @@ QLabel#mutedText, QLabel#cardDescription {
 }
 QLabel[badgeType="risk"] {
     border-radius: 2px;
-    padding: 3px 10px;
+    padding: 0px 4px;
     font-size: ${font_risk_badge}px;
     font-weight: 700;
 }
@@ -463,16 +465,21 @@ QPushButton#primaryButton:focus, QPushButton#loginPrimaryButton:focus { border-c
 QPushButton#primaryButton:hover:focus, QPushButton#loginPrimaryButton:hover:focus { border-color: ${primary_hover}; }
 QPushButton#primaryButton:disabled, QPushButton#loginPrimaryButton:disabled { background: ${surface}; border: 1px solid ${border}; color: ${subtext}; }
 QPushButton#quietButton:disabled { color: ${subtext}; }
-QListWidget#moduleNav[navigation="true"] { background: ${sidebar}; }
+QListWidget#moduleNav[navigation="true"] { background: ${surface}; }
 QListWidget#moduleNav[navigation="true"]::item { min-height: 26px; padding: 4px 10px; }
 QListWidget#moduleNav[navigation="true"]::item:disabled { min-height: 0; padding: 0; color: ${subtext}; }
 QLineEdit, QComboBox { background: ${surface}; }
 QFrame#contextBar { border-bottom: 1px solid ${border}; }
+QWidget#cardColumn { background: ${background}; }
+QListWidget#settingsCategories { background: ${background}; border: 0; font-size: 14px; }
+QListWidget#settingsCategories::item { height: 32px; padding: 0 12px; }
+QListWidget#settingsCategories::item:selected { background: ${sunk}; color: ${text}; font-weight: bold; }
 QListWidget#issueList { background: ${surface}; border: 1px solid ${border}; }
 QListWidget#issueList::item { border-bottom: 1px solid ${border}; }
 QListWidget#issueList::item:selected { background: ${selection}; }
 QWidget#issueRow { background: transparent; }
 QWidget#badgeCell { background: transparent; }
+QLabel#categoryTag[severity="P2"] { color: ${P2}; border: 1px solid ${P2}; }
 QWidget#numberSummary, QWidget#inlineNumberGroup { background: transparent; }
 QComboBox QAbstractItemView { background: ${surface}; color: ${text}; border: 1px solid ${border}; selection-background-color: ${selection}; selection-color: ${text}; }
 QToolTip { background: ${surface}; color: ${text}; border: 1px solid ${border}; padding: 4px; }
@@ -485,44 +492,77 @@ def current_stylesheet() -> str:
                   **{f"size_{key}": value for key, value in SIZES.items()}}
     parameters.update(size_primary_button_content=SIZES["primary_button"]-2, size_secondary_button_content=SIZES["secondary_button"]-2)
     parameters.update(size_input_content=SIZES["input"]-2-2*SIZES["field_padding_y"])
-    return _STYLE_TEMPLATE.substitute(parameters)
+    return _STYLE_TEMPLATE.substitute(parameters) + Template('\nQPushButton#outlineButton { border:1px solid ${border_strong}; }\nQLineEdit, QComboBox, QSpinBox, QTextEdit { border:1px solid ${border_strong}; }\nQLineEdit[readOnly="true"] { background:${sunk}; }\nQTableWidget[cardTable="true"] { border:none; }\nQLabel[uiRole="stat"] { font-size:22px; font-weight:700; }\nQLabel[uiRole="inline"] { font-size:20px; font-weight:700; }\nQLabel#homeEnvironmentTitle { font-size:22px; font-weight:700; border-left:3px solid ${primary}; padding-left:10px; }\nQPushButton#healthSummary { border:1px solid ${border_strong}; border-left:3px solid ${border_strong}; font-size:15px; padding:3px 12px; }\nQPushButton#healthSummary[healthRole="P1"] {border-left-color:${P1};}\nQPushButton#healthSummary[healthRole="P2"] {border-left-color:${P2};}\nQPushButton#healthSummary[healthRole="P3"] {border-left-color:${P3};}\nQPushButton#healthSummary[healthRole="success"] {border-left-color:${success};}\nQFrame#rowDivider {background:${border};border:0;}\nQFrame#thresholdDivider {background:${border_strong};border:0;}\nQLabel[uiRole="muted"] { font-size:13px; }\nQLabel[uiRole="card"] { font-size:15px; font-weight:700; }\nQLabel[uiRole="cluster"], QLabel[uiRole="detail"] { font-size:17px; font-weight:700; }\nQLabel[uiRole="number"] { font-size:26px; font-weight:700; }\nQLabel[uiRole="number"][compact="true"] { font-size:22px; }\nQLabel[foreground="subtext"] { color:${subtext}; }\nQLabel[foreground="text"] { color:${text}; }\nQLabel[foreground="success"] { color:${success}; }\nQLabel[foreground="P1"] { color:${P1}; }\nQLabel[foreground="P2"] { color:${P2}; }\nQLabel[foreground="P3"] { color:${P3}; }\nQWidget#plainSurface { background:transparent; }\nQFrame#sectionCard { border:1px solid ${border}; border-radius:2px; background:${surface}; }\nQFrame#kpiGrid { border:1px solid ${border}; background:${surface}; }\nQFrame#kpiCell { border:0; background:${surface}; }\nQFrame#kpiCell[divider="true"] { border-left:1px solid ${border}; }\nQLabel#categoryTag { font-size:12px; border:1px solid ${border_strong}; color:${text}; background:transparent; border-radius:2px; }\nQTabBar#textTabs { background:transparent; border-bottom:1px solid ${border}; }\nQTabBar#textTabs::tab { background:transparent; color:${subtext}; padding:6px 10px 7px; border:0; border-bottom:2px solid transparent; }\nQTabBar#textTabs::tab:selected { color:${text}; font-weight:700; border-bottom:2px solid ${text}; }\nQPushButton#environmentTab { background:transparent; border:0; border-bottom:2px solid transparent; color:${subtext}; padding:0 10px; }\nQPushButton#environmentTab:checked { color:${text}; font-weight:700; border-bottom:2px solid ${text}; }\nQPushButton#quietButton { color:${text}; text-decoration:underline; }\nQPushButton#quietButton:hover { text-decoration:underline; }\nQLabel[badgeType="status"] { font-size:14px; padding:0; }\nQTableWidget::item { padding:7px 12px; }\n').substitute(parameters)
 
 
 def apply_application_theme(app, name: str) -> None:
-    """Update existing windows, native palettes, and every custom painter."""
-    from PySide6.QtCore import QObject, QEvent, Qt
-    from PySide6.QtGui import QColor, QPalette
-    from PySide6.QtWidgets import QWidget
-    from vstacklens.desktop.windowing import enable_windows_dark_title_bar
+    """Apply the shared palette/QSS once and refresh the currently visible windows."""
+    from PySide6.QtCore import Qt
+    from vstacklens.desktop.refresh_priority import prioritize_gui_theme
     from vstacklens.desktop.widgets import ensure_common_control_style
 
     ensure_common_control_style(app)
-
     requested = name if name in THEMES else "light"
-    if (
-        requested == current_theme()
-        and hasattr(app, "_vstacklens_theme_filter")
-        and app.styleSheet() == current_stylesheet()
-    ):
+    theme_filter = getattr(app, "_vstacklens_theme_filter", None)
+    if requested == current_theme() and theme_filter is not None and app.styleSheet() == current_stylesheet():
         return
-    windows=list(app.topLevelWidgets())
-    previous=[(window,window.updatesEnabled()) for window in windows]
-    for window,_ in previous:window.setUpdatesEnabled(False)
-    app.setOverrideCursor(Qt.WaitCursor)
-    try:
-        _apply_theme_palette(app,name,windows)
-    finally:
-        for window,enabled in previous:
-            window.setUpdatesEnabled(enabled)
-            if enabled:QWidget.update(window)
-        app.restoreOverrideCursor()
 
-def _apply_theme_palette(app,name,windows):
-    from PySide6.QtCore import QObject,QEvent
-    from PySide6.QtGui import QColor,QPalette
+    windows = [window for window in app.topLevelWidgets() if window.isVisible()]
+    enabled_windows = [window for window in windows if window.updatesEnabled()]
+    if theme_filter is None:
+        theme_filter = _window_theme_filter(app)
+        app._vstacklens_theme_filter = theme_filter
+    else:
+        # The filter only handles Show. Palette and QSS changes otherwise
+        # dispatch thousands of unrelated native events through Python.
+        app.removeEventFilter(theme_filter)
+    for window in enabled_windows:
+        window.setUpdatesEnabled(False)
+    if windows:
+        app.setOverrideCursor(Qt.WaitCursor)
+    try:
+        with prioritize_gui_theme():
+            _apply_theme_palette(app, requested)
+            for window in app.topLevelWidgets():
+                if window.isVisible():
+                    _refresh_window_theme(window)
+    finally:
+        app.installEventFilter(theme_filter)
+        for window in enabled_windows:
+            # Qt schedules the necessary repaint when updates are re-enabled.
+            window.setUpdatesEnabled(True)
+        if windows:
+            app.restoreOverrideCursor()
+
+
+def _window_theme_filter(app):
+    from PySide6.QtCore import QObject, QEvent
     from PySide6.QtWidgets import QWidget
+
+    class WindowThemeFilter(QObject):
+        def eventFilter(self, watched, event):
+            if event.type() == QEvent.Show and isinstance(watched, QWidget) and watched.isWindow():
+                _refresh_window_theme(watched)
+            return False
+
+    return WindowThemeFilter(app)
+
+
+def _refresh_window_theme(window):
     from vstacklens.desktop.windowing import enable_windows_dark_title_bar
-    style = set_theme(name)
+
+    theme = current_theme()
+    enable_windows_dark_title_bar(window, enabled=theme == "dark")
+    refresh = getattr(window, "_refresh_theme_icons", None)
+    if callable(refresh) and getattr(window, "_vstacklens_icons_theme", None) != theme:
+        refresh()
+        window._vstacklens_icons_theme = theme
+
+
+def _apply_theme_palette(app, name):
+    from PySide6.QtGui import QColor, QPalette
+
+    stylesheet = set_theme(name)
     palette = QPalette()
     for role, key in (
         (QPalette.Window, "background"), (QPalette.WindowText, "text"),
@@ -535,23 +575,10 @@ def _apply_theme_palette(app,name,windows):
         palette.setColor(role, QColor(COLORS[key]))
     for role in (QPalette.WindowText, QPalette.Text, QPalette.ButtonText):
         palette.setColor(QPalette.Disabled, role, QColor(COLORS["subtext"]))
-    app.setPalette(palette)
-    app.setStyleSheet(style)
-    if not hasattr(app, "_vstacklens_theme_filter"):
-        class WindowThemeFilter(QObject):
-            def eventFilter(self, watched, event):
-                if event.type() == QEvent.Show and isinstance(watched, QWidget) and watched.isWindow():
-                    enable_windows_dark_title_bar(watched, enabled=current_theme() == "dark")
-                return False
-        app._vstacklens_theme_filter = WindowThemeFilter(app)
-        app.installEventFilter(app._vstacklens_theme_filter)
-    for window in windows:
-        enable_windows_dark_title_bar(window, enabled=current_theme() == "dark")
-        refresh = getattr(window, "_refresh_theme_icons", None)
-        if refresh:
-            refresh()
-    for widget in app.allWidgets():
-        QWidget.update(widget)
+    if app.palette() != palette:
+        app.setPalette(palette)
+    if app.styleSheet() != stylesheet:
+        app.setStyleSheet(stylesheet)
 
 
 APP_STYLE = ""

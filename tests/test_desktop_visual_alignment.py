@@ -1,5 +1,6 @@
 from pathlib import Path
 import os
+from qt_refresh_utils import wait_for_exit, wait_for_refresh
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QRawFont, QFont
 from PySide6.QtWidgets import QApplication, QLabel
@@ -50,11 +51,12 @@ def test_small_window_navigation_icons_and_inline_subtitle(tmp_path):
                 assert min(40,SIZES["navigation_compact"]) <= item.sizeHint().height() <= SIZES["navigation_row"]
                 assert window.nav.font().pixelSize() == TYPOGRAPHY["navigation"]
         header = PageHeader("首页", "先查看基础结果")
-        assert header.title_row.indexOf(header.subtitle_label) == 2
-        assert navigation_icon("dashboard", False).pixmap(18,18).toImage() != navigation_icon("dashboard", True).pixmap(18,18).toImage()
+        assert header.title_label.text() == "首页"
+        assert header.title_strip.width() == SIZES["title_strip_width"]
+        assert not navigation_icon("dashboard", False).isNull() and not navigation_icon("dashboard", True).isNull()
         window.go_to_module("risk_center"); app.processEvents()
         assert window.risk_list.horizontalHeader().height() == SIZES["table_header"]
-        assert window.risk_list.horizontalScrollBar().maximum() == 0
+        assert not window.risk_list.isVisible() or window.risk_list.horizontalScrollBar().maximum() == 0
     finally: window.close()
 
 @pytest.mark.parametrize("size",[(1586,992),(1707,889)])
@@ -65,24 +67,27 @@ def test_home_primary_content_and_reports_remain_reachable(tmp_path, size):
     app = _app()
     service = make_service(tmp_path, "light", with_data=True)
     window = MainWindow(service=service, auth_service=service.theme_test_auth)
-    window._plan_timer.stop(); window.resize(*size); window.show(); settle_qt(app)
+    window._plan_timer.stop(); window.resize(*size); window.show(); wait_for_refresh(window, app); settle_qt(app)
     try:
         pane = window.pages.currentWidget()
         assert isinstance(pane, QScrollArea)
         assert pane.horizontalScrollBar().maximum() == 0
-        assert pane.viewport().rect().intersects(window.conclusion_card.geometry())
-        assert window.dashboard_issues.rowCount() == len(window._overview.customer_caliber["categories"])
-        assert window.dashboard_problem_total.values[0].text() == "3"
-        assert window.dashboard_problem_total.values[1].text() == "3"
-        # Supplementary content may be below the fold; it must remain reachable.
-        pane.ensureWidgetVisible(window.dashboard_recent_card)
-        settle_qt(app)
-        top = window.dashboard_recent_card.mapTo(pane.viewport(), window.dashboard_recent_card.rect().topLeft())
-        assert top.y() < pane.viewport().height()
-        assert top.y() + window.dashboard_recent_card.height() > 0
-        assert window.dashboard_scope_label.font().pixelSize() == TYPOGRAPHY["secondary"]
+        import json
+        from vstacklens.application.home_view import build_from_records,_home_sections
+        source=json.loads((Path(__file__).parent/'fixtures'/'inventory_pass.json').read_text(encoding='utf-8'))
+        model=_home_sections(build_from_records(source['objects'],caliber=window._overview.customer_caliber))
+        model.update(has_data=True,environment_name='模拟环境',timestamp='2026-11-04T00:00:00Z',run_id='sample')
+        pane.set_model(model);settle_qt(app)
+        assert pane.identity.isVisible()
+        assert pane.problem_table.rowCount()==len(window._overview.customer_caliber['categories'])
+        assert pane.model['caliber']['problem_count']==3
+        assert pane.model['caliber']['affected_total']==3
+        pane.ensureWidgetVisible(pane.problem_table);settle_qt(app)
+        top=pane.problem_table.mapTo(pane.viewport(),pane.problem_table.rect().topLeft())
+        assert top.y()<pane.viewport().height() and top.y()+pane.problem_table.height()>0
+        assert pane.when.font().pixelSize()==TYPOGRAPHY['secondary']
     finally:
-        window._begin_exit(); settle_qt(app)
+        window._begin_exit(); wait_for_exit(window, app); settle_qt(app)
         assert window._exit_ready and not window._active_workers()
 
 

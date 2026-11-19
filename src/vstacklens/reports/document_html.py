@@ -5,7 +5,7 @@ from html import escape
 import json
 
 from vstacklens.reports.document_model import get_document, COLORS, NAVY, INK
-from vstacklens.reports.document_output import document_for_medium
+from vstacklens.reports.document_output import document_for_medium, add_collection_notice
 
 CSS = r'''
 :root{--navy:#163B63;--ink:#24364A;--muted:#64748B;--line:#B9C8D6;--surface:#F1F5F9;--p1:#B3261E;--p2:#A15C07;--p3:#3F6688}
@@ -26,10 +26,10 @@ JS = r'''
 const D=JSON.parse(document.getElementById("document-data").textContent);
 const E=s=>String(s??"").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/\u0022/g,"&quot;").replace(/'/g,"&#39;");
 const badge=l=>`<span class="badge ${E(l)}">${E(l)}</span>`;
-function table(t){if(!t?.rows?.length)return "";
+function table(t){if(!t?.rows?.length||t.pdf_only)return "";
  const widths=t.weights.map((w,i)=>Math.max(90,w*80,Math.min(280,t.headers[i].length*15+20))),total=widths.reduce((a,b)=>a+b,0);
  const cols=widths.map(w=>`<col style="width:${100*w/total}%">`).join("");
- return `<div class="table-scroll" tabindex="0" role="region" aria-label="${E(t.title)}"><table style="min-width:${total}px" data-table="${E(t.id)}"><colgroup>${cols}</colgroup><thead><tr>${t.headers.map(h=>`<th>${E(h)}</th>`).join("")}</tr></thead><tbody>${t.rows.map(r=>`<tr data-row="${E(r.id)}">${r.cells.map((v,i)=>`<td>${t.headers[i]==="等级"&&D.colors[v]?badge(v):E(v)}</td>`).join("")}</tr>`).join("")}</tbody></table></div><p class="hint scroll-hint">表格可左右滑动查看</p>${(t.notes||[]).map(n=>`<p>${E(n)}</p>`).join("")}`;
+ return `<div class="table-scroll" tabindex="0" role="region" aria-label="${E(t.title)}"><table style="min-width:${total}px" data-table="${E(t.id)}"><colgroup>${cols}</colgroup><thead><tr>${t.headers.map(h=>`<th>${E(h)}</th>`).join("")}</tr></thead><tbody>${t.rows.map(r=>`<tr data-row="${E(r.id)}">${r.cells.map((v,i)=>`<td style="${t.headers[i]==="状态"&&r.status_color?`color:${E(r.status_color)}`:""}">${t.headers[i]==="等级"&&D.colors[v]?badge(v):E(v)}</td>`).join("")}</tr>`).join("")}</tbody></table></div><p class="hint scroll-hint">表格可左右滑动查看</p>${(t.notes||[]).map(n=>`<p>${E(n)}</p>`).join("")}`;
 }
 function graph(g){return `<div class="chart"><h3>${E(g.title)}</h3>${g.series.map(r=>`<div class="chart-row"><span class="chart-label">${E(r.name)}</span><div class="track"><span class="bar" style="width:${100*r.value/g.axis_max}%"></span><span class="threshold" style="left:${100*g.threshold/g.axis_max}%"></span></div><span class="value">${E(r.text)}</span></div>`).join("")}<div class="ticks">${g.ticks.map(t=>`<span>${E(t.text)}</span>`).join("")}</div>${g.more?`<p class="reference">${E(g.more)}</p>`:""}</div>`}
 function problem(p){const highest=D.sections.find(s=>s.kind==="problems")?.items[0]?.level;
@@ -83,7 +83,9 @@ def html_page(document):
 
 
 def write_document_html(report,context,stage):
-    document=document_for_medium(get_document(report,context),'html')
+    from vstacklens.reports.document_output import prepare_customer_names
+    prepare_customer_names()
+    document=document_for_medium(add_collection_notice(get_document(report,context),report),'html')
     (stage/'data/customer_report_payload.json').write_text(json.dumps({'title':document['title'],'document':document,**document['metadata']},ensure_ascii=False,indent=2),'utf-8')
     (stage/'assets/report.css').write_text(CSS,'utf-8')
     (stage/'assets/report.js').write_text(JS,'utf-8')

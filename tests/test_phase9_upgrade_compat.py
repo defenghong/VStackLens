@@ -82,15 +82,15 @@ def test_summary_groups_existing_results_without_reclassifying_them(tmp_path: Pa
         ],
     }
     groups = build_conclusion_summary(payload)
-    assert len(groups["blocking"]) == 2
-    assert [item["name"] for item in groups["recommended"]] == ["esxi-1 / X710"]
-    assert len(groups["unknown"]) == 1
+    assert groups['blocking'] == [] and groups['recommended'] == []
+    assert len(groups['unknown']) == 1  # Whole-machine certification is an ungraded review.
     payload.update({"metadata": {}, "data_versions": {}, "collection_warnings": []})
     index = render_upgrade_compat_html(payload, tmp_path / "report")
     text = index.read_text(encoding="utf-8")
-    assert "升级前需处理" in text and "可直接升级 / 已通过" in text
-    assert "驱动低于最低认证版本" in text
-    assert "设备待人工核对" in text
+    view = json.loads((index.parent / 'data/report_view.json').read_text('utf-8'))
+    assert view['statistics']['classification']['N'] == 3
+    assert view['statistics']['levels'] == {'P1': 0, 'P2': 0, 'P3': 0}
+    assert payload['device_results'][0]['matches']['vcg']['status'] == 'DRIVER_VERSION_BELOW_MINIMUM'
 
 
 def test_report_renders_empty_tier_and_missing_host_context_in_html(tmp_path: Path) -> None:
@@ -101,10 +101,11 @@ def test_report_renders_empty_tier_and_missing_host_context_in_html(tmp_path: Pa
     }
     html_path = render_upgrade_compat_html(payload, tmp_path / "html")
     html = html_path.read_text(encoding="utf-8")
-    assert "台整机已认证" in html
-    assert "未发现整机认证阻塞主机" in html
-    assert "查看 0 个设备判定" in html
-    assert "主机兼容性概览" in html and "受阻主机与整机型号判定" in html
+    view = json.loads((html_path.parent / 'data/report_view.json').read_text('utf-8'))
+    assert view['hosts'][0]['server_cert'] == 'ok'
+    assert view['meta']['scenario'] == 'unknown'
+    assert not view['devices'] and view['hosts'][0]['verdict'] == 'nodata'
+    assert '主机分组' in html and '升级前提' in html
 
 
 def test_direct_collection_preserves_host_context_and_missing_fields_stay_none(tmp_path: Path) -> None:

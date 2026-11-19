@@ -210,7 +210,7 @@ def test_vsan_network_cross_checks_selected_adapter_and_recovers_missing_label()
     assert network["cross_validation"] == {"path_count": 2, "checked": 1, "recovered_labels": 1, "mismatches": 0}
 
 
-def test_vsan_report_semantics_promote_only_confirmed_abnormal_categories() -> None:
+def test_vsan_report_semantics_does_not_grade_unclassified_summary_counts() -> None:
     builder = ReportContextBuilder()
     categories, findings, _ = builder._vsan_report_semantics({
         "status": "collected",
@@ -230,9 +230,7 @@ def test_vsan_report_semantics_promote_only_confirmed_abnormal_categories() -> N
     status = {item["category_id"]: item["status"] for item in categories}
     assert status["VSAN-CLUSTER-HEALTH"] == "需关注"
     assert status["VSAN-RESYNC"] == "正常"
-    assert [item["rule_id"] for item in findings] == ["VSAN-01"]
-    assert findings[0]["risk_level"] == "P1"
-    assert builder._remediation_plan(findings)[0]["rule_id"] == "VSAN-01"
+    assert findings == []
 
 
 def test_vsan_report_semantics_keeps_missing_disk_health_and_network_label_unconfirmed() -> None:
@@ -311,11 +309,21 @@ def test_v2_vsan_risk_and_visibility_flow_from_saved_inventory(tmp_path) -> None
         # the bridge rule actually executed at collection time for derived grades.
         raw_rules = RulePackLoader().load_raw(Path(__file__).resolve().parents[1] / "rulepacks" / "builtin-vsphere-v1")
         bridge = next(SchemaValidator().validate_rule(item) for item in raw_rules if item["rule_id"] == "VSL-DS-020")
-        inventory = InventoryNormalizer().normalize({"objects": [{"object_type": "Datastore", "object_key": "datastore-1", "object_name": "vSAN", "properties": {**datastore, "vsan_issue_count": 0}}]})
         run = RunContext(run_id=run_id, customer_id=customer_id, site_id=site_id, vcenter_id=vcenter_id, db_path=db_path)
         insert_rule(conn, bridge)
-        for result in RuleExecutor().execute(run, inventory, [bridge]):
-            insert_rule_result(conn, result)
+
+        def record_health(color):
+            from vstacklens.collection.vsan_standard_health import read_checks, summarize_checks
+            native = NS(groups=[NS(groupTests=[NS(testName="Operation Health", testHealth=color)])])
+            health = summarize_checks([{"standard_health_checks": read_checks(native)}])
+            props = {**datastore, "vsan_issue_count": health["issue_count"], "vsan_standard_health": health}
+            inventory = InventoryNormalizer().normalize({"objects": [{"object_type": "Datastore", "object_key": "datastore-1",
+                                                                       "object_name": "vSAN", "properties": props}]})
+            conn.execute("DELETE FROM rule_results WHERE run_id = ?", (run_id,))
+            for result in RuleExecutor().execute(run, inventory, [bridge]):
+                insert_rule_result(conn, result)
+
+        record_health("green")
 
         def check(expected_p1: int, expected_status: str) -> None:
             context = builder.build(conn, run_id)
@@ -336,11 +344,13 @@ def test_v2_vsan_risk_and_visibility_flow_from_saved_inventory(tmp_path) -> None
         datastore["vsan_disk_health_issues"] = [{"host": "esxi-01", "disk": "naa.cache", "status": "red", "summary": "磁盘健康异常"}]
         datastore["vsan_physical_disks"][0]["summary_health"] = "red"
         conn.execute("UPDATE inventory_objects SET properties_json = ? WHERE object_id = 'datastore-1'", (json.dumps(datastore),))
+        record_health("red")
         check(1, "需关注")
 
         datastore["datastore_is_vsan"] = False
         datastore["vsan_api_status"] = None
         host["vsan_enabled"] = False
+        record_health("green")
         conn.execute("UPDATE inventory_objects SET properties_json = ? WHERE object_id = 'datastore-1'", (json.dumps(datastore),))
         conn.execute("UPDATE inventory_objects SET properties_json = ? WHERE object_id = 'host-1'", (json.dumps(host),))
         context = builder.build(conn, run_id)

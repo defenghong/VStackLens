@@ -5,6 +5,7 @@ from typing import Any
 from vstacklens.core.context import RunContext
 from vstacklens.core.enums import DataQuality
 from vstacklens.core.time import utc_now_iso
+from vstacklens.findings.maintenance_evidence import maintenance_detail
 from vstacklens.inventory.canonical_models import CanonicalObject
 from vstacklens.rules.schema import RuleDefinition
 
@@ -60,6 +61,22 @@ class EvidenceBuilder:
                     "recommended_action_zh": rule.report_fields.remediation_zh,
                     "fault_detail": summary}
         handler = getattr(self, f"_evidence_{rule.rule_id.lower().replace('-', '_')}", None)
+        detail = maintenance_detail(rule.rule_id, props, current_value)
+        legacy_hardware = rule.rule_id == "VSL-HOST-024" and "hardwareStatusInfo" not in str(
+            props.get("hardware_health_collector_source") or ""
+        )
+        if detail is not None and not legacy_hardware:
+            summary, rows = detail
+            previous = handler(target, props) if handler else {}
+            sentence = f"{target.object_name}，{summary}。"
+            return {
+                **previous, "evidence_summary_zh": sentence, "fault_detail": summary,
+                "observed_detail": {**previous.get("observed_detail", {}), "current_value": current_value,
+                                    "maintenance_rows": rows, "maintenance_summary_zh": summary},
+                "expected_detail": {"expected_value": expected_value},
+                "affected_components": previous.get("affected_components", [target.object_name]),
+                "recommended_action_zh": rule.report_fields.remediation_zh,
+            }
         if handler:
             return handler(target, props)
         return {
@@ -70,20 +87,75 @@ class EvidenceBuilder:
             "recommended_action_zh": rule.report_fields.remediation_zh,
         }
 
-    def _evidence_vsl_vc_004(self, target: CanonicalObject, props: dict[str, Any]) -> dict[str, Any]:
-        count = props.get("red_alarm_count")
-        alarms = props.get("active_red_alarms") or []
-        affected = [self._alarm_component(item) for item in alarms if self._alarm_component(item)]
-        detail = self._alarm_detail_text(alarms)
+    def _evidence_vsl_ds_003(self, target: CanonicalObject, props: dict[str, Any]) -> dict[str, Any]:
+        value = props.get("latency_avg_ms")
+        host = props.get("latency_host_name")
+        operation = props.get("latency_operation")
+        unread = props.get("latency_unread_host_count")
+        disconnected = props.get("latency_disconnected_host_count")
+        summary = (
+            f"数据存储 {target.object_name} 最近 60 分钟实时数据的平均值最高为 {value:.1f} 毫秒，来自主机 {host} 的{operation}。"
+            if value is not None and host and operation else f"数据存储 {target.object_name} 的读写延迟资料不足。"
+        )
+        if unread:
+            summary += f"另有 {unread} 台挂载主机未取得数据。"
+        if props.get("latency_all_hosts_disconnected"):
+            summary = f"数据存储 {target.object_name} 的 {disconnected} 台挂载主机均未连接，本次不适用。"
+        elif disconnected:
+            summary += f"另有 {disconnected} 台主机未连接，未计入。"
         return {
-            "evidence_summary_zh": f"vCenter 当前存在 {count} 条红色活动告警，需要确认告警对象和根因。",
+            "evidence_summary_zh": summary,
             "observed_detail": {
-                "red_alarm_count": count,
-                "active_red_alarms": alarms,
+                "latency_avg_ms": value, "latency_host_name": host, "latency_operation": operation,
+                "latency_unread_host_count": unread, "latency_disconnected_host_count": disconnected,
             },
-            "expected_detail": {"red_alarm_count": 0, "expected_policy": "vCenter 不应存在红色活动告警。"},
+            "expected_detail": {"expected_policy": "挂载主机的读写平均延迟均低于 20 毫秒。"},
+            "affected_components": [target.object_name, host] if host else [target.object_name],
+            "recommended_action_zh": "核查延迟最高主机的存储路径、网络和阵列负载。",
+            "fault_detail": summary,
+        }
+
+    def _evidence_vsl_vm_004(self, target: CanonicalObject, props: dict[str, Any]) -> dict[str, Any]:
+        ready = props.get("cpu_ready_percent")
+        count = props.get("vcpu_count")
+        summary = (
+            f"虚拟机 {target.object_name} 平均每个 vCPU 就绪 {ready:g}%。"
+            if ready is not None else f"虚拟机 {target.object_name} 的就绪率资料不足。"
+        )
+        return {
+            "evidence_summary_zh": summary,
+            "observed_detail": {"cpu_ready_percent": ready, "vcpu_count": count},
+            "expected_detail": {"expected_policy": "平均每个 vCPU 就绪率低于 5%。"},
+            "affected_components": [target.object_name],
+            "recommended_action_zh": "核查主机负载与虚拟机的 vCPU 配置，确认是否存在调度争用。",
+        }
+
+    def _evidence_vsl_vc_004(self, target: CanonicalObject, props: dict[str, Any]) -> dict[str, Any]:
+        return self._alarm_evidence(props, "red", "红色")
+
+    def _evidence_vsl_vc_016(self, target: CanonicalObject, props: dict[str, Any]) -> dict[str, Any]:
+        return self._alarm_evidence(props, "yellow", "黄色")
+
+    def _alarm_evidence(self, props: dict[str, Any], color: str, label: str) -> dict[str, Any]:
+        count_key, alarms_key = f"{color}_alarm_count", f"active_{color}_alarms"
+        count, alarms = props.get(count_key), props.get(alarms_key)
+        unread = props.get("alarm_unread_count")
+        affected = [component for item in alarms or [] if (component := self._alarm_component(item))]
+        summary = (
+            f"vCenter 当前有 {count} 条{label}活动告警。"
+            if count is not None else f"vCenter 的{label}活动告警资料不足。"
+        )
+        detail = self._alarm_detail_text(alarms) if alarms else summary
+        if unread:
+            suffix = f"另有 {unread} 条告警无法读取。"
+            summary += suffix
+            detail = f"{detail.rstrip('。')}。{suffix}"
+        return {
+            "evidence_summary_zh": summary,
+            "observed_detail": {count_key: count, alarms_key: alarms, "alarm_unread_count": unread},
+            "expected_detail": {count_key: 0, "expected_policy": f"vCenter 无{label}活动告警。"},
             "affected_components": affected,
-            "recommended_action_zh": "逐项打开红色告警，确认对象状态和根因，恢复后清理已解决告警并复跑巡检。",
+            "recommended_action_zh": "逐项核查告警对象、状态和触发原因。",
             "fault_detail": detail,
         }
 
@@ -172,8 +244,10 @@ class EvidenceBuilder:
 
     def _evidence_vsl_host_020(self, target: CanonicalObject, props: dict[str, Any]) -> dict[str, Any]:
         paths = props.get("affected_storage_paths") or []
+        summary = "主机到部分存储设备的全部路径均不可用" if props.get("host_storage_paths_all_down") else "主机存在异常存储路径"
         return {
-            "evidence_summary_zh": "主机存在异常存储路径，可能降低存储访问冗余。",
+            "evidence_summary_zh": summary + "。",
+            "fault_detail": self._path_detail_text(paths),
             "observed_detail": {"host_name": target.object_name, "storage_path_dead_count": props.get("storage_path_dead_count"), "affected_storage_paths": paths},
             "expected_detail": {"storage_path_dead_count": 0, "expected_path_state": "存储路径不应处于 dead、error 或 off 状态。"},
             "affected_components": [item.get("lun") or item.get("adapter") or target.object_name for item in paths] or [target.object_name],
@@ -321,8 +395,11 @@ class EvidenceBuilder:
     def _evidence_vsl_ds_007(self, target: CanonicalObject, props: dict[str, Any]) -> dict[str, Any]:
         issues = props.get("datastore_multipath_issue_count")
         detail = props.get("datastore_path_issue_detail") or []
+        summary = f"数据存储 {target.object_name} 存在 {issues} 条异常存储路径。"
+        if props.get("datastore_paths_all_down"):
+            summary += "部分主机到对应存储设备的全部路径均不可用。"
         return {
-            "evidence_summary_zh": f"数据存储 {target.object_name} 存在 {issues} 条异常存储路径。",
+            "evidence_summary_zh": summary,
             "observed_detail": {"datastore_name": target.object_name, "datastore_multipath_issue_count": issues, "datastore_path_issue_detail": detail},
             "expected_detail": {"datastore_multipath_issue_count": 0, "expected_policy": "存储路径不应处于 dead、error 或 off 状态。"},
             "affected_components": [self._path_component(item) for item in detail] or [target.object_name],
@@ -334,7 +411,7 @@ class EvidenceBuilder:
         count = props.get("datastore_active_path_count")
         threshold = props.get("min_datastore_active_paths") or 2
         return {
-            "evidence_summary_zh": f"数据存储 {target.object_name} 当前活动路径数量为 {count}，低于建议值 {threshold}。",
+            "evidence_summary_zh": f"数据存储 {target.object_name} 当前活动路径数量为 {count} 条，低于建议值 {threshold} 条。",
             "observed_detail": {"datastore_name": target.object_name, "datastore_active_path_count": count, "datastore_total_path_count": props.get("datastore_total_path_count")},
             "expected_detail": {"min_datastore_active_paths": threshold, "expected_policy": "共享 VMFS 数据存储建议保留至少两条活动路径。"},
             "affected_components": [target.object_name],
@@ -420,15 +497,28 @@ class EvidenceBuilder:
 
     def _evidence_vsl_vc_015(self, target: CanonicalObject, props: dict[str, Any]) -> dict[str, Any]:
         count = props.get("task_backlog_count")
-        items = props.get("task_backlog_items") or []
-        threshold = props.get("max_task_backlog_count") or 20
+        items = props.get("task_backlog_items")
+        task_states = {"queued": "排队中", "running": "运行中"}
+        if items is not None:
+            items = [{**item, "state": task_states.get(item.get("state"), "状态资料不足")} for item in items]
+        unread = props.get("task_backlog_unread_count")
+        threshold = props.get("max_task_backlog_count", 20)
+        summary = (
+            f"vCenter 已读取 {count} 个运行中或排队任务，建议上限为 {threshold} 个。"
+            if count is not None else "vCenter 近期任务资料不足。"
+        )
+        detail = self._task_detail_text(items) if items else summary
+        if unread:
+            suffix = f"另有 {unread} 条任务无法读取。"
+            summary += suffix
+            detail = f"{detail.rstrip('。')}。{suffix}"
         return {
-            "evidence_summary_zh": f"vCenter 当前运行中或排队任务数量为 {count}，高于建议阈值 {threshold}。",
-            "observed_detail": {"task_backlog_count": count, "task_backlog_items": items},
+            "evidence_summary_zh": summary,
+            "observed_detail": {"task_backlog_count": count, "task_backlog_items": items, "task_backlog_unread_count": unread},
             "expected_detail": {"max_task_backlog_count": threshold, "expected_policy": "运行中或排队任务数量应保持在可管理范围内。"},
-            "affected_components": [item.get("entity") or item.get("name") or target.object_name for item in items] or [target.object_name],
-            "recommended_action_zh": "查看积压任务详情，确认是否为计划内批量操作；异常任务需定位对象和相关服务状态。",
-            "fault_detail": self._task_detail_text(items),
+            "affected_components": [item.get("entity") or item.get("name") or target.object_name for item in items or []] or [target.object_name],
+            "recommended_action_zh": "查看积压任务详情，核对计划内批量操作与异常任务的对象和相关服务状态。",
+            "fault_detail": detail,
         }
 
     def _evidence_vsl_host_008(self, target: CanonicalObject, props: dict[str, Any]) -> dict[str, Any]:
@@ -609,6 +699,7 @@ class EvidenceBuilder:
                 "vsan_capacity_issue": props.get("vsan_capacity_issue"),
                 "vsan_cluster_names": props.get("vsan_cluster_names") or [],
                 "vsan_health_issues": props.get("vsan_health_issues") or [],
+                "vsan_standard_health": props.get("vsan_standard_health"),
                 "vsan_disk_health_issues": props.get("vsan_disk_health_issues") or [],
                 "vsan_object_health_issues": props.get("vsan_object_health_issues") or [],
                 "vsan_collector_source": props.get("vsan_collector_source"),
@@ -683,6 +774,7 @@ class EvidenceBuilder:
             "evidence_summary_zh": (
                 f"主机 {target.object_name} vCPU:pCPU 比例为 {self._ratio_text(cpu_ratio)}，"
                 f"内存分配比例为 {self._percent_text(None if memory_ratio is None else float(memory_ratio) * 100)}。"
+                f"{props.get('host_resource_allocation_scope') or ''}"
             ),
             "observed_detail": {
                 "host_name": target.object_name,
@@ -719,15 +811,13 @@ class EvidenceBuilder:
         return entity or name
 
     def _alarm_detail_text(self, alarms: list[dict[str, Any]]) -> str:
-        if not alarms:
-            return "当前采集到红色告警数量，但未返回具体告警名称，请在 vCenter 告警视图中逐项核查。"
         lines = []
         for alarm in alarms:
             name = alarm.get("alarm_name") or "未命名告警"
-            entity = alarm.get("entity_name") or "未采集对象"
-            status = alarm.get("status") or "红色"
-            lines.append(f"{name}，对象：{entity}，状态：{status}")
-        return "；".join(lines)
+            entity = alarm.get("entity_name") or "告警对象资料不足"
+            status = alarm.get("status") or "告警状态资料不足"
+            lines.append(f"{name}（{entity}，{status}）")
+        return "。".join(lines)
 
     def _path_component(self, path: dict[str, Any]) -> str:
         return " / ".join(str(path.get(key) or "") for key in ("host", "adapter", "lun", "target") if path.get(key))
@@ -736,18 +826,25 @@ class EvidenceBuilder:
         if not paths:
             return "当前未列出具体异常路径，请在主机存储路径视图中复核。"
         lines = []
+        states = {"dead": "路径不可用", "disabled": "路径已禁用", "error": "路径异常", "off": "路径关闭"}
         for path in paths:
-            lines.append(
-                f"主机：{path.get('host') or '未采集'}，适配器：{path.get('adapter') or '未采集'}，"
-                f"LUN：{path.get('lun') or '未采集'}，目标：{path.get('target') or '未采集'}，状态：{path.get('state') or '未采集'}"
-            )
+            state = states.get(path.get("state"), "状态未取得")
+            text = f"{self._path_component(path)}（{state}）"
+            if path.get("all_paths_down"):
+                text += "，该主机到此存储设备的全部路径均不可用"
+            elif "available_paths" in path:
+                qualifier = "仍有" if path.get("path_state_complete") else "已确认有"
+                text += f"，{qualifier} {path['available_paths']} 条可用路径"
+                if not path.get("path_state_complete"):
+                    text += "，部分路径状态未取得"
+            lines.append(text)
         return "；".join(lines)
 
     def _task_detail_text(self, tasks: list[dict[str, Any]]) -> str:
         if not tasks:
             return "当前仅采集到任务数量，未列出具体任务。"
-        return "；".join(
-            f"任务：{item.get('name') or '未命名'}，对象：{item.get('entity') or '未采集'}，状态：{item.get('state') or '未采集'}"
+        return "。".join(
+            f"任务 {item.get('name') or '名称资料不足'}（对象 {item.get('entity') or '资料不足'}，{item.get('state') or '状态资料不足'}）"
             for item in tasks
         )
 

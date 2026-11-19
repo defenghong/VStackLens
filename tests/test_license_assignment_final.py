@@ -42,6 +42,8 @@ def content(entries, *, inventory=(), failure=None, uuid="vc-A"):
     (..., "unknown", None), (None, "parse_failed", None), ("not-a-date", "parse_failed", None),
     ("999999", "parse_failed", None), (False, "parse_failed", None)])
 def test_expiry_matrix_for_both_target_types(kind, entity, product, expiry, expected, days):
+    if kind == 'vCenter' and expiry is ...:
+        expected, days = 'perpetual', 999999  # Complete paid vCenter property list has no expiry field.
     state = query_entity_license(content([assignment(license(expiry, product=product), entity)]), entity, kind, "vc-A", now=NOW)
     assert state["assigned"] is True
     assert state["expiration_state"] == expected
@@ -52,7 +54,7 @@ def test_expiry_matrix_for_both_target_types(kind, entity, product, expiry, expe
     text = license_summary(projected, kind == "HostSystem", entity)
     assert "已分配" in text
     if expected not in {"perpetual", "dated"}:
-        assert "无法确认" in text and "永久授权" not in text and "正常" not in text
+        assert "资料不足" in text and "永久授权" not in text and "正常" not in text
 
 
 def test_other_products_and_stock_expirations_never_affect_target():
@@ -231,7 +233,7 @@ def test_old_sentinel_and_old_display_string_do_not_prove_perpetual(host):
     prefix = "host_license_" if host else "license_"
     data = {prefix + "expiration_days" if host else "license_days_remaining": 999999,
             prefix + "expiration_date": "永久授权", prefix + "assigned": True}
-    assert expiry_label(data, host) == "到期状态无法确认"
+    assert expiry_label(data, host) == "资料不足"
 
 
 @pytest.mark.parametrize("scenario", ["perpetual", "dated", "unknown", "invalid", "unassigned", "legacy"])
@@ -252,7 +254,8 @@ def test_shared_document_preserves_each_licensing_object_and_separate_states(sce
             "vCenter": [{"object_key": "vc-A", "object_name": "VC", "properties": {"connected": True}}],
             "HostSystem": [{"object_key": "host-1", "object_name": "SAME-NAME", "properties": props}]}})
     payload = PdfReportEngine()._build_payload(report, {})
-    row, = [x for x in payload["certificates"]["licenses"] if "[host-1]" in x]
+    row, = [x for x in payload['certificates']['license_table']['rows'] if x[0] == 'SAME-NAME']
+    assert 'host-1' not in str(row)
     document = get_document(report, {})
     # Later direct human decision: customer environment shows only assignment,
     # name and version; source expiry still checked above and in rule tests.
@@ -260,7 +263,7 @@ def test_shared_document_preserves_each_licensing_object_and_separate_states(sce
     target_rows = [(table, r) for table in tables for r in table["rows"] if "host-1" in r["key"]]
     if scenario == "legacy":
         assert not target_rows  # No modern entity evidence: do not fabricate a current assignment.
-        assert "无法确认" in row and "永久授权" not in row
+        assert row[3:] == ['未取得', '资料不足']
         return
     table, target = target_rows[0]
     cells = dict(zip(table["headers"], target["cells"]))
@@ -269,13 +272,13 @@ def test_shared_document_preserves_each_licensing_object_and_separate_states(sce
     assert not any(word in header for header in table["headers"] for word in ("到期", "有效期"))
     assert not any("永久授权" in str(v) or "正常" in str(v) for v in target["cells"])
     if scenario == "perpetual":
-        assert "永久授权" in row and "无法确认" not in row
+        assert row[3:] == ['永久', '正常']
     elif scenario == "dated":
-        assert "2027-10-25" in row and "365 天" in row
+        assert row[3:] == ['2027-10-25', '资料不足']
     elif scenario == "unassigned":
         assert "未分配" in row and "已过期" not in row
     else:
-        assert "无法确认" in row and "永久授权" not in row and "正常" not in row
+        assert row[3:] == ['未取得', '资料不足']
 
 
 
@@ -297,7 +300,9 @@ def rules():
 @pytest.mark.parametrize("scenario,expected", [("perpetual", "passed"), ("valid", "passed"), ("near", "failed"),
     ("expired", "failed"), ("missing", "unavailable"), ("invalid", "unavailable"),
     ("permission", "unavailable"), ("query", "unavailable"), ("legacy", "unavailable"), ("unassigned", None)])
-def test_original_rule_status_and_evidence_match_source(host, scenario, expected, rules, tmp_path):
+def test_rule_status_and_evidence_match_source(host, scenario, expected, rules, tmp_path):
+    if not host and scenario == 'missing':
+        expected = 'passed'  # Newly captured complete non-evaluation vCenter properties prove no expiry.
     from vstacklens.core.context import RunContext
     from vstacklens.inventory.normalizer import InventoryNormalizer
     from vstacklens.rules.executor import RuleExecutor
@@ -314,14 +319,16 @@ def test_original_rule_status_and_evidence_match_source(host, scenario, expected
         props = {"host_license_assigned": True, "host_license_name": "OLD", "host_license_edition": "OLD",
                  "host_license_is_evaluation": False, "host_license_expiration_date": "永久授权",
                  "host_license_expiration_days": 999999} if host else {"license_days_remaining": 999999}
+    if host:
+        props["connection_state"] = "connected"
     raw = {"objects": [{"object_type": kind, "object_key": entity, "object_name": "SAME-NAME", "properties": props}]}
     inventory = InventoryNormalizer().normalize(raw)
     run = RunContext("offline-license", "customer-fixture", "site-fixture", "vc-A", tmp_path / "unused.db")
     rule = rules["VSL-HOST-023" if host else "VSL-VC-006"]
     result, = RuleExecutor().execute(run, inventory, [rule])
-    assert result["result_status"] == (expected or ("failed" if host else "unavailable"))
-    if scenario == "unassigned" and host:
-        assert result["risk_level"] == "P1"  # Existing first severity clause; no invented expiry.
+    assert result["result_status"] == (expected or "failed")
+    if scenario == "unassigned":
+        assert result["risk_level"] == "P1"
         assert result["evidence"]["current_value"] is None
     if scenario in {"perpetual", "valid", "near", "expired"}:
         assert result["evidence"]["observed_detail"]["host_license_evidence" if host else "license_evidence"]["entity_id"] == entity
@@ -334,13 +341,16 @@ def test_original_rule_status_and_evidence_match_source(host, scenario, expected
         assert result["evidence"]["data_quality"] == "api_error"
 
 
-@pytest.mark.parametrize("days,status,risk", [(365, "failed", "P2"), (6, "failed", "P1"), (None, "unavailable", None)])
-def test_evaluation_rule_uses_original_risk_policy_without_inventing_expiry(days, status, risk, rules, tmp_path):
+@pytest.mark.parametrize("days,status,risk", [(365, "failed", "P2"), (6, "failed", "P2"), (-1, "failed", "P1"), (None, "unavailable", None)])
+def test_evaluation_rule_uses_unified_risk_policy_without_inventing_expiry(days, status, risk, rules, tmp_path):
     from vstacklens.core.context import RunContext
     from vstacklens.inventory.normalizer import InventoryNormalizer
     from vstacklens.rules.executor import RuleExecutor
     state = query_entity_license(content([assignment(license(NOW + timedelta(days=days) if days is not None else ..., edition="eval"))]), "host-1", "HostSystem", "vc-A", now=NOW)
-    inventory = InventoryNormalizer().normalize({"objects": [{"object_type": "HostSystem", "object_key": "host-1", "object_name": "EVAL", "properties": fields(state, host=True)}]})
+    props = {"connection_state": "connected", **fields(state, host=True)}
+    inventory = InventoryNormalizer().normalize(
+        {"objects": [{"object_type": "HostSystem", "object_key": "host-1", "object_name": "EVAL", "properties": props}]},
+    )
     run = RunContext("offline-eval", "customer", "site", "vc-A", tmp_path / "unused.db")
     result, = RuleExecutor().execute(run, inventory, [rules["VSL-HOST-023"]])
     assert result["result_status"] == status and result["risk_level"] == risk

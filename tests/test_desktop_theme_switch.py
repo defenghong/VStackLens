@@ -9,6 +9,7 @@ from PySide6.QtCore import QCoreApplication, QEvent, QObject, QRect, Qt
 from PySide6.QtGui import QColor, QPalette
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QLabel
+from qt_refresh_utils import wait_for_refresh
 
 from vstacklens.application import DesktopInspectionConfig, InspectionService
 from vstacklens.application.auth_service import AuthService
@@ -118,15 +119,16 @@ def settle_qt(app=None):
 
 def assert_dashboard_badges_single(window):
     """Each settled dashboard row owns exactly one non-overlapping risk badge."""
-    table = window.dashboard_issues
-    levels = [row["priority"] for row in window._overview.customer_caliber["categories"][:5]]
+    table = window.home_page.problem_table
+    levels = [row["priority"] for row in window.home_page.model["caliber"]["categories"]]
     assert table.rowCount() == len(levels)
     assert len([label for label in table.findChildren(QLabel) if label.property("badgeType") == "risk"]) == len(levels)
     rectangles = []
     for row, level in enumerate(levels):
         holder = table.cellWidget(row, 0)
         assert holder is not None
-        badges = [label for label in holder.findChildren(QLabel) if label.property("badgeType") == "risk"]
+        candidates = [holder, *holder.findChildren(QLabel)]
+        badges = [label for label in candidates if isinstance(label,QLabel) and label.property("badgeType") == "risk"]
         assert len(badges) == 1
         badge = badges[0]
         assert badge.property("riskLevel") == level
@@ -152,7 +154,10 @@ def _window(service):
 
 def _close_window(window):
     window._begin_exit()
-    settle_qt()
+    for _ in range(250):
+        settle_qt()
+        if window._exit_ready and not window._active_workers():
+            break
     assert window._exit_ready and not window._active_workers()
 
 
@@ -238,7 +243,8 @@ def test_theme_choice_is_immediate_and_saves_only_already_saved_settings(tmp_pat
         assert window.customer_input.text() == "尚未确认的客户草稿"
         assert window.settings_profile_name_input.text() == "尚未确认的模型名称"
         assert "password" not in persisted
-        assert persisted["model_config_profiles"][0]["api_key"] == ""
+        assert "api_key" not in persisted["model_config_profiles"][0]
+        assert persisted["model_config_profiles"][0]["api_key_protected"] == ""
         assert window._settings_config().ui_theme == target_theme
         settle_qt(app)
         assert app.palette().color(QPalette.Window) == QColor(theme.THEMES[target_theme]["background"])
@@ -375,8 +381,16 @@ def test_settled_dashboard_refresh_and_theme_roundtrips_have_one_badge_per_row(t
             window.ui_theme_combo.setCurrentIndex(window.ui_theme_combo.findData(choice))
             window._refresh_all_data()
             window._refresh_all_data()
+            wait_for_refresh(window, app)
             settle_qt(app)
             assert theme.current_theme() == choice
+            from vstacklens.application.home_view import build_from_records,_home_sections
+            fixture=json.loads((Path(__file__).parent/"fixtures"/"inventory_pass.json").read_text(encoding="utf-8"))
+            model=_home_sections(build_from_records(fixture["objects"],caliber=window._overview.customer_caliber))
+            model.update(has_data=True,environment_name="模拟环境",timestamp="2026-11-04T00:00:00Z",run_id="run-theme-fixture")
+            window.home_page.set_model(model);settle_qt(app)
+            assert window.home_page.model["caliber"]["problem_count"] == 3
+            assert window.home_page.model["caliber"]["affected_total"] == 3
             assert_dashboard_badges_single(window)
     finally:
         _close_window(window)

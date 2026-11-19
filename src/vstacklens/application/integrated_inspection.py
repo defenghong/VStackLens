@@ -28,6 +28,8 @@ class IntegratedInspectionRequest:
     report_title: str = "VStackLens 综合巡检报告"
     rulepack_path: Path | None = None
     experimental: bool = True
+    customer_name: str | None = None
+    document_title: str | None = field(default=None, init=False)
 
 
 @dataclass(slots=True)
@@ -47,6 +49,7 @@ class IntegratedInspectionResult:
     docx_error: str | None = None
     pdf_error: str | None = None
     diagnostic_path: Path | None = None
+    report_warnings: list[str] = field(default_factory=list)
 
 
 class IntegratedInspectionService:
@@ -57,8 +60,8 @@ class IntegratedInspectionService:
     def run(self, request, progress_callback=None, cancel_requested=None):
         cancelled = cancel_requested or (lambda: False)
         targets = deepcopy(list(request.targets))
-        credentials = {key: SessionCredential(value.username, value.password, value.tenant,
-                           value.allow_untrusted_lab, value.ca_bundle) for key, value in request.credentials.items()}
+        credentials = {key: SessionCredential(value.username, value.password, value.tenant)
+                       for key, value in request.credentials.items()}
         run_id = "integrated-" + uuid4().hex
         run_dir = Path(request.report_output_dir) / run_id
         result = IntegratedInspectionResult(run_id, run_dir / "report" / "index.html", run_dir)
@@ -80,10 +83,27 @@ class IntegratedInspectionService:
                 raise ValueError("NSX／AVI 业务能力仍待真实验收，请明确启用实验单次巡检。")
             if not store.schema_ready(request.db_path):
                 raise ValueError("产品档案结构尚未显式准备；请先在所选数据库上完成备份和结构准备。")
-            if any(not credentials.get(t.target_id) or not credentials[t.target_id].username or not credentials[t.target_id].password for t in targets):
+            if any(
+                t.target_id not in credentials
+                or not credentials[t.target_id].username
+                or not credentials[t.target_id].password
+                for t in targets
+            ):
                 raise ValueError("请为每个所选目标分别提供本次账号和密码。")
-            targets = store.create_run(request.db_path, run_id, targets, request.report_title)
+            # A report name may be edited. Device identity and ownership can only
+            # come from the canonical archive rows frozen by the store.
+            if request.customer_name is not None:
+                request.customer_name = request.customer_name.strip()
+            elif any(target.product == "vcenter" for target in targets):
+                loader = getattr(self.legacy_service, "load_config", None)
+                saved = loader().customer_name if callable(loader) else None
+                if saved and saved not in {"未指定客户", "默认客户"}:
+                    request.customer_name = saved.strip()
+            targets, request.report_title = store.create_report_run(
+                request.db_path, run_id, targets, request.report_title, request.customer_name,
+            )
             created = True
+            request.document_title = store.saved_document_title(request.db_path, run_id)
             collectors = self.collectors
             if collectors is None:
                 from vstacklens.products.nsx import collect_nsx
@@ -98,22 +118,30 @@ class IntegratedInspectionService:
                 target_started_at = module["started_at"]
                 if cancelled():
                     module["collection_state"] = "cancelled"
-                    module["checks"] = [make_check("execution.cancelled", "目标执行", "cancelled", summary="任务取消，未开始该目标采集。")]
+                    module["checks"] = [
+                        make_check("execution.cancelled", "目标执行", "cancelled", summary="任务取消，未开始该目标采集。")
+                    ]
                 else:
-                    progress("collecting_" + target.product, 5 + int(65 * ordinal / len(targets)), f"正在读取 {target.name}（{ordinal + 1}/{len(targets)}）")
+                    progress(
+                        "collecting_" + target.product,
+                        5 + int(65 * ordinal / len(targets)),
+                        f"正在读取 {target.name}（{ordinal + 1}/{len(targets)}）",
+                    )
                     try:
                         with execution_lease(request.db_path, target.target_id, target.host, target.port, owner=run_id):
                             if target.product == "vcenter":
                                 def child_progress(update):
                                     fraction = max(0, min(100, update.percent)) / 100
-                                    message = sanitize_public(update.message, (*secrets(), credential.username))
+                                    message = sanitize_public(update.message, secrets())
                                     progress("vcenter." + update.stage,
                                              5 + int(65 * (ordinal + fraction) / len(targets)), message)
                                 module, report, context, legacy_id = self._collect_vcenter(
                                     target, credential, request, run_dir, run_id, cancelled, child_progress, secrets())
                                 legacy_ids[target.target_id] = legacy_id
                                 if report is not None:
-                                    report.integration_summary = {"legacy_target_id": target.target_id, "legacy_target_name": target.name}
+                                    report.integration_summary = {
+                                        "legacy_target_id": target.target_id, "legacy_target_name": target.name,
+                                    }
                                     legacy_reports.append(report)
                                     contexts.append(context)
                             else:
@@ -125,7 +153,7 @@ class IntegratedInspectionService:
                                 validate_module_scope(module)
                             self._check_identity(target, module)
                     except Exception as exc:
-                        module = self._failure_module(target, exc, cancelled(), (*secrets(), credential.username))
+                        module = self._failure_module(target, exc, cancelled(), secrets())
                 module["started_at"] = target_started_at
                 try:
                     module = finish_module(sanitize_public(module, secrets()))
@@ -133,7 +161,8 @@ class IntegratedInspectionService:
                 except Exception:
                     # A malformed/unsafe adapter result is a target failure;
                     # persist only a fresh diagnostic, then continue others.
-                    module = self._failure_module(target, ValueError("该目标结果未通过结构或安全检查，已阻止其持久化。"), cancelled(), secrets())
+                    invalid = ValueError("该目标结果未通过结构或安全检查，已阻止其持久化。")
+                    module = self._failure_module(target, invalid, cancelled(), secrets())
                     module["started_at"] = target_started_at
                     store.save_module(request.db_path, run_id, module, legacy_run_id=legacy_ids.get(target.target_id))
                 result.modules.append(module)
@@ -144,7 +173,8 @@ class IntegratedInspectionService:
                 self._diagnostic(request, result, secrets())
             else:
                 progress("building_integrated_report", 75, "正在汇总所选产品结果和覆盖限制。")
-                self._deliver(request, targets, result, legacy_reports, contexts[0] if contexts else {}, secrets(), cancelled)
+                context = contexts[0] if contexts else {}
+                self._deliver(request, targets, result, legacy_reports, context, secrets(), cancelled)
             for module in result.modules:
                 module["delivery_state"] = self._target_delivery_state(module, result)
                 store.save_module(request.db_path, run_id, module, legacy_run_id=legacy_ids.get(module["target_id"]))
@@ -153,8 +183,10 @@ class IntegratedInspectionService:
             if result.diagnostic_path:
                 self._diagnostic(request, result, secrets())
             store.finish_run(request.db_path, run_id, result.state)
-            progress(result.state, 100, "综合巡检已结束；请按各产品状态和验证层级查看结果。",
-                     InspectionState.CANCELLED if result.state == "cancelled" else InspectionState.FAILED if result.state == "failed" else InspectionState.COMPLETED)
+            final_state = {
+                "cancelled": InspectionState.CANCELLED, "failed": InspectionState.FAILED,
+            }.get(result.state, InspectionState.COMPLETED)
+            progress(result.state, 100, "综合巡检已结束；请按各产品状态和验证层级查看结果。", final_state)
             return result
         except Exception:
             if created:
@@ -180,24 +212,50 @@ class IntegratedInspectionService:
         errors = (result.html_error, result.docx_error, result.pdf_error)
         return "completed" if available == 3 and not any(errors) else "partial" if available else "failed"
 
-    def _collect_vcenter(self, target, credential, request, run_dir, owner, cancelled, progress_callback, known_secrets):
+    def _collect_vcenter(
+        self, target, credential, request, run_dir, owner, cancelled, progress_callback, known_secrets,
+    ):
         from vstacklens.db.connection import connect
         from vstacklens.reports.context_builder import ReportContextBuilder
         from vstacklens.reports.report_model import ReportDataFactory
         service = self.legacy_service or InspectionService(config_path=run_dir / ".unused-config.json")
-        if credential.allow_untrusted_lab:
-            raise ValueError("本轮实验自签名证书授权仅适用于指定 NSX／AVI 地址，不适用于 vCenter。")
+        from vstacklens.application.report_names import next_environment_title, output_names
+        customer = target.customer_name if request.customer_name is None else request.customer_name
+        # The parent title describes every selected product. Freeze a separate
+        # identity for this VC-only child instead of forwarding that title.
+        with closing(connect(Path(request.db_path))) as conn:
+            child_title = next_environment_title(
+                conn, target.target_id, customer, target.name,
+                existing=output_names(run_dir / "vc"),
+            )
+        from vstacklens.collection import tls_policy
         cfg = DesktopInspectionConfig(vcenter=target.address, username=credential.username,
-            password=credential.password, customer_name=target.customer_name, site_name=target.site_name,
+            password=credential.password,
+            customer_name=customer,
+            site_name=target.site_name,
             environment_id=target.target_id, db_path=Path(request.db_path),
             # The legacy pipeline already creates a unique run directory.
             # Avoid repeating target UUIDs in Windows native export paths.
             report_output_dir=run_dir / "vc",
-            rulepack_path=request.rulepack_path or builtin_rulepack_path(), report_title=request.report_title,
-            ssl_no_verify=False)
-        legacy = service.run_vcenter_inspection(cfg, progress_callback=progress_callback, cancel_requested=cancelled,
-                    persist_config=False, execution_owner=owner,
-                    known_secrets=tuple(dict.fromkeys((*known_secrets, credential.username))))
+            rulepack_path=request.rulepack_path or builtin_rulepack_path(),
+            report_title=child_title,
+            ssl_no_verify=not tls_policy.verify_peer_certificate())
+        from inspect import Parameter, signature
+        run_inspection = service.run_vcenter_inspection
+        parameters = signature(run_inspection).parameters
+        options = {
+            "progress_callback": progress_callback,
+            "cancel_requested": cancelled,
+            "persist_config": False,
+            "execution_owner": owner,
+            "known_secrets": tuple(dict.fromkeys(known_secrets)),
+        }
+        accepts_extra = any(parameter.kind == Parameter.VAR_KEYWORD for parameter in parameters.values())
+        if "frozen_report_title" in parameters or accepts_extra:
+            options["frozen_report_title"] = child_title
+        if "frozen_document_title" in parameters or accepts_extra:
+            options["frozen_document_title"] = child_title
+        legacy = run_inspection(cfg, **options)
         with closing(connect(Path(request.db_path))) as conn:
             context = ReportContextBuilder().build(conn, legacy.run_id)
         report = ReportDataFactory().from_context(context)
@@ -220,7 +278,9 @@ class IntegratedInspectionService:
             values={"legacy_run_id": legacy.run_id, "object_count": objects,
                     "original_score": legacy.score, "original_grade": report.health_score.grade},
             summary="沿用原有 VC／vSAN 的检查、等级和历史口径。",
-            sources=[make_source("local-inspection-run:" + legacy.run_id, method="LOCAL_READ", version_basis="既有已验收 VC／vSAN 引擎")],
+            sources=[make_source(
+                "local-inspection-run:" + legacy.run_id, method="LOCAL_READ", version_basis="既有已验收 VC／vSAN 引擎"
+            )],
             verification="live_observed", basis="原有 VC／vSAN 规则，不与新产品计算总分。")]
         module["limitations"] = ["VC／vSAN 检查能力与覆盖范围沿用原任务证据。"]
         # Legacy run success describes execution; its rule/data gaps must still
@@ -257,7 +317,7 @@ class IntegratedInspectionService:
                                          "status": item.get("status"), "error_type": item.get("error_type"),
                                          "degraded": item.get("degraded")} for item in warnings],
                 "legacy_assessment_limited": report.health_score.assessment_limited},
-                (*known_secrets, credential.username))
+                known_secrets)
             module["checks"][0]["completeness"] = "partial"
             module["checks"][0]["limitations"].append("存在当次数据缺口，详见 VC／vSAN 数据覆盖检查。")
             module["checks"].append(make_check("vcenter.legacy_coverage", "VC／vSAN 数据覆盖", "insufficient_data",
@@ -309,8 +369,12 @@ class IntegratedInspectionService:
         from vstacklens.reports.exporter import ReportExportEngine
         from vstacklens.reports.pdf_report import PdfReportEngine
         try:
-            report = build_integrated_report(result.run_id, targets, result.modules, request.report_title,
-                                             legacy_report=legacy_reports or None)
+            report = build_integrated_report(
+                result.run_id, targets, result.modules, request.document_title or request.report_title,
+                legacy_report=legacy_reports or None,
+            )
+            if request.customer_name is not None:
+                report.customer_info.customer_name = request.customer_name
         except NoValidInspectionData as exc:
             result.html_error = result.docx_error = result.pdf_error = str(exc)
             result.state = "failed"
@@ -320,9 +384,15 @@ class IntegratedInspectionService:
             return
         result.report_dir.mkdir(parents=True, exist_ok=True)
         exports = [
-            ("html", lambda: HtmlReportPackageBuilder().render(report, context, result.report_dir / "report", secrets=secrets)[0]),
-            ("docx", lambda: ReportExportEngine().render(report, result.report_dir / "inspection-report.docx", secrets=secrets)[0]),
-            ("pdf", lambda: PdfReportEngine().render(report, result.report_dir / "inspection-report.pdf", report_context=context, secrets=secrets)),
+            ("html", lambda: HtmlReportPackageBuilder().render(
+                report, context, result.report_dir / request.report_title, secrets=secrets,
+            )[0]),
+            ("docx", lambda: ReportExportEngine().render(
+                report, result.report_dir / (request.report_title + '.docx'), secrets=secrets,
+            )[0]),
+            ("pdf", lambda: PdfReportEngine().render(
+                report, result.report_dir / (request.report_title + '.pdf'), report_context=context, secrets=secrets,
+            )),
         ]
         for kind, render in exports:
             if cancelled():
@@ -331,19 +401,39 @@ class IntegratedInspectionService:
                 continue
             try:
                 path = render()
+                if kind == 'html':
+                    result.report_dir = path.parent
                 setattr(result, "report_path" if kind == "html" else kind + "_path", path)
                 store.save_report(request.db_path, result.run_id, kind, path, "success")
+                from vstacklens.reports.report_check import report_check_notice
+                notice = report_check_notice(path.parent)
+                if notice and notice not in result.report_warnings:
+                    result.report_warnings.append(notice)
             except Exception as exc:
                 reason = sanitize_public(f"{type(exc).__name__}: {exc}", secrets)
                 setattr(result, kind + "_error", reason)
                 store.save_report(request.db_path, result.run_id, kind, "", "failed", reason)
         if result.state != "cancelled":
             collection_complete = all(m.get("collection_state") == "completed" for m in result.modules)
-            published = sum(p is not None and p.is_file() for p in (result.report_path, result.docx_path, result.pdf_path))
-            result.state = "completed" if collection_complete and published == 3 else "partial" if published else "failed"
+            outputs = (result.report_path, result.docx_path, result.pdf_path)
+            published = sum(path is not None and path.is_file() for path in outputs)
+            if collection_complete and published == 3:
+                result.state = "completed"
+            else:
+                result.state = "partial" if published else "failed"
         if len(legacy_reports) == 1:
             result.score = legacy_reports[0].health_score.score
             result.risk_summary = legacy_reports[0].risk_summary.model_dump()
+        if any('risk_assessment' in check for module in result.modules for check in module.get('checks', [])):
+            from vstacklens.products.customer_report import overall_summary
+            combined = overall_summary(report)
+            result.risk_summary = {**combined['counts'], 'total': combined['problem_count'],
+                                   'affected_total': combined['affected_total']}
+            result.customer_caliber = {
+                'version': 'product-saved-summary/1', 'run_id': result.run_id,
+                'state': 'partial' if combined['limited'] else 'complete',
+                **{key: combined[key] for key in ('counts', 'problem_count', 'affected_total')},
+                'health': {'label': combined['health'], 'assessment_limited': combined['limited'], 'explanation': combined['summary']}}
 
     @staticmethod
     def _publish_result(result, secrets):

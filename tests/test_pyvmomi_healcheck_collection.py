@@ -27,6 +27,7 @@ from vstacklens.rules.executor import RuleExecutor
 from vstacklens.rules.registry import RuleRegistry
 from vstacklens.rules.rulepack_loader import RulePackLoader
 from vstacklens.rules.schema_validator import SchemaValidator
+from vstacklens.collection import tls_policy
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -39,7 +40,7 @@ def test_vsan_ssl_context_restores_after_exception() -> None:
     original = ssl._create_default_https_context  # noqa: SLF001
 
     def fail() -> None:
-        assert ssl._create_default_https_context is ssl._create_unverified_context  # noqa: SLF001
+        assert ssl._create_default_https_context is tls_policy.create_ssl_context  # noqa: SLF001
         raise RuntimeError("boom")
 
     try:
@@ -56,7 +57,7 @@ def test_vsan_ssl_context_concurrent_calls_restore_global_context() -> None:
 
     def call_vsan(index: int) -> int:
         def inner() -> int:
-            assert ssl._create_default_https_context is ssl._create_unverified_context  # noqa: SLF001
+            assert ssl._create_default_https_context is tls_policy.create_ssl_context  # noqa: SLF001
             time.sleep(0.02)
             return index
 
@@ -112,9 +113,9 @@ class FakeVsanConfigSystem:
 class FakeVsanHealthSystem:
     def VsanQueryVcClusterHealthSummary(self, cluster, fetchFromCache=True):
         return NS(
-            checks=[
-                NS(testName="Object Compliance", status="yellow", summary="noncompliant object component"),
-            ]
+            groups=[NS(groupTests=[
+                NS(testName="vSAN Object Health", testHealth="yellow", summary="noncompliant object component"),
+            ])]
         )
 
 
@@ -157,6 +158,7 @@ def test_alarm_detail_entity_name_timeout_keeps_other_alarm_details() -> None:
         name = "Host connection"
 
     class Alarm:
+        _moId = "alarm-1"
         info = AlarmInfo()
 
     class TimeoutEntity:
@@ -167,6 +169,7 @@ def test_alarm_detail_entity_name_timeout_keeps_other_alarm_details() -> None:
             raise TimeoutError("The read operation timed out C:\\Users\\admin\\secret token=abc")
 
     class HealthyEntity:
+        _moId = "host-2"
         name = "esxi-02.lab.local"
 
     class TimeoutState:
@@ -183,10 +186,13 @@ def test_alarm_detail_entity_name_timeout_keeps_other_alarm_details() -> None:
         name = "root"
         triggeredAlarmState = [TimeoutState(), HealthyState()]
 
-    details = collector._global_red_alarm_details([RootFolder()])
-
-    assert details is not None
-    assert {"alarm_name": "Host connection", "entity_name": "esxi-02.lab.local", "status": "红色"} in details
+    snapshot = collector._read_active_alarm_rows(NS(rootFolder=RootFolder()))
+    assert snapshot.rows is not None and snapshot.unread_count == 0
+    details = [detail for _, detail in snapshot.rows]
+    assert {
+        "alarm_name": "Host connection", "entity_name": "esxi-02.lab.local", "status": "红色",
+        "acknowledged": False, "alarm_id": "alarm-1", "entity_id": "host-2",
+    } in details
     assert len(details) == 2
     assert any(item["context"] == "alarm.details.entity.name" for item in collector._collection_warnings)
     assert "C:\\Users" not in json.dumps(collector._collection_warnings, ensure_ascii=False)
@@ -201,9 +207,9 @@ def test_alarm_detail_all_remote_reads_fail_without_raising() -> None:
         def triggeredAlarmState(self):
             raise TimeoutError("The read operation timed out")
 
-    assert collector._global_red_alarm_count([BrokenEntity()]) is None
-    assert collector._global_red_alarm_details([BrokenEntity()]) is None
-    assert collector._alarm_collection_status(None, None, collector._collection_warnings) == "unavailable"
+    snapshot = collector._read_active_alarm_rows(NS(rootFolder=BrokenEntity()))
+    assert snapshot.rows is None and snapshot.unread_count is None
+    assert collector._collection_warnings
 
 
 def test_alarm_pyvmomi_permission_fault_is_sanitized_and_does_not_abort() -> None:
@@ -219,8 +225,8 @@ def test_alarm_pyvmomi_permission_fault_is_sanitized_and_does_not_abort() -> Non
         name = "root"
         triggeredAlarmState = [FaultedState()]
 
-    assert collector._global_red_alarm_count([RootFolder()]) == 0
-    assert collector._global_red_alarm_details([RootFolder()]) == []
+    snapshot = collector._read_active_alarm_rows(NS(rootFolder=RootFolder()))
+    assert snapshot.rows == [] and snapshot.unread_count == 1
     warning_text = json.dumps(collector._collection_warnings, ensure_ascii=False)
     assert "NoPermission" in warning_text
     assert "permission_denied" in warning_text
@@ -250,11 +256,15 @@ def _host(name: str, cluster):
     business_vms = [
         NS(
             name=f"app-{index}",
-            config=NS(hardware=NS(numCPU=8, memoryMB=16384, device=[])),
+            runtime=NS(powerState="poweredOn"),
+            config=NS(template=False, hardware=NS(numCPU=8, memoryMB=16384, device=[])),
         )
         for index in range(8)
     ]
-    system_vm = NS(name="vCLS-4c4c4544-004d-3010", config=NS(hardware=NS(numCPU=8, memoryMB=16384, device=[])))
+    system_vm = NS(
+        name="vCLS-4c4c4544-004d-3010", runtime=NS(powerState="poweredOff"),
+        config=NS(template=False, hardware=NS(numCPU=8, memoryMB=16384, device=[])),
+    )
     host.config = NS(
         service=NS(service=[]),
         dateTimeInfo=NS(ntpConfig=NS(server=["10.0.0.10"])),
@@ -858,7 +868,7 @@ def test_vsan_ssl_failure_uses_no_verify_context_and_is_sanitized(monkeypatch) -
     observed: dict[str, bool] = {}
 
     def raise_ssl_error(stub):
-        observed["no_verify_context"] = ssl._create_default_https_context is ssl._create_unverified_context  # noqa: SLF001
+        observed["no_verify_context"] = ssl._create_default_https_context is tls_policy.create_ssl_context  # noqa: SLF001
         raise ssl.SSLError("certificate verify failed C:\\Users\\admin\\AppData\\site-packages token=abc")
 
     monkeypatch.setitem(sys.modules, "vsanapiutils", NS(GetVsanVcMos=raise_ssl_error))
@@ -950,7 +960,7 @@ def test_unavailable_vsan_collection_does_not_create_customer_finding_or_leak_er
     payload_text = (output_dir / "data" / "customer_report_payload.json").read_text(encoding="utf-8")
     index_text = (output_dir / "index.html").read_text(encoding="utf-8")
     customer_text = payload_text + index_text
-    for forbidden in ["TimeoutError", "traceback", "site-packages", "C:\\Users", "D:\\ExampleProject", "certificate verify failed"]:
+    for forbidden in ["TimeoutError", "traceback", "site-packages", "C:\\Users", "<本机路径>", "certificate verify failed"]:
         assert forbidden not in customer_text
 
 
@@ -994,8 +1004,12 @@ def test_healcheck_collected_fields_flow_to_rules_and_report_payload(tmp_path: P
     assert "虚拟机磁盘存放在本地存储" in payload_text
     assert "虚拟机运行在本地存储" not in payload_text
     assert "ESXi 主机硬件健康状态异常" in payload_text
-    assert "vSAN 存储健康存在异常" not in payload_text
-    assert any(item["rule_id"] == "VSL-DS-020" for item in report.customer_caliber["internal_bridges"])
+    assert "vSAN 集群健康状态" in payload_text
+    assert "vSAN 健康检查发现 1 项异常" in payload_text
+    assert "vSAN 对象健康" in payload_text and "黄色" in payload_text
+    vsan_health = next(item for item in report.customer_caliber["categories"] if item["category_id"] == "VSAN-CLUSTER-HEALTH")
+    assert vsan_health["risk_level"] == "P2"
+    assert not any(item["rule_id"] == "VSL-DS-020" for item in report.customer_caliber["internal_bridges"])
     assert "主机资源分配比例偏高" in payload_text
     document = payload["document"]
     inventory = next((table for table in document["appendices"] if table["id"] == "vms"), None)

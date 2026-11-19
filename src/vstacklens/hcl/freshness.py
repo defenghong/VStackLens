@@ -22,11 +22,23 @@ def parse_updated_time(value: str | datetime | None) -> datetime | None:
     else:
         text = value.strip()
         result = None
+        # Broadcom bundles may state US Pacific local time explicitly.
+        for suffix, offset in ((' PDT', -7), (' PST', -8)):
+            if text.endswith(suffix):
+                try:
+                    result = datetime.strptime(text[:-len(suffix)], '%B %d, %Y, %I:%M %p').replace(
+                        tzinfo=timezone(timedelta(hours=offset)))
+                except ValueError:
+                    pass
+                break
         for parser in (
             lambda: datetime.fromisoformat(text.replace("Z", "+00:00")),
+            lambda: datetime.strptime(text, "%B %d, %Y").replace(tzinfo=timezone.utc),
             lambda: datetime.strptime(text, "%B %d, %Y, %I:%M %p UTC").replace(tzinfo=timezone.utc),
             lambda: parsedate_to_datetime(text),
         ):
+            if result is not None:
+                break
             try:
                 result = parser()
                 break

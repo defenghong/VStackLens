@@ -12,9 +12,9 @@
 .venv\Scripts\python.exe -B tests/fixtures/report_scenarios/generate.py --scenario all
 ```
 
-默认缓存与 manifest 输出到 `out/report-scenarios`，不提交大数据文件。可通过 `--output` 指定另一个隔离目录；禁止写入真实报告目录。每次生成前检查磁盘剩余不少于 100 GiB。
+缓存与 manifest 默认放在系统临时目录的 vstacklens-report-scenarios 子目录。可用 --output 指定有足够空间的隔离目录。不要写入真实报告目录。每次生成前检查磁盘剩余不少于 100 GiB。
 
-可导入接口：`load_scenario(name, output_root=None) -> (ReportData, context)`。名称为 `minimal`、`large`、`many_problems`、`heterogeneous`、`boundary`。显式选择 `frozen` 才会使用本机只读来源，可传 `frozen_loader_path=` 或环境变量 `VSTACKLENS_FROZEN_REPORT_LOADER`；来源缺失时明确报错，不回退成空数据。
+可导入接口：`load_scenario(name, output_root=None) -> (ReportData, context)`。名称为 `minimal`、`large`、`many_problems`、`heterogeneous`、`boundary`。冻结客户报告含真实资产资料，仓库不附带。选择 frozen 时，需显式提供只读加载器 frozen_loader_path 或环境变量 VSTACKLENS_FROZEN_REPORT_LOADER。缺少加载器或其输入文件时，测试说明原因并跳过该场景。其他五个场景直接使用随仓库提供的数值种子。
 
 缓存指纹覆盖生成器、种子、规则 YAML 以及实际规则执行、规范化、数据库、证据、报告 context/model/共享展示代码的文件字节，因此未提交的代码变化同样会失效。缓存还核对已完成 manifest 与数据库 SHA；未完成数据库不得被另一进程当成有效数据读取。
 

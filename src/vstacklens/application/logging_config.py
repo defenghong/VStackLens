@@ -1,10 +1,15 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import logging
+import os
 import sys
+import threading
+from base64 import b64encode
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
+from urllib.parse import quote, quote_plus
 
 from vstacklens import __version__
 from vstacklens.application.paths import default_log_dir
@@ -17,6 +22,75 @@ LOG_FILE_NAME = "vstacklens-desktop.log"
 MAX_LOG_BYTES = 5 * 1024 * 1024
 BACKUP_COUNT = 5
 LOGGER_NAME = "vstacklens"
+_REDACTION_SALT = os.urandom(32)
+_REDACTION_HASHES: dict[int, dict[int, set[bytes]]] = {}
+_REDACTION_LOCK = threading.Lock()
+_ROLL_BASE = 257
+_ROLL_MASK = (1 << 64) - 1
+
+
+def _rolling_hash(value: str) -> int:
+    result = 0
+    for char in value:
+        result = (result * _ROLL_BASE + ord(char)) & _ROLL_MASK
+    return result
+
+
+def register_redaction_secrets(*values: str) -> None:
+    """Keep only salted fingerprints so later worker exception logs can be masked."""
+    with _REDACTION_LOCK:
+        for value in values:
+            if not isinstance(value, str) or not value:
+                continue
+            encoded = b64encode(value.encode('utf-8')).decode('ascii')
+            for candidate in {value, quote(value, safe=''), quote_plus(value), encoded}:
+                digest = hmac.digest(_REDACTION_SALT, candidate.encode('utf-8'), 'sha256')
+                _REDACTION_HASHES.setdefault(len(candidate), {}).setdefault(_rolling_hash(candidate), set()).add(digest)
+
+
+def _mask_fingerprinted(value: str) -> str:
+    with _REDACTION_LOCK:
+        groups = [(size, {key: frozenset(digests) for key, digests in values.items()})
+                  for size, values in _REDACTION_HASHES.items()]
+    spans = []
+    for size, candidates in groups:
+        if size > len(value):
+            continue
+        rolling = _rolling_hash(value[:size])
+        leading = pow(_ROLL_BASE, size - 1, 1 << 64)
+        for index in range(len(value) - size + 1):
+            digests = candidates.get(rolling)
+            if digests:
+                fragment = value[index:index + size]
+                if hmac.digest(_REDACTION_SALT, fragment.encode('utf-8'), 'sha256') in digests:
+                    spans.append((index, index + size))
+            if index + size < len(value):
+                rolling = ((rolling - ord(value[index]) * leading) * _ROLL_BASE + ord(value[index + size])) & _ROLL_MASK
+    if not spans:
+        return value
+    spans.sort()
+    output, cursor = [], 0
+    for start, end in spans:
+        if end <= cursor:
+            continue
+        if start > cursor:
+            output.append(value[cursor:start])
+        if start >= cursor:
+            output.append('[已隐藏]')
+        cursor = end
+    output.append(value[cursor:])
+    return ''.join(output)
+
+
+class _CredentialSafeFormatter(logging.Formatter):
+    def format(self, record):
+        from vstacklens.application.artifact_safety import redact_credentials
+        try:
+            return _mask_fingerprinted(redact_credentials(super().format(record)))
+        except Exception:
+            # Logging must never fall back to printing a raw record if the
+            # isolated redaction process cannot complete.
+            return '日志敏感内容处理失败，原文已隐藏。'
 
 
 def runtime_log_path(log_dir: Path | None = None) -> Path:
@@ -39,7 +113,7 @@ def configure_runtime_logging(log_dir: Path | None = None) -> Path:
         backupCount=BACKUP_COUNT,
         encoding="utf-8",
     )
-    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s [%(name)s] %(message)s"))
+    handler.setFormatter(_CredentialSafeFormatter("%(asctime)s %(levelname)s [%(name)s] %(message)s"))
     logger.addHandler(handler)
     return log_path
 

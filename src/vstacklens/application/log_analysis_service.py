@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import json
+import shutil
+from contextvars import ContextVar
+from datetime import datetime
 import io
 import re
 import tarfile
@@ -14,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from vstacklens.application.logging_config import get_logger, sensitive_text_summary
+from vstacklens.application.report_names import safe_name
 from vstacklens.application.paths import default_database_path, default_report_output_dir
 from vstacklens.application.cloud_log_diagnosis import (
     DEFAULT_CLOUD_API_URL,
@@ -51,7 +55,7 @@ _LOCAL_PATH_MARKERS = (
     r"D:\日志",
     r"D:\LOG",
     r"C:\Users",
-    r"D:",
+    r"D:\示例项目",
     "src\\vstacklens",
     "src/vstacklens",
     "site-packages",
@@ -206,6 +210,19 @@ DEFAULT_LOG_CHECK_TITLE = "VStackLens 日志粗排查报告"
 MODEL_ANALYSIS_FAILURE_TITLE = "模型分析失败诊断信息"
 
 
+class LogAnalysisCancelled(Exception):
+    """The user cancelled this analysis; no customer report is published."""
+
+
+_CANCEL_REQUESTED = ContextVar("log_analysis_cancel_requested", default=None)
+
+
+def _check_cancelled():
+    callback = _CANCEL_REQUESTED.get()
+    if callback is not None and callback():
+        raise LogAnalysisCancelled("日志分析已取消。")
+
+
 class LogAnalysisCloudRequiredError(RuntimeError):
     """Raised when strict cloud log analysis cannot produce a customer report."""
 
@@ -230,7 +247,7 @@ class LogAnalysisConfig:
         return LogAnalysisConfig(
             support_bundle_path=Path(str(self.support_bundle_path).strip()),
             problem_description=self.problem_description.strip(),
-            customer_name=self.customer_name.strip() or "未指定客户",
+            customer_name=self.customer_name.strip(),
             report_title=self.report_title.strip() or DEFAULT_LOG_ANALYSIS_TITLE,
             report_output_dir=Path(self.report_output_dir),
             db_path=Path(self.db_path),
@@ -370,8 +387,8 @@ class LogAnalysisService:
             "category": "证书",
             "title": "日志中出现证书或 TLS 相关异常",
             "regex": re.compile(r"\b(certificate|ssl|tls|handshake|x509|thumbprint)\b", re.I),
-            "impact": "可能影响组件信任关系、管理登录或 API 调用。",
-            "recommendation": "建议复核证书有效期、信任链和近期证书替换记录。",
+            "impact": "可能影响管理登录或 API 调用。",
+            "recommendation": "建议复核证书有效期和近期证书替换记录。",
         },
         {
             "key": "snapshot",
@@ -418,7 +435,16 @@ class LogAnalysisService:
                 errors.append("启用云端模型辅助分析时，请填写 API Key。")
         return errors
 
-    def run(
+    def run(self, config: LogAnalysisConfig,
+            progress_callback: Callable[[LogAnalysisProgress], None] | None = None,
+            cancel_requested: Callable[[], bool] | None = None) -> LogAnalysisResult:
+        token = _CANCEL_REQUESTED.set(cancel_requested)
+        try:
+            return self._run(config, progress_callback)
+        finally:
+            _CANCEL_REQUESTED.reset(token)
+
+    def _run(
         self,
         config: LogAnalysisConfig,
         progress_callback: Callable[[LogAnalysisProgress], None] | None = None,
@@ -432,8 +458,11 @@ class LogAnalysisService:
         now = utc_now_iso()
         log_run_id = new_id("logrun")
         report_dir = cfg.report_output_dir / f"log-analysis-{log_run_id[-8:]}"
+        directory_owned = False
         html_path = report_dir / "index.html"
-        docx_path = report_dir / "VStackLens-Log-Analysis-Report.docx"
+        customer = "" if cfg.customer_name in {"未指定客户", "默认客户", "Default Customer"} else safe_name(cfg.customer_name)[:60]
+        prefix = (customer + "-") if customer else ""
+        docx_path = report_dir / (prefix + "日志分析报告-" + datetime.now().strftime("%Y%m%d-%H%M") + ".docx")
         bundle_size = cfg.support_bundle_path.stat().st_size if cfg.support_bundle_path.exists() else 0
 
         LOGGER.info(
@@ -447,8 +476,8 @@ class LogAnalysisService:
         )
 
         try:
-            self._emit(progress_callback, log_run_id, "started", 5, "创建日志分析任务")
             self._insert_run_row(cfg, log_run_id, now)
+            self._emit(progress_callback, log_run_id, "started", 5, "创建日志分析任务")
             self._emit(progress_callback, log_run_id, "reading_bundle", 20, "读取 support bundle 文件清单")
             LOGGER.info("Log analysis reading bundle log_run_id=%s", log_run_id)
             payload = self._build_payload(cfg, log_run_id, progress_callback)
@@ -463,7 +492,8 @@ class LogAnalysisService:
                 diagnosis.get("key_evidence_count") or summary.get("diagnosis_evidence_count") or summary.get("evidence_count"),
             )
             self._emit(progress_callback, log_run_id, "analyzing_logs", 55, "分析日志关键特征")
-            report_dir.mkdir(parents=True, exist_ok=True)
+            report_dir.mkdir(parents=True, exist_ok=False)
+            directory_owned = True
             cloud_failure_reason = self._cloud_assist_failure_reason(payload)
             if cloud_failure_reason:
                 self._record_cloud_assist_failure(payload, cloud_failure_reason, strict=cfg.cloud_require_accepted_result)
@@ -483,6 +513,7 @@ class LogAnalysisService:
             self._emit(progress_callback, log_run_id, "rendering_docx", 88, "生成 Word 日志分析报告")
             LOGGER.info("Log analysis render Word start log_run_id=%s docx_path=%s", log_run_id, docx_path)
             docx_path = render_log_analysis_docx(payload, docx_path)
+            _check_cancelled()
             finished_at = utc_now_iso()
             self._mark_run_success(cfg, log_run_id, payload, html_path, docx_path, finished_at)
             LOGGER.info("Log analysis database write success log_run_id=%s", log_run_id)
@@ -496,7 +527,22 @@ class LogAnalysisService:
                 findings=payload.get("findings", []),
                 diagnosis=payload.get("diagnosis", {}),
             )
+        except LogAnalysisCancelled:
+            # This directory is owned by this newly allocated run, never an
+            # existing report directory or the user's report output root.
+            if directory_owned and report_dir.exists():
+                if report_dir.parent.resolve() != cfg.report_output_dir.resolve() or report_dir.name != f"log-analysis-{log_run_id[-8:]}":
+                    raise RuntimeError("取消清理路径校验失败。")
+                shutil.rmtree(report_dir)
+            with connect(cfg.db_path) as conn:
+                conn.execute("DELETE FROM log_analysis_reports WHERE log_run_id=?", (log_run_id,))
+                conn.execute("UPDATE log_analysis_runs SET run_status='cancelled',current_stage='cancelled',finished_at=?,updated_at=? WHERE log_run_id=?", (utc_now_iso(),utc_now_iso(),log_run_id))
+            if progress_callback:
+                progress_callback(LogAnalysisProgress(run_id=log_run_id,stage="cancelled",percent=100,message="日志分析已取消"))
+            raise
         except Exception as exc:
+            if isinstance(exc, LogAnalysisCancelled):
+                raise
             message = f"日志分析失败：{exc}"
             LOGGER.exception("Log analysis failed log_run_id=%s error_type=%s", log_run_id, type(exc).__name__)
             try:
@@ -524,6 +570,7 @@ class LogAnalysisService:
         with zipfile.ZipFile(cfg.support_bundle_path) as zf:
             infos = [item for item in zf.infolist() if not item.is_dir()]
             for info in infos:
+                _check_cancelled()
                 if len(files) >= self.MAX_ARCHIVE_FILES:
                     files_truncated = True
                     break
@@ -780,7 +827,9 @@ class LogAnalysisService:
             diagnosis.get("scenario"),
             sensitive_text_summary(planning_prompt),
         )
+        _check_cancelled()
         plan_result = client.complete_json(planning_prompt)
+        _check_cancelled()
         if not plan_result.ok or not plan_result.content:
             fallback_reason = sanitize_cloud_error(plan_result.fallback_reason, cfg.cloud_api_key)
             response_received = bool(getattr(plan_result, "response_received", False))
@@ -824,7 +873,9 @@ class LogAnalysisService:
             len(snippets),
             sensitive_text_summary(final_prompt),
         )
+        _check_cancelled()
         result = client.diagnose(final_prompt)
+        _check_cancelled()
         if result.ok and result.content:
             quality = self._evaluate_cloud_diagnosis(cfg, diagnosis, result.content, forensic=forensic, snippets=snippets)
             response_received = bool(getattr(result, "response_received", False) or result.ok)
@@ -1004,6 +1055,7 @@ class LogAnalysisService:
     def _extract_cloud_forensic_requests(self, plan: dict[str, Any], forensic: dict[str, Any]) -> list[dict[str, Any]]:
         raw_items: list[Any] = []
         for key in ("requests", "evidence_requests", "log_requests", "requested_logs", "files"):
+            _check_cancelled()
             value = plan.get(key) if isinstance(plan, dict) else None
             if isinstance(value, list):
                 raw_items.extend(value)
@@ -1014,6 +1066,7 @@ class LogAnalysisService:
 
         requests: list[dict[str, Any]] = []
         for item in raw_items:
+            _check_cancelled()
             request = self._normalize_cloud_request(item)
             if request:
                 requests.append(request)
@@ -1026,6 +1079,7 @@ class LogAnalysisService:
         deduped: list[dict[str, Any]] = []
         seen: set[tuple[str, str, tuple[str, ...]]] = set()
         for request in requests:
+            _check_cancelled()
             keywords = tuple(sorted(str(item).lower() for item in request.get("keywords") or [] if str(item).strip()))
             key = (str(request.get("file") or "").lower(), str(request.get("component") or "").lower(), keywords)
             if key in seen:
@@ -1047,9 +1101,12 @@ class LogAnalysisService:
         snippets: list[dict[str, Any]] = []
         seen: set[tuple[str, str, str]] = set()
         for request in requests[: self.CLOUD_FORENSIC_MAX_REQUESTS]:
+            _check_cancelled()
             matched_sources = self._match_cloud_request_sources(request, sources)
             for source in matched_sources:
+                _check_cancelled()
                 for snippet in self._cloud_snippets_from_source(source, request):
+                    _check_cancelled()
                     key = (
                         str(snippet.get("file") or ""),
                         str(snippet.get("location") or ""),
@@ -1063,8 +1120,11 @@ class LogAnalysisService:
                         return snippets
         if not snippets:
             for request in self._default_cloud_forensic_requests(forensic):
+                _check_cancelled()
                 for source in self._match_cloud_request_sources(request, sources):
+                    _check_cancelled()
                     for snippet in self._cloud_snippets_from_source(source, request):
+                        _check_cancelled()
                         key = (
                             str(snippet.get("file") or ""),
                             str(snippet.get("location") or ""),
@@ -1153,6 +1213,7 @@ class LogAnalysisService:
             stats["truncated"] = True
             return
         for info in zf.infolist():
+            _check_cancelled()
             if stats.get("total_files_seen", 0) >= self.MAX_ARCHIVE_FILES:
                 stats["truncated"] = True
                 return
@@ -1185,6 +1246,7 @@ class LogAnalysisService:
     ) -> None:
         with tarfile.open(fileobj=stream, mode="r|*") as tar:
             for visited, member in enumerate(tar, start=1):
+                _check_cancelled()
                 if visited > self.MAX_NESTED_ARCHIVE_MEMBERS:
                     stats["truncated"] = True
                     return
@@ -1302,6 +1364,7 @@ class LogAnalysisService:
             "backing",
         ]
         for value in list(problem_profile.get("objects") or []) + list(problem_profile.get("actions") or []) + list(problem_profile.get("symptoms") or []):
+            _check_cancelled()
             text = str(value).strip()
             if text:
                 keywords.append(text)
@@ -1314,6 +1377,7 @@ class LogAnalysisService:
         lower = text.lower()
         hits: dict[str, int] = {}
         for keyword in keywords:
+            _check_cancelled()
             key = str(keyword).strip()
             if not key:
                 continue
@@ -1374,11 +1438,13 @@ class LogAnalysisService:
     def _cloud_candidate_strong_evidence(self, sources: list[dict[str, Any]]) -> list[dict[str, Any]]:
         aggregated: dict[tuple[str, str, str, str], dict[str, Any]] = {}
         for source in sources:
+            _check_cancelled()
             file_path = str(source.get("path") or "")
             if self._is_reference_material_file(file_path):
                 continue
             text = str(source.get("text") or "")
             for line_no, line in enumerate(text.splitlines(), start=1):
+                _check_cancelled()
                 match = _ARP_IP_CONFLICT_RE.search(line)
                 if not match:
                     continue
@@ -1418,6 +1484,7 @@ class LogAnalysisService:
                     )
         results: list[dict[str, Any]] = []
         for item in aggregated.values():
+            _check_cancelled()
             item["summary"] = (
                 f"主机 {item.get('host')} 的 {item.get('vmkernel_interface')} 接口检测到 IP {item.get('conflict_ip')} "
                 f"被 MAC {item.get('conflict_mac')} 使用，出现 {item.get('count')} 次。"
@@ -1428,6 +1495,7 @@ class LogAnalysisService:
     def _cloud_local_candidate_evidence(self, diagnosis: dict[str, Any], findings: list[dict[str, Any]]) -> list[dict[str, Any]]:
         rows: list[dict[str, Any]] = []
         for item in diagnosis.get("evidence_chain") or []:
+            _check_cancelled()
             if isinstance(item, dict) and not self._is_reference_material_file(str(item.get("file") or "")):
                 rows.append(
                     {
@@ -1441,7 +1509,9 @@ class LogAnalysisService:
             if len(rows) >= 12:
                 return rows
         for finding in findings[:6]:
+            _check_cancelled()
             for evidence in finding.get("evidence") or []:
+                _check_cancelled()
                 if not isinstance(evidence, dict) or self._is_reference_material_file(str(evidence.get("file") or "")):
                     continue
                 rows.append(
@@ -1467,6 +1537,7 @@ class LogAnalysisService:
             return None
         keywords: list[str] = []
         for key in ("keywords", "keyword", "terms", "search_terms"):
+            _check_cancelled()
             value = item.get(key)
             if isinstance(value, list):
                 keywords.extend(str(term).strip() for term in value if str(term).strip())
@@ -1488,6 +1559,7 @@ class LogAnalysisService:
     def _default_cloud_forensic_requests(self, forensic: dict[str, Any]) -> list[dict[str, Any]]:
         requests: list[dict[str, Any]] = []
         for candidate in forensic.get("candidate_strong_evidence") or []:
+            _check_cancelled()
             if not isinstance(candidate, dict):
                 continue
             keywords = [
@@ -1498,6 +1570,7 @@ class LogAnalysisService:
                 str(candidate.get("conflict_mac") or ""),
             ]
             for file_path in candidate.get("files") or []:
+                _check_cancelled()
                 requests.append(
                     {
                         "file": file_path,
@@ -1510,6 +1583,7 @@ class LogAnalysisService:
                 )
         default_keywords = list(forensic.get("keywords") or [])[:16]
         for item in forensic.get("index") or []:
+            _check_cancelled()
             if not isinstance(item, dict):
                 continue
             component = str(item.get("component") or "")
@@ -1535,6 +1609,7 @@ class LogAnalysisService:
         keyword_filters = [str(item).lower() for item in request.get("keywords") or [] if str(item).strip()]
         matched: list[dict[str, Any]] = []
         for source in sources:
+            _check_cancelled()
             path = str(source.get("path") or "").lower().replace("\\", "/")
             archive_path = str(source.get("archive_path") or "").lower().replace("\\", "/")
             component = str(source.get("component") or "").lower()
@@ -1565,6 +1640,7 @@ class LogAnalysisService:
         lines = text.splitlines()
         snippets: list[dict[str, Any]] = []
         for index, line in enumerate(lines):
+            _check_cancelled()
             if not line.strip():
                 continue
             if regexes and not any(regex.search(line) for regex in regexes):
@@ -1603,6 +1679,7 @@ class LogAnalysisService:
     ) -> str:
         compact_evidence: list[dict[str, Any]] = []
         for item in diagnosis.get("evidence_chain") or []:
+            _check_cancelled()
             if not isinstance(item, dict):
                 continue
             compact_evidence.append(
@@ -1619,9 +1696,11 @@ class LogAnalysisService:
 
         if not compact_evidence:
             for finding in findings[:8]:
+                _check_cancelled()
                 if not isinstance(finding, dict):
                     continue
                 for evidence in finding.get("evidence") or []:
+                    _check_cancelled()
                     if not isinstance(evidence, dict):
                         continue
                     compact_evidence.append(
@@ -1881,6 +1960,7 @@ class LogAnalysisService:
         rows: list[dict[str, Any]] = []
         invalid = 0
         for item in value:
+            _check_cancelled()
             if not isinstance(item, dict):
                 invalid += 1
                 continue
@@ -1914,6 +1994,7 @@ class LogAnalysisService:
     def _cloud_output_covers_arp_candidates(self, cloud: dict[str, Any], candidates: list[dict[str, Any]]) -> bool:
         text = json.dumps(cloud, ensure_ascii=False).lower()
         for candidate in candidates:
+            _check_cancelled()
             vmk = str(candidate.get("vmkernel_interface") or "").lower()
             ip = str(candidate.get("conflict_ip") or "").lower()
             mac = str(candidate.get("conflict_mac") or "").lower()
@@ -1934,9 +2015,11 @@ class LogAnalysisService:
         if isinstance(diagnosis.get("evidence_chain"), list):
             rows.extend(item for item in diagnosis["evidence_chain"] if isinstance(item, dict))
         for section in diagnosis.get("evidence_sections") or []:
+            _check_cancelled()
             if not isinstance(section, dict):
                 continue
             for excerpt in section.get("excerpts") or []:
+                _check_cancelled()
                 if isinstance(excerpt, dict):
                     item = dict(excerpt)
                     item.setdefault("file", section.get("log_file"))
@@ -1998,6 +2081,7 @@ class LogAnalysisService:
     def _reasoning_is_shallow(self, items: list[str]) -> bool:
         meaningful = 0
         for item in items:
+            _check_cancelled()
             text = re.sub(r"\s+", "", item)
             if len(text) >= 24 and any(token in text for token in ("因为", "因此", "说明", "但", "不能", "支撑", "不足", "关联")):
                 meaningful += 1
@@ -2376,6 +2460,7 @@ class LogAnalysisService:
         if depth >= self.MAX_NESTED_ARCHIVE_DEPTH:
             return
         for visited, info in enumerate(zf.infolist(), start=1):
+            _check_cancelled()
             if visited > self.MAX_NESTED_ARCHIVE_MEMBERS:
                 return
             if info.is_dir():
@@ -2405,6 +2490,7 @@ class LogAnalysisService:
     def _collect_snapshot_from_tar(self, stream: Any, prefix: str, sources: dict[str, list[dict[str, Any]]]) -> None:
         with tarfile.open(fileobj=stream, mode="r|*") as tar:
             for visited, member in enumerate(tar, start=1):
+                _check_cancelled()
                 if visited > self.MAX_NESTED_ARCHIVE_MEMBERS:
                     return
                 if not member.isfile():
@@ -2456,10 +2542,12 @@ class LogAnalysisService:
     def _snapshot_vmx_entries(self, sources: list[dict[str, Any]]) -> list[dict[str, Any]]:
         entries: list[dict[str, Any]] = []
         for source in sources:
+            _check_cancelled()
             text = str(source.get("text") or "")
             display_name = self._config_value(text, "displayName")
             disks = []
             for match in re.finditer(r'(?im)^\s*(scsi\d+:\d+\.fileName)\s*=\s*"([^"]+\.vmdk)"', text):
+                _check_cancelled()
                 disks.append(
                     {
                         "controller": match.group(1),
@@ -2480,6 +2568,7 @@ class LogAnalysisService:
     def _snapshot_vmsd_entries(self, sources: list[dict[str, Any]]) -> list[dict[str, Any]]:
         entries: list[dict[str, Any]] = []
         for source in sources:
+            _check_cancelled()
             text = str(source.get("text") or "")
             entries.append(
                 {
@@ -2511,6 +2600,7 @@ class LogAnalysisService:
         if primary_vmx:
             vmx_dir = self._customer_dir(str(primary_vmx.get("path") or ""))
             for item in vmsd_entries:
+                _check_cancelled()
                 if self._customer_dir(str(item.get("path") or "")) == vmx_dir:
                     return item
         need_items = [item for item in vmsd_entries if item.get("need_consolidate")]
@@ -2544,6 +2634,7 @@ class LogAnalysisService:
         by_name = {str(item.get("name") or ""): item for item in descriptors}
         issues = []
         for item in descriptors:
+            _check_cancelled()
             parent_hint = str(item.get("parent_file") or "")
             parent_cid = str(item.get("parent_cid") or "")
             if not parent_hint or parent_cid.lower() == "ffffffff":
@@ -2557,6 +2648,7 @@ class LogAnalysisService:
 
         excerpts = []
         for item in descriptors[:8]:
+            _check_cancelled()
             parts = [f"{item.get('name')}: CID={item.get('cid') or '未记录'}", f"parentCID={item.get('parent_cid') or '未记录'}"]
             if item.get("parent_file"):
                 parts.append(f'parentFileNameHint="{item.get("parent_file")}"')
@@ -2594,9 +2686,11 @@ class LogAnalysisService:
         results: list[dict[str, str]] = []
         seen: set[tuple[str, str]] = set()
         for source in sources:
+            _check_cancelled()
             text = str(source.get("text") or "")
             file_path = str(source.get("path") or "")
             for line_no, line in enumerate(text.splitlines(), start=1):
+                _check_cancelled()
                 if not line.strip():
                     continue
                 if not any(regex.search(line) for regex in regexes):
@@ -2649,6 +2743,7 @@ class LogAnalysisService:
     def _snapshot_other_observations(self, findings: list[dict[str, Any]]) -> list[dict[str, str]]:
         observations = []
         for item in findings:
+            _check_cancelled()
             title = str(item.get("title") or "")
             if "快照" in title or "虚拟机操作" in title:
                 continue
@@ -2685,6 +2780,7 @@ class LogAnalysisService:
             return
         visited = 0
         for info in zf.infolist():
+            _check_cancelled()
             visited += 1
             if visited > self.MAX_NESTED_ARCHIVE_MEMBERS:
                 return
@@ -2724,6 +2820,7 @@ class LogAnalysisService:
     ) -> None:
         with tarfile.open(fileobj=stream, mode="r|*") as tar:
             for visited, member in enumerate(tar, start=1):
+                _check_cancelled()
                 if visited > self.MAX_NESTED_ARCHIVE_MEMBERS:
                     return
                 if len(sources) >= self.MAX_PROBLEM_SOURCES:
@@ -2784,10 +2881,12 @@ class LogAnalysisService:
         evidence: list[dict[str, Any]] = []
         seen: set[tuple[str, str]] = set()
         for source in sources:
+            _check_cancelled()
             source_path = str(source.get("path") or "")
             if self._is_reference_material_file(source_path):
                 continue
             for line_no, line in enumerate(str(source.get("text") or "").splitlines(), start=1):
+                _check_cancelled()
                 clean = line.strip()
                 if not clean:
                     continue
@@ -2822,6 +2921,7 @@ class LogAnalysisService:
         keywords: list[str] = []
         domains = {str(item) for item in problem_profile.get("domains", [])}
         for value in list(problem_profile.get("objects") or []) + list(problem_profile.get("actions") or []) + list(problem_profile.get("symptoms") or []):
+            _check_cancelled()
             text = str(value).strip()
             if text:
                 keywords.append(text)
@@ -2878,7 +2978,7 @@ class LogAnalysisService:
         if "认证" in domains:
             directions.append("SSO / STS / 权限和登录失败时间线")
         if "证书" in domains:
-            directions.append("证书有效期、信任链和 TLS 握手")
+            directions.append("证书有效期和 TLS 握手")
         if not directions:
             directions.append("结合问题对象、发生时间和对应组件日志继续聚焦分析")
         return list(dict.fromkeys(directions))
@@ -2964,6 +3064,7 @@ class LogAnalysisService:
     def _generic_other_observations(self, findings: list[dict[str, Any]]) -> list[dict[str, str]]:
         observations = []
         for item in findings:
+            _check_cancelled()
             observations.append(
                 {
                     "severity": str(item.get("severity") or "提示"),
@@ -3259,8 +3360,10 @@ class LogAnalysisService:
     def _migration_evidence_chain(self, evidence_sections: list[dict[str, Any]]) -> list[dict[str, Any]]:
         evidence: list[dict[str, Any]] = []
         for section in evidence_sections:
+            _check_cancelled()
             title = str(section.get("title") or "")
             for item in section.get("excerpts", []) or []:
+                _check_cancelled()
                 if not isinstance(item, dict):
                     continue
                 file_path = str(item.get("file") or "")
@@ -3303,6 +3406,7 @@ class LogAnalysisService:
         if depth >= self.MAX_NESTED_ARCHIVE_DEPTH:
             return
         for visited, info in enumerate(zf.infolist(), start=1):
+            _check_cancelled()
             if visited > self.MAX_NESTED_ARCHIVE_MEMBERS:
                 return
             if info.is_dir():
@@ -3332,6 +3436,7 @@ class LogAnalysisService:
     def _collect_migration_from_tar(self, stream: Any, prefix: str, sources: dict[str, list[dict[str, Any]]]) -> None:
         with tarfile.open(fileobj=stream, mode="r|*") as tar:
             for visited, member in enumerate(tar, start=1):
+                _check_cancelled()
                 if visited > self.MAX_NESTED_ARCHIVE_MEMBERS:
                     return
                 if not member.isfile():
@@ -3380,15 +3485,18 @@ class LogAnalysisService:
     def _migration_vmx_entries(self, sources: list[dict[str, Any]], vm_name: str) -> list[dict[str, Any]]:
         entries = []
         for source in sources:
+            _check_cancelled()
             text = str(source.get("text") or "")
             nics: dict[str, dict[str, str]] = {}
             for match in re.finditer(r'(?im)^\s*(ethernet\d+)\.([A-Za-z0-9_.-]+)\s*=\s*"?(.*?)"?\s*$', text):
+                _check_cancelled()
                 adapter = match.group(1)
                 key = match.group(2)
                 value = match.group(3).strip()
                 nics.setdefault(adapter, {"adapter": adapter})[key] = value
             network_adapters = []
             for adapter, values in sorted(nics.items()):
+                _check_cancelled()
                 network_adapters.append(
                     {
                         "adapter": adapter,
@@ -3448,12 +3556,14 @@ class LogAnalysisService:
             "guest",
         }
         for candidate in candidates:
+            _check_cancelled()
             if candidate.lower() not in stop_words:
                 return candidate.strip(".,;:，。；：")
         return ""
 
     def _infer_migration_vm_name_from_sources(self, sources: list[dict[str, Any]]) -> str:
         for source in sources:
+            _check_cancelled()
             display_name = self._config_value(str(source.get("text") or ""), "displayName")
             if display_name:
                 return display_name
@@ -3469,6 +3579,7 @@ class LogAnalysisService:
     def _migration_other_observations(self, findings: list[dict[str, Any]]) -> list[dict[str, str]]:
         observations = []
         for item in findings:
+            _check_cancelled()
             observations.append(
                 {
                     "severity": str(item.get("severity") or "提示"),
@@ -3490,6 +3601,7 @@ class LogAnalysisService:
 
     def _infer_vm_name_from_sources(self, sources: dict[str, list[dict[str, Any]]]) -> str:
         for source in sources.get("vmdk", []):
+            _check_cancelled()
             name = Path(str(source.get("path") or "")).name
             if self._is_snapshot_vmdk_name(name):
                 return self._vmdk_chain_root(name)
@@ -3504,6 +3616,7 @@ class LogAnalysisService:
     def _snapshot_datastore_paths(self, snapshot_disks: list[dict[str, Any]]) -> list[str]:
         paths = []
         for disk in snapshot_disks:
+            _check_cancelled()
             file_path = str(disk.get("file") or "")
             marker = "/vmfs/volumes/"
             if file_path.startswith(marker):
@@ -3533,11 +3646,13 @@ class LogAnalysisService:
         if "!" in normalized:
             normalized = normalized.split("!", 1)[1]
         for marker in ("/vmfs/", "/var/", "/etc/"):
+            _check_cancelled()
             index = normalized.find(marker)
             if index >= 0:
                 return normalized[index:]
         parts = normalized.split("/")
         for marker in ("vmfs", "var", "etc"):
+            _check_cancelled()
             if marker in parts:
                 index = parts.index(marker)
                 return "/" + "/".join(parts[index:])
@@ -3547,6 +3662,7 @@ class LogAnalysisService:
         problem_tokens = self._problem_tokens(problem_description)
         findings: list[dict[str, Any]] = []
         for pattern in self.PATTERNS:
+            _check_cancelled()
             evidence = evidence_by_key.get(str(pattern["key"]), [])
             if not evidence:
                 continue
@@ -3574,6 +3690,7 @@ class LogAnalysisService:
             ]
         result = []
         for item in findings[:5]:
+            _check_cancelled()
             result.append(str(item.get("recommendation") or "建议结合业务影响进一步核查。"))
         result.append("建议将日志证据与问题发生时间、变更记录和业务影响范围进行交叉确认。")
         return list(dict.fromkeys(result))
@@ -3682,6 +3799,7 @@ class LogAnalysisService:
         message: str,
         error: str | None = None,
     ) -> None:
+        _check_cancelled()
         if progress_callback:
             progress_callback(LogAnalysisProgress(run_id=run_id, stage=stage, percent=percent, message=message, error=error))
 
@@ -3745,6 +3863,7 @@ class LogAnalysisService:
         try:
             with self._open_nested_zipfile(zf, info) as nested_zip:
                 for visited, nested_info in enumerate(nested_zip.infolist(), start=1):
+                    _check_cancelled()
                     if visited > self.MAX_NESTED_ARCHIVE_MEMBERS:
                         files_truncated = True
                         break
@@ -3797,6 +3916,7 @@ class LogAnalysisService:
             with zf.open(info) as nested_stream:
                 with tarfile.open(fileobj=nested_stream, mode="r|*") as tar:
                     for visited, member in enumerate(tar, start=1):
+                        _check_cancelled()
                         if visited > self.MAX_NESTED_ARCHIVE_MEMBERS:
                             files_truncated = True
                             break
@@ -3838,9 +3958,11 @@ class LogAnalysisService:
         if self._is_reference_material_file(file_path):
             return
         for line_no, line in enumerate(text.splitlines(), start=1):
+            _check_cancelled()
             if not line.strip():
                 continue
             for pattern in self.PATTERNS:
+                _check_cancelled()
                 if len(evidence_by_key[str(pattern["key"])]) >= self.MAX_EVIDENCE_PER_FINDING:
                     continue
                 match = pattern["regex"].search(line)
@@ -3862,6 +3984,7 @@ class LogAnalysisService:
     def _decode_text(self, data: bytes) -> str:
         utf_candidates = ("utf-8", "utf-8-sig")
         for encoding in utf_candidates:
+            _check_cancelled()
             try:
                 return data.decode(encoding)
             except (LookupError, UnicodeDecodeError):
@@ -3870,6 +3993,7 @@ class LogAnalysisService:
         east_asian_candidates = ("gb18030", "cp932", "shift_jis", "euc_jp", "euc_kr")
         decoded_candidates: list[tuple[int, int, str]] = []
         for index, encoding in enumerate(east_asian_candidates):
+            _check_cancelled()
             try:
                 text = data.decode(encoding)
             except (LookupError, UnicodeDecodeError):
@@ -3879,6 +4003,7 @@ class LogAnalysisService:
             return max(decoded_candidates)[2]
 
         for encoding in (*utf_candidates, *east_asian_candidates):
+            _check_cancelled()
             try:
                 return data.decode(encoding, errors="replace")
             except LookupError:
@@ -3888,6 +4013,7 @@ class LogAnalysisService:
     def _decoded_text_score(self, text: str) -> int:
         score = 0
         for char in text:
+            _check_cancelled()
             code = ord(char)
             if 0x3040 <= code <= 0x30ff or 0xff66 <= code <= 0xff9d:
                 score += 4
@@ -3935,6 +4061,7 @@ class LogAnalysisService:
         total = 0
         chunk_size = 1024 * 1024
         while True:
+            _check_cancelled()
             chunk = stream.read(chunk_size)
             if not chunk:
                 return total

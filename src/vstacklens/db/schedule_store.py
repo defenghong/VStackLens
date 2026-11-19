@@ -10,7 +10,7 @@ from vstacklens.core.process_identity import PROCESS_PID, PROCESS_IDENTITY
 from vstacklens.core.time import utc_now_iso
 from vstacklens.db.connection import connect
 from vstacklens.db.batch_store import ensure_batch_schema
-from vstacklens.deep.backup import backup_before_migration
+from vstacklens.db.maintenance import migration_backup as backup_before_migration
 
 _LOCK = threading.RLock()
 SCHEMA = """
@@ -91,6 +91,19 @@ class ScheduleStore:
                     json.dumps(plan["settings"], ensure_ascii=False), plan["next_fire_at"], stamp, plan["schedule_id"]))
         return self.get(plan["schedule_id"])
 
+    def delete(self, schedule_id, expected_revision):
+        with closing(connect(self.path)) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT revision FROM inspection_schedules WHERE schedule_id=?", (schedule_id,)).fetchone()
+            if row is None:
+                raise ValueError("计划不存在，请刷新后重试。")
+            if row[0] != expected_revision:
+                raise ValueError("计划已被其他窗口或实例修改，请刷新后重新确认。")
+            if conn.execute("SELECT 1 FROM schedule_occurrences WHERE schedule_id=? AND state IN ('claimed','submitted','running')", (schedule_id,)).fetchone():
+                raise ValueError("计划正在执行，请等本次结束后再删除。")
+            conn.execute("DELETE FROM schedule_occurrences WHERE schedule_id=?", (schedule_id,))
+            conn.execute("DELETE FROM inspection_schedules WHERE schedule_id=?", (schedule_id,))
+
     def advance(self, schedule_id, revision, next_fire_at):
         with closing(connect(self.path)) as conn, conn:
             conn.execute("UPDATE inspection_schedules SET next_fire_at=? WHERE schedule_id=? AND revision=?", (next_fire_at, schedule_id, revision))
@@ -99,6 +112,8 @@ class ScheduleStore:
         with closing(connect(self.path)) as conn, conn:
             conn.execute("PRAGMA busy_timeout=0")
             conn.execute("BEGIN IMMEDIATE")
+            if revision is None and not conn.execute("SELECT 1 FROM inspection_schedules WHERE schedule_id=?", (schedule_id,)).fetchone():
+                return False
             if revision is not None:
                 current = conn.execute("SELECT revision,enabled,next_fire_at FROM inspection_schedules WHERE schedule_id=?", (schedule_id,)).fetchone()
                 if not current or current[0] != revision or not current[1] or current[2] != slot:

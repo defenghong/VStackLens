@@ -310,10 +310,20 @@ def insert_rule(conn: sqlite3.Connection, rule: Any) -> None:
     now = utc_now_iso()
     conn.execute(
         """
-        INSERT OR REPLACE INTO rules (
+        INSERT INTO rules (
           rule_id, rule_name, category, object_type, risk_level, confidence_level,
           rule_version, enabled, definition_json, created_at, updated_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(rule_id) DO UPDATE SET
+          rule_name=excluded.rule_name, category=excluded.category,
+          object_type=excluded.object_type, risk_level=excluded.risk_level,
+          confidence_level=excluded.confidence_level, rule_version=excluded.rule_version,
+          enabled=excluded.enabled, definition_json=excluded.definition_json,
+          updated_at=excluded.updated_at
+        WHERE rules.rule_name IS NOT excluded.rule_name OR rules.category IS NOT excluded.category
+           OR rules.object_type IS NOT excluded.object_type OR rules.risk_level IS NOT excluded.risk_level
+           OR rules.confidence_level IS NOT excluded.confidence_level OR rules.rule_version IS NOT excluded.rule_version
+           OR rules.enabled IS NOT excluded.enabled OR rules.definition_json IS NOT excluded.definition_json
         """,
         (
             rule.rule_id,

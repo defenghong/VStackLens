@@ -1,4 +1,4 @@
-"""Conservative Avi 30.2.5 inspection through an isolated, read-only session.
+"""Conservative Avi inspection through a bounded, read-only transport.
 
 Configuration, observed runtime and validation evidence are deliberately separate.
 Only explicit scalar projections leave this module; controller responses and
@@ -15,12 +15,13 @@ from .certificates import certificate_dates
 from .model import finish_module, make_check, make_source, new_module, sanitize_public
 from .management_scope import (
     alarm_lifecycle_of, is_management_check, is_management_module,
-    mark_management_scope, resolve_scope, select_routes,
+    PRODUCT_SCOPE_ID, mark_management_scope, module_scope, resolve_scope, select_routes,
 )
+from .support_lifecycle import general_support
+from .check_policy import calendar_date, disabled
 from .transport import CollectionError, ReadTransport, Route
 
 
-API_VERSION = "30.2.5"
 DOC = "https://developer.broadcom.com/xapis/vmware-avi-load-balancer/30.2.5/"
 _COMMON_QUERY = ("fields", "page", "page_size", "sort", "include_name", "skip_default")
 _METRIC_QUERY = ("metric_id", "start", "stop", "step", "limit", "pad_missing_data", "include_statistics", "detailed_header")
@@ -31,7 +32,7 @@ def _route(path, purpose, page="", query=_COMMON_QUERY):
 
 
 ROUTES = {
-    "version": _route("/api/cluster/version", "读取 Controller 版本；官方会话认证读取示例", query=()),
+    "version": _route("/api/cluster/version", "读取 Controller 版本", query=()),
     "tenants": _route("/api/tenant", "列出账号可见租户", "tenant/"),
     "cluster_runtime": Route(
         "/api/cluster/runtime", "读取已有 Controller 集群运行状态，不执行故障切换",
@@ -48,6 +49,11 @@ ROUTES = {
         "pinned SDK HTTP GET: https://github.com/vmware/alb-sdk/blob/8f713de2511a27aca90addb30a719a1df46d8412/go/session/avisession.go#L1272-L1274",
         query_parameters=(),
     ),
+    "local_license": Route(
+        "/api/license", "读取本地授权状态和有效期",
+        version_basis="https://developer.broadcom.com/xapis/vmware-avi-load-balancer/latest/api/license/get/",
+        query_parameters=_COMMON_QUERY,
+    ),
     "license_status": _route("/api/licensing/status", "读取原生 SaaS 授权状态", "api/licensing/status/get/"),
     "license_ledger": _route("/api/licensing/ledger/details", "读取现有授权容量台账", "api/licensing/ledger/details/get/"),
     "backup_config": _route("/api/backupconfiguration", "读取现有备份配置，不触发备份", "api/backupconfiguration/get/"),
@@ -62,12 +68,12 @@ ROUTES = {
     "se_groups": _route("/api/serviceenginegroup", "读取 SE 组配置，不重新分配或切换", "service-engine-group/"),
     "se_group_runtime": _route("/api/serviceenginegroup/{uuid}/runtime", "读取 SE 组已有运行状态", "api/serviceenginegroup/uuid/runtime/get/", query=()),
     "virtual_services": _route("/api/virtualservice", "读取 VS 配置及绑定关系，不启停业务", "api/virtualservice/get/"),
-    "vs_inventory": _route("/api/virtualservice-inventory", "读取已有 VS 运行状态", "api/virtualservice-inventory/get/"),
+    "vs_inventory": _route("/api/virtualservice-inventory", "读取已有 VS 运行状态", "api/virtualservice-inventory/get/", query=_COMMON_QUERY + ("include",)),
     "vsvips": _route("/api/vsvip", "读取 VS 绑定的现有 VIP 配置", "vs-vip/"),
     "application_profiles": _route("/api/applicationprofile", "读取应用协议类型", "application-profile/"),
     "network_profiles": _route("/api/networkprofile", "读取传输协议类型", "network-profile/"),
     "pools": _route("/api/pool", "读取池配置及服务器成员", "pool/"),
-    "pool_inventory": _route("/api/pool-inventory", "读取已有池运行与健康成员数量", "api/pool-inventory/get/"),
+    "pool_inventory": _route("/api/pool-inventory", "读取已有池运行与健康成员数量", "api/pool-inventory/get/", query=_COMMON_QUERY + ("include",)),
     "server_runtime": _route("/api/pool/{uuid}/runtime/server", "读取池服务器已有探测结果，不发起探测", "api/pool/uuid/runtime/server/get/", query=()),
     "health_monitors": _route("/api/healthmonitor", "读取既有健康检查配置，不额外探测", "api/healthmonitor/get/"),
     "ssl_profiles": _route("/api/sslprofile", "读取已有 TLS profile 配置", "sslprofile/"),
@@ -77,19 +83,37 @@ ROUTES = {
 }
 
 
+_RISK_POLICIES = {
+    'AVI-A1': {'mode': 'lifecycle'}, 'AVI-A2': {'mode': 'cluster'},
+    'AVI-A3': {'mode': 'resources'}, 'AVI-A4': {'mode': 'alarms'},
+    'AVI-A5': {'mode': 'certificate', 'P1_days': 30, 'P2_days': 90},
+    'AVI-A6': {'mode': 'license'}, 'AVI-A6-LOCAL': {'mode': 'license'}, 'AVI-A7': {'mode': 'backup'},
+    'AVI-A8': {'mode': 'operations', 'level': 'P3'}, 'AVI-C1': {'mode': 'display'},
+    'AVI-C2': {'mode': 'runtime', 'level': 'P2'}, 'AVI-C3': {'mode': 'display'},
+    'AVI-C4': {'mode': 'virtual_service', 'level': 'P1', 'partial_level': 'P2'},
+    'AVI-C5': {'mode': 'pool', 'level': 'P1', 'partial_level': 'P2', 'no_monitor_level': 'P3'},
+    'AVI-C6': {'mode': 'backend', 'level': 'P2'}, 'AVI-C7': {'mode': 'display'},
+    'AVI-C8': {'mode': 'tls', 'level': 'P3'}, 'AVI-C9': {'mode': 'display'},
+}
+
+
 def _matrix(cid, title, data, sources, basis, limitation):
     return {"id": cid, "title": title, "data": data, "source": sources,
             "version_basis": DOC, "judgement_basis": basis, "limitations": limitation,
-            "verification": "unverified"}
+            "verification": "unverified", "risk_policy": _RISK_POLICIES[cid]}
 
 
 CHECK_MATRIX = [
-    _matrix("AVI-A1", "版本与账号覆盖范围", "版本、构建、可见及实际采集租户", ["version", "tenants"], "设备返回的版本及显式租户选择", "可见租户不等于已采集租户"),
+    _matrix("AVI-A1", "版本与巡检租户", "版本、构建号和巡检租户", ["version"], "采用设备返回的版本。", "未返回构建号时无法确认。"),
     _matrix("AVI-A2", "集群与关键管理服务", "节点角色、原生集群状态、运行时间", ["cluster_runtime"], "原生状态，不把单节点无 HA 当作故障", "30.2.x 运行态逐字段观察；未取得关键服务即数据不足"),
-    _matrix("AVI-A3", "设备内部资源", "Controller 的 CPU、内存与磁盘汇总指标", ["controller_metrics"], "仅展示采样与原生单位，不设置过载阈值", "未取得各分区或长期负载；不能用汇总代替各分区"),
-    _matrix("AVI-A4", "原生告警", "对象、原生 level/state、时间、原因", ["alerts"], "原生告警独立保存，不映射 P 等级", "分页截断不能宣称告警总数完整"),
-    _matrix("AVI-A5", "管理与业务证书", "证书有效期、使用引用、原生到期状态", ["system", "certificates"], "有效期与采集 UTC 比较；临近到期仅复用原生判断", "不验证撤销服务、不主动诊断；连接身份验证单独保存"),
+    _matrix("AVI-A3", "设备内部资源", "Controller 的 CPU、内存与磁盘汇总指标", ["controller_metrics"],
+            "CPU、内存达到 85% 为 P2、90% 为 P1。磁盘达到 80% 为 P3、90% 为 P2", "未取得各磁盘分区用量，请在节点资源页面核对。"),
+    _matrix("AVI-A4", "原生告警", "对象、原生 level/state、时间、原因", ["alerts"], "保留设备原级别，对当前告警统一定级", "分页截断不能宣称告警总数完整"),
+    _matrix("AVI-A5", "管理与业务证书", "证书有效期、使用引用、原生到期状态", ["system", "certificates"], "按采集UTC计算剩余天数：30天内P1，90天内P2", "不验证撤销服务、不主动诊断"),
     _matrix("AVI-A6", "授权与容量", "SaaS 状态、tier 及原生容量台账", ["license_status", "license_ledger"], "只判断接口明确覆盖的授权状态", "SaaS 未启用不能推断本地授权无效；缺少本地授权到期则不足"),
+    dict(id="AVI-A6-LOCAL", title="本地授权", source=["local_license"],
+         judgement_basis="本地授权状态和明确返回的有效期。", limitations="未返回有效期时无法确认。",
+         risk_policy=_RISK_POLICIES["AVI-A6-LOCAL"]),
     _matrix("AVI-A7", "备份", "配置、启用计划、既有备份时间", ["backup_config", "schedulers", "backups"], "配置、计划、既有记录分别表达", "backup 对象无结果字段；存在备份不证明成功或恢复已验证"),
     _matrix("AVI-A8", "DNS、NTP 与远程日志", "配置的目的地", ["system", "syslog"], "配置存在只表示已配置", "未主动测试可达性、同步或日志送达；syslog 来源只覆盖告警日志配置"),
     _matrix("AVI-C1", "Cloud 与租户", "Cloud 类型、连接状态、显式租户", ["clouds", "cloud_runtime", "cloud_status"], "配置与原生连接状态分别保存", "只读 Controller，不连接 Cloud 对接环境"),
@@ -112,7 +136,7 @@ def management_check_matrix():
             continue
         item = dict(row)
         if row["id"] == "AVI-C1":
-            item.update(title="Cloud 登记配置事实", data="所选租户现有 Cloud UUID/name/vtype 配置，不读取连接运行态", source=["clouds"],
+            item.update(title="Cloud 登记", data="所选租户现有 Cloud UUID/name/vtype 配置，不读取连接运行态", source=["clouds"],
                         judgement_basis="只陈述 Cloud 登记类型及所选租户，不据配置判断连接可用。",
                         limitations="不读取 Cloud 运行态，不直接访问 vCenter 或其他对接环境。")
         elif row["id"] == "AVI-A5":
@@ -124,7 +148,8 @@ def management_check_matrix():
 _FIELDS = {
     "tenants": "uuid,name,local",
     "system": "uuid,dns_configuration,ntp_configuration,portal_configuration,secure_channel_configuration,default_license_tier",
-    "alerts": "uuid,name,obj_uuid,obj_name,level,state,summary,reason,timestamp",
+    "alerts": "uuid,name,obj_uuid,obj_name,level,state,summary,reason,timestamp,events",
+    "local_license": "licenses,valid_until,expired,license_name,license_tier,license_type,policy",
     "certificates": "uuid,name,tenant_ref,type,status,certificate",
     "certificate_details": "uuid,name,tenant_ref,type,status,certificate",
     "license_status": "uuid,saas_status,service_update,tenant_uuid",
@@ -153,6 +178,7 @@ _FIELDS = {
 # although the public API pages also show collection envelopes. Never apply
 # this compatibility rule to an arbitrary list or to an error dictionary.
 _SINGLETON_KEYS = {
+    "local_license": {"licenses", "valid_until", "expired", "license_type"},
     "system": {"uuid", "dns_configuration", "ntp_configuration", "portal_configuration", "secure_channel_configuration", "default_license_tier"},
     "license_status": {"uuid", "saas_status", "service_update", "tenant_uuid"},
     "license_ledger": {"uuid", "tier_usages", "se_infos", "escrow_infos"},
@@ -238,18 +264,20 @@ def _oper(value):
 
 def _oper_result(operation, enabled=None):
     if enabled is False:
-        return "not_applicable", "对象被手动停用；保留原生运行状态供核查。"
+        return "not_applicable", "对象已手动停用。"
     state = str(_dict(operation).get("state", "")).upper()
     if state in {"OPER_UP", "UP", "CONNECTED", "CLOUD_STATE_PLACEMENT_READY"}:
-        return "normal", "原生运行状态为可用；仅代表本次 Controller 观察。"
+        return "normal", "设备显示当前运行正常。"
     if state in {"OPER_DOWN", "DOWN", "DISCONNECTED", "FAILED", "OPER_FAILED"}:
-        return "abnormal", "原生运行状态报告异常；原因见取数值。"
-    return "insufficient_data", "未取得可明确解释的运行状态。"
+        return "abnormal", "设备显示运行异常，请在运行状态页面核对原因。"
+    return "insufficient_data", "未取得运行状态，请在运行状态页面核对。"
 
 
 class _Collection:
-    def __init__(self, target, credential, transport):
+    def __init__(self, target, credential, transport, *, product_scope=False):
         self.target, self.credential, self.transport = target, credential, transport
+        self.product_scope = product_scope
+        self.api_version = ""
         self.module = new_module(target)
         self.verification = getattr(transport, "verification_level", "live_observed")
         if self.verification not in {"live_observed", "offline_replay", "artificial_sample"}:
@@ -269,10 +297,10 @@ class _Collection:
 
     def source(self, key, fields=(), *, object_id=""):
         route = ROUTES[key]
-        if key == "clouds" and is_management_module(self.module):
+        if key == "clouds" and module_scope(self.module) is not None:
             fields = ("uuid", "name", "vtype", "tenant_ref")
         source = make_source(route.path, version_basis=route.version_basis, fields=fields,
-                             note="X-Avi-Version=30.2.5；租户=" + self.scope["selected_tenant"])
+                             note=f"租户：{self.scope['selected_tenant']}")
         observations = self.observations.get(key, [])
         if object_id and any(o.get("object_id") for o in observations):
             observations = [o for o in observations if o.get("object_id") == object_id or object_id.startswith(str(o.get("object_id")) + ":")]
@@ -299,6 +327,8 @@ class _Collection:
             observed = make_source(ROUTES[key].path.replace("{uuid}", uuid or "{uuid}"), version_basis=ROUTES[key].version_basis)
             observed["object_id"] = uuid or ""
             observed["query"] = query or {}
+            if key != "version" and self.api_version:
+                observed["api_version"] = self.api_version
             self.observations.setdefault(key, []).append(observed)
             result = self.transport.get(key, path_params={"uuid": uuid} if uuid else None, query=query)
             self.cache[cache_key] = result
@@ -343,17 +373,21 @@ class _Collection:
                 self.cache[key] = []
                 return []
         params = {"page_size": 50, "page": 1}
-        if key in _FIELDS:
+        if key in {"vs_inventory", "pool_inventory"}:
+            params["include"] = "config,runtime"
+        elif key in _FIELDS:
             params["fields"] = _FIELDS[key]
         params.update(query or {})
         try:
             self.transport.check_cancelled()
             observed = make_source(ROUTES[key].path, version_basis=ROUTES[key].version_basis)
             observed["query"] = params
+            if self.api_version:
+                observed["api_version"] = self.api_version
             self.observations[key] = [observed]
             result = self.transport.list_pages(key, kind="avi", query=params)
             if result.get("sources"):
-                self.observations[key] = [_pick(s, ("path", "method", "collected_at", "version_basis", "page")) for s in _rows(result["sources"])]
+                self.observations[key] = [{**_pick(s, ("path", "method", "collected_at", "version_basis", "page")), "api_version": self.api_version} for s in _rows(result["sources"])]
             items = result.get("items")
             if not isinstance(items, list) or any(not isinstance(x, dict) for x in items):
                 raise CollectionError("invalid_response", "列表响应缺少对象数组")
@@ -382,24 +416,33 @@ class _Collection:
         if not complete and status in {"normal", "not_deployed", "not_applicable", "insufficient_data"}:
             kinds = {error.get("kind") for error in errors if isinstance(error, dict)}
             status = ("cancelled" if "cancelled" in kinds else "permission_denied" if "permission" in kinds else
-                      "unsupported" if "unsupported" in kinds else "collection_failed" if kinds - {"budget"} else "insufficient_data")
+                      "insufficient_data" if kinds <= {"unsupported"} else "collection_failed" if kinds - {"budget"} else "insufficient_data")
         if not complete and not values:
             kinds = {error.get("kind") for error in errors if isinstance(error, dict)}
             if kinds:
-                status = "cancelled" if "cancelled" in kinds else "permission_denied" if "permission" in kinds else "unsupported" if "unsupported" in kinds else "collection_failed" if kinds - {"budget"} else "insufficient_data"
+                status = "cancelled" if "cancelled" in kinds else "permission_denied" if "permission" in kinds else "insufficient_data" if kinds <= {"unsupported"} else "collection_failed" if kinds - {"budget"} else "insufficient_data"
+        if status == "insufficient_data" and errors and all(error.get("kind") == "unsupported" for error in errors):
+            summary = "当前设备没有提供此项所需的接口，无法完成检查。"
         sources = [{**self.source(key, _FIELDS.get(key, "").split(","), object_id=object_id),
                     "read_completeness": "complete" if state["complete"] else "partial"} for key, state in zip(keys, states)]
         if missing_fields:
             # Endpoint/page completion and the required evidence for a check
             # are different facts. Missing evidence is not a new API failure.
             values = {**values, "missing_required_fields": list(missing_fields)}
+        from .customer_text import check_advice, check_basis
         check = make_check(cid, title, status, values=self.public(values), summary=summary,
                            sources=sources,
-                           judgement=judgement, basis=basis, limitations=list(limitations),
+                           judgement=judgement, basis=check_basis("avi", cid), limitations=list(limitations),
                            object_id=object_id, object_name=object_name, native_severity=native_severity,
                            verification=self.verification, completeness="complete" if complete and not missing_fields else "partial",
-                           recommendation=recommendation)
-        self.module["checks"].append(self.public(check))
+                           recommendation=recommendation or check_advice("avi", cid))
+        from .check_policy import assess_check
+        policy = _RISK_POLICIES.get(cid.split(':')[0], {'mode': 'display'})
+        if cid == 'AVI-A2:services':
+            policy = {'mode': 'services', 'level': 'P2'}
+        if cid.startswith('AVI-C2:') and cid.endswith(':resources'):
+            policy = {'mode': 'display'}
+        self.module["checks"].append(self.public(assess_check(check, {'risk_policy': policy}, self.module)))
 
     def ref(self, value, kinds):
         if not isinstance(value, str) or len(value) > 2048:
@@ -435,6 +478,16 @@ def _version_and_scope(ctx):
         candidate = version.get("Version") or version.get("version")
     ctx.module["version"] = _scalar(candidate) or ""
     ctx.module["build"] = _scalar(version.get("build") or version.get("build_number") or version.get("Build")) or ""
+    match = re.match(r"^(\d{1,3}\.\d{1,3}\.\d{1,3})(?:[. -]|$)", ctx.module["version"])
+    if match:
+        ctx.api_version = match.group(1)
+        set_version = getattr(ctx.transport, "set_avi_version", None)
+        if set_version:
+            set_version(ctx.api_version)
+    if any(error.get("kind") == "authentication" for error in ctx.collections.get("version", {}).get("errors", [])):
+        ctx.check("AVI-LOGIN", "Controller 接口认证", "collection_failed", {}, ["version"],
+                  summary="Controller 未接受 API 会话。请核对账号授权和登录状态。")
+        return False
     tenants = ctx.listed("tenants")
     ctx.scope["visible_tenants"] = [_pick(t, ("uuid", "name", "local")) for t in tenants]
     ctx.module.setdefault("coverage", {})["tenant_scope"] = ctx.scope
@@ -443,12 +496,12 @@ def _version_and_scope(ctx):
     ctx.module["target_identity"] = dict(ctx.module.get("target_identity") or {}, tenant_uuid=_identity(selected_match) if selected_match else "", selected_tenant=selected)
     if any(selected not in {t.get("name"), t.get("uuid")} for t in tenants):
         ctx.module["limitations"].append("仅采集显式选择的租户；其他可见租户未纳入本次检查。")
-    status = "normal" if ctx.module["version"].startswith(API_VERSION) else "unsupported" if ctx.module["version"] else "insufficient_data"
-    ctx.check("AVI-A1", "版本与账号覆盖范围", status,
-              {"version": ctx.module["version"], "build": ctx.module["build"], **ctx.scope}, ["version", "tenants"],
-              summary="版本来自 Controller，采集范围限所选租户。", limitations=["登录成功不证明所有接口有权限；构建号未返回时留空。"],
-              basis="X-Avi-Version=30.2.5；实际版本与首批版本匹配。")
-    return status != "unsupported"
+    status = "normal" if ctx.module["version"] and ctx.module["build"] else "insufficient_data"
+    ctx.check("AVI-A1", "版本与巡检租户", status,
+              {"version": ctx.module["version"], "build": ctx.module["build"], "selected_tenant": selected,
+               "general_support": general_support("avi", ctx.api_version)}, ["version"],
+              summary="已读取设备版本与构建号。" if status == "normal" else "设备未返回完整的版本或构建号。")
+    return True
 
 
 def _service_records(raw):
@@ -472,11 +525,13 @@ def _cluster_and_resources(ctx):
     bad_nodes = [n for n in nodes if n.get("state") in {"CLUSTER_INACTIVE", "CLUSTER_FAILED", "CLUSTER_UNREACHABLE", "CLUSTER_DOWN"}]
     status = "abnormal" if bad_nodes or state in {"CLUSTER_DOWN", "CLUSTER_FAILED"} else "normal" if state in {"CLUSTER_UP_NO_HA", "CLUSTER_UP_HA_ACTIVE", "CLUSTER_UP"} and nodes else "insufficient_data"
     ctx.module["target_identity"].update(_pick(info, ("uuid", "cluster_uuid")))
+    if isinstance(info.get("cluster_uuid"), str) and info["cluster_uuid"]:
+        ctx.module.setdefault("coverage", {})["device_cluster_id"] = info["cluster_uuid"]
     ctx.check("AVI-A2", "集群运行状态", status,
               {"cluster": cluster, "nodes": nodes, "nodes_count": _number(raw.get("nodes_count")), "critical_services": None}, ["cluster_runtime"],
-              summary="展示原生集群状态；逐服务原生数据及适用性另项保存。",
-              limitations=["单节点无 HA 按实际部署记录。", "30.2.x 读取来源；本次字段观察不等于 30.2.5 全形态验收。", "关键服务检查数据不足。"],
-              judgement="NATIVE", basis="仅解释已明确的原生集群状态。")
+              summary="已读取管理集群及节点的运行情况，各项管理服务另列。",
+              limitations=["当前为单节点时，不具备管理节点故障接管能力。", "部分部署方式尚待现场验收。", "部分关键管理服务的运行情况未取得，请在管理服务页面核对。"],
+              judgement="NATIVE", basis="按设备提供的管理集群状态判断。")
     services = _service_records(raw)
     nonactive = [s for s in services if s.get("state") not in {"CLUSTER_ACTIVE", "SERVICE_UP", "UP", "RUNNING"}]
     native_states = {str(s.get("state") or "未返回") for s in services}
@@ -488,9 +543,9 @@ def _cluster_and_resources(ctx):
     ctx.check("AVI-A2:services", "管理服务状态与覆盖", "attention" if nonactive else "insufficient_data",
               {"services": services or None, "reported_count": len(services), "native_state_counts": {state: sum(str(s.get("state") or "未返回") == state for s in services) for state in native_states},
                "nonactive_reported_services": nonactive, "critical_service_scope_confirmed": False}, ["cluster_runtime"],
-              summary="读取 Controller 原生 service_states；各服务关键性及可选角色适用性尚未确认。" if services else "本次没有取得逐服务状态字段。",
-              limitations=["不把所有已登记集群服务当作关键或适用服务。", "原生集群服务声明不能替代操作系统进程及端到端能力验证。"],
-              judgement="NATIVE", basis="实际 30.2.5 cluster/runtime.service_states；不以 cluster_state 替代。",
+              summary="已读取管理服务列表，哪些服务需要运行尚待核对。" if services else "未取得各项管理服务的运行情况，请在管理服务页面核对。",
+              limitations=["可选服务是否需要运行，请结合当前部署方式核对。", "服务列表未涵盖所有系统进程。"],
+              judgement="NATIVE", basis="分别核对管理集群和各项管理服务。",
               missing_fields=missing_service_fields)
     for node in nodes:
         ctx.inventory("controller_node", node, node)
@@ -504,28 +559,37 @@ def _cluster_and_resources(ctx):
     evidence = [_metric_evidence(value) for cache_key, value in ctx.cache.items() if isinstance(cache_key, tuple) and cache_key[0] == "controller_metrics"]
     has_samples = any(metric.get("returned_sample_count", 0) > 0 for metric in observed)
     ctx.check("AVI-A3", "设备内部资源", "insufficient_data", {"metrics": observed, "partitions": None, "requested_window": window, "metric_response_evidence": evidence}, ["controller_metrics"],
-              summary="展示已取得的 Controller 资源样本及窗口；尚无各内部磁盘分区及长期过载判断依据。" if has_samples else "本对象请求窗口没有取得有效资源样本；原因见响应证据，未据此认定全局无数据或设备不支持。",
-              limitations=["未采到样本不能按零处理。", "磁盘汇总比例不代表所有内部文件系统。", "没有业务基线，不设资源告警阈值。"], basis="AVI 30.2.5 Controller metrics 原生指标和单位。",
+              summary="已读取部分节点资源使用情况，各磁盘分区和长期负载情况尚待核对。" if has_samples else "未取得节点资源使用率，请在节点资源页面核对 CPU、内存和磁盘用量。",
+              limitations=["未取得各磁盘分区用量，请在节点资源页面核对。", "使用最近一次有效读数判断。"], basis="CPU、内存达到 85% 为 P2、90% 为 P1。磁盘达到 80% 为 P3、90% 为 P2。",
               missing_fields=["internal_disk_partitions"] + ([] if has_samples else ["controller_resource_samples"]))
 
 
 def _alarms(ctx):
     alerts = ctx.listed("alerts")
     for alert in alerts:
-        record = _pick(alert, ("uuid", "name", "obj_uuid", "obj_name", "level", "state", "summary", "reason", "timestamp"))
+        record = _pick(alert, ("uuid", "name", "obj_uuid", "obj_name", "level", "state", "summary", "reason", "timestamp", "description", "display_name", "event_type_display_name"))
         record["lifecycle"] = alarm_lifecycle_of("avi", alert)
+        if record["lifecycle"] == "cleared":
+            continue
+        event_ids = list(dict.fromkeys(
+            event["event_id"] for event in _rows(alert.get("events"))
+            if isinstance(event.get("event_id"), str) and re.fullmatch(r"[A-Z][A-Z0-9_]{0,127}", event["event_id"])
+        ))
+        if event_ids:
+            record["events"] = [{"event_id": event_id} for event_id in event_ids]
+            if len(event_ids) == 1:
+                record["event_id"] = event_ids[0]
         record["collected_at"] = ctx.source("alerts").get("collected_at")
         ctx.module["native_alerts"].append(ctx.public(record))
     active = [a for a in ctx.module["native_alerts"] if a["lifecycle"] == "active"]
-    cleared = [a for a in ctx.module["native_alerts"] if a["lifecycle"] == "cleared"]
-    unknown = [a for a in ctx.module["native_alerts"] if a["lifecycle"] == "unknown"]
+    unknown = [a for a in ctx.module["native_alerts"] if a["lifecycle"] in {"unknown", "dismissed"}]
     counts = {}
     for alert in active:
         level = alert.get("level", "未返回等级")
         counts[level] = counts.get(level, 0) + 1
-    ctx.check("AVI-A4", "原生告警", "attention" if active else "insufficient_data" if unknown else "normal",
-              {"collected_count": len(alerts), "active_count_in_collected": len(active), "cleared_count_in_collected": len(cleared), "active_by_native_level": counts, "unknown_state_count": len(unknown)}, ["alerts"],
-              summary="原生告警按自身状态及级别保留；不转换为 P 等级。", judgement="NATIVE", basis="原生 level/state；只统计明确处于活动状态的已采记录。")
+    ctx.check("AVI-A4", "原生告警", "insufficient_data" if unknown else "attention" if active else "normal",
+              {"collected_count": len(alerts), "active_count_in_collected": len(active), "cleared_count_in_collected": len(alerts) - len(ctx.module["native_alerts"]), "active_by_native_level": counts, "unknown_state_count": len(unknown)}, ["alerts"],
+              summary="显示尚未解决或状态待核对的设备告警。", judgement="NATIVE", basis="采用设备记录的告警状态和严重程度。")
 
 
 def _certificate_check(ctx, systems, *, certificate_rows=None, source_key="certificates"):
@@ -584,23 +648,23 @@ def _certificate_check(ctx, systems, *, certificate_rows=None, source_key="certi
         elif starts and starts > now:
             status, summary = "abnormal", "证书尚未进入有效期。"
         elif certificate.get("status") == "SSL_CERTIFICATE_PENDING":
-            status, summary = "attention", "设备原生证书状态为生成待完成；不能确认可用。"
+            status, summary = "attention", "证书尚在生成中，请在证书页面核对是否完成。"
         elif native_expiry == "SSL_CERTIFICATE_EXPIRY_WARNING":
-            status, summary = "attention", "设备原生到期状态要求关注；未另设天数阈值。"
+            status, summary = "attention", "设备提示证书临近到期，请在证书页面核对到期日期。"
         elif expires and expires > now:
-            status, summary = "normal", "采集时证书在有效期内；域名、撤销状态及完整信任链未由此确认。"
+            status, summary = "normal", "本次检查时证书处于有效期内，吊销状态尚待核对。"
         elif native_expiry == "SSL_CERTIFICATE_GOOD":
-            status, summary = "normal", "设备原生到期状态为 SSL_CERTIFICATE_GOOD；日期未明确时区，程序未独立确认 UTC 有效期。"
+            status, summary = "normal", "设备显示证书尚未到期，完整到期日期和时区仍需在证书页面核对。"
         else:
-            status, summary = "insufficient_data", "缺少可解释的证书有效期。"
+            status, summary = "insufficient_data", "未取得完整证书有效期，请在证书页面核对。"
         ctx.inventory("certificate", certificate, values)
         ctx.check("AVI-A5:" + (_identity(certificate) or str(len(ctx.module["checks"]))), "证书有效期", status, values, [source_key] + (["system"] if is_management_module(ctx.module) else []),
                   object_id=_identity(certificate), object_name=_name(certificate), summary=summary,
                   judgement="NATIVE" if not expires else "PROGRAM",
-                  basis="原生 expiry_status 独立保留；优先采用内存解析 X509 DER 的 UTC 有效期，否则只比较明确时区的原生日期。", limitations=["内存解析 X509 有效期不验证签名、证书链或撤销状态。", "连接身份校验结果单独记录。", "不查询外部 OCSP/CRL。", "无时区日期原样保存，days_until_expire 不冒充已核实倒计时。"])
+                  basis="按证书有效期判断，设备提供的到期状态另存于详细资料。", limitations=["证书吊销状态尚未核对。", "未注明时区的证书日期需在证书页面核对。"])
     if not certificates:
         ctx.check("AVI-A5", "管理绑定证书" if is_management_module(ctx.module) else "管理与业务证书", "insufficient_data", {"management_bindings": bindings, "certificate_count": 0}, ["system", source_key],
-                  summary="没有取得证书元数据，不能判断管理证书正常。")
+                  summary="未取得管理证书有效期，请在证书页面核对。")
     return certificates
 
 
@@ -633,9 +697,9 @@ def _management_certificates(ctx, systems):
     ctx.management_binding_coverage_incomplete = binding_gap
     if "certificate_details" not in ROUTES:
         ctx.check("AVI-A5", "管理绑定证书", "insufficient_data", {"management_bindings": bindings, "binding_coverage": binding_coverage, "details_source_status": "source_unverified"}, ["system"],
-                  summary="管理配置引用已保留；尚无可回查的同版本单项证书读取依据，未读取全证书目录。",
-                  basis="单项读取用途与版本必须先核实，不以新版目录或全量证书列表替代。",
-                  missing_fields=["management_bound_certificate_metadata"], limitations=["无法判断管理绑定证书有效期；不据此认定设备不支持。"])
+                  summary="已读取管理接口的证书设置，尚未取得对应证书的有效期，请在证书页面核对。",
+                  basis="需要核对当前管理接口实际使用的证书。",
+                  missing_fields=["management_bound_certificate_metadata"], limitations=["管理接口所用证书的有效期尚未取得。"])
         return []
     rows = []
     expected_ids = list(dict.fromkeys(binding["certificate_id"] for binding in bindings))
@@ -653,15 +717,15 @@ def _management_certificates(ctx, systems):
         _certificate_check(ctx, systems, certificate_rows=rows, source_key="certificate_details")
     if not expected_ids:
         ctx.check("AVI-A5", "管理绑定证书", "insufficient_data", {"management_bindings": bindings, "binding_coverage": binding_coverage, "certificate_count": 0}, ["system"],
-                  summary="本次未取得可确认的管理证书绑定，不读取其他证书目录补齐。", missing_fields=["management_bound_certificate_reference"])
+                  summary="未能确认管理接口使用哪张证书，请在管理门户证书设置中核对。", missing_fields=["management_bound_certificate_reference"])
     elif binding_gap:
         ctx.check("AVI-A5:bindings", "管理证书绑定覆盖", "insufficient_data", {"binding_coverage": binding_coverage}, ["system"],
-                  summary="部分管理证书引用无效、非同源、形态未核实或超过预算；仅已接受绑定对象取得单项观察。",
-                  missing_fields=["management_certificate_binding_coverage"], limitations=["不跟随被拒绝引用，不回退全证书目录。", "已取得证书的日期结论不代表管理绑定覆盖完整。"])
+                  summary="部分管理接口的证书对应关系未能确认，请在管理门户证书设置中核对。",
+                  missing_fields=["management_certificate_binding_coverage"], limitations=["本项只核对管理接口使用的证书。", "部分管理接口使用的证书尚待核对。"])
     for uuid in expected_ids:
         if uuid not in {_identity(row) for row in rows}:
             ctx.check("AVI-A5:" + uuid, "管理绑定证书", "insufficient_data", {"certificate_id": uuid, "metadata": None}, ["system", "certificate_details"],
-                      object_id=uuid, summary="管理绑定证书单项未取得有效元数据；其他管理检查继续。", missing_fields=["management_bound_certificate_metadata"])
+                      object_id=uuid, summary="未取得这张管理证书的有效期，请在证书页面核对。", missing_fields=["management_bound_certificate_metadata"])
     return rows
 
 
@@ -673,9 +737,53 @@ def _license(ctx):
     usage = [{"tier": _scalar(t.get("tier")), "usage": _pick(t.get("usage"), ("available", "consumed", "escrow", "remaining"))} for l in ledgers for t in _rows(l.get("tier_usages"))]
     expired = any(s["saas_status"].get("enabled") is True and s["saas_status"].get("expired") is True for s in native)
     ctx.check("AVI-A6", "授权与容量", "abnormal" if expired else "insufficient_data", {"native_status": native, "tier_usage": usage}, ["license_status", "license_ledger"],
-              summary="只展示已返回的授权口径；未取得完整本地授权有效期。", judgement="NATIVE",
-              basis="SaaS expired 只在明确启用 SaaS 时判定；本地授权不据此推断。", limitations=["SaaS 未启用不等于设备未授权。", "未读取授权密钥。"],
-              missing_fields=["local_license_validity_and_expiration"])
+              summary="已读取云授权和容量记录。本地授权另列。" if ctx.product_scope else "未取得完整本地授权有效期。", judgement="NATIVE",
+              basis="云授权与本地许可分别判断。", limitations=["当前未启用云授权时，需另行核对本地许可。", "详细资料仅保留许可类型、状态和到期时间。"],
+              missing_fields=[] if ctx.product_scope else ["local_license_validity_and_expiration"])
+
+
+def _license_date(value):
+    moment = _utc(value)
+    if moment:
+        return moment.isoformat()
+    if isinstance(value, str):
+        # Older controllers return a calendar date or a date/time without a
+        # timezone. Keep the raw value and use only its calendar precision.
+        try:
+            return datetime.fromisoformat(value).date().isoformat()
+        except ValueError:
+            pass
+    return None
+
+
+def _local_license(ctx):
+    records = []
+    for controller in ctx.listed("local_license"):
+        if "licenses" in controller:
+            licenses = _rows(controller.get("licenses"))
+        else:
+            licenses = [controller] if "expired" in controller or "license_type" in controller else []
+        for item in licenses:
+            native_until = _dict(item.get("policy")).get("expiration_date") or item.get("valid_until")
+            license_type = _scalar(item.get("license_type"))
+            tiers = item.get("license_tier")
+            records.append({**_pick(item, ("license_name", "license_type", "expired", "tier_type")),
+                            "is_eval": isinstance(license_type, str) and license_type.upper().startswith("AVI-TRIAL-"),
+                            "license_tier": [_scalar(tier) for tier in tiers if isinstance(tier, str)]
+                            if isinstance(tiers, list) else [],
+                            "valid_until_native": _scalar(native_until), "expiration_date": _license_date(native_until)})
+        # An aggregate date is a separate fact. It cannot substitute for the
+        # expiry of an individual key when the controller returned both.
+        if not licenses and (aggregate := _license_date(controller.get("valid_until"))):
+            records.append({"license_name": "Controller", "expiration_date": aggregate,
+                            "valid_until_native": _scalar(controller["valid_until"])})
+    expired = any(row.get("expired") is True for row in records)
+    complete = bool(records) and all(row["expiration_date"] for row in records)
+    status = "abnormal" if expired else "normal" if complete else "insufficient_data"
+    ctx.check("AVI-A6-LOCAL", "本地授权", status, {"licenses": records}, ["local_license"],
+              summary="设备报告存在已过期的本地授权。" if expired else "已读取本地授权到期信息。" if complete
+              else "未取得完整的本地授权状态或到期时间。", judgement="NATIVE",
+              missing_fields=[] if complete else ["local_license_validity_and_expiration"])
 
 
 def _backup(ctx):
@@ -694,12 +802,14 @@ def _backup(ctx):
     enabled = any(s.get("enabled") is True for s in selected)
     values = {"configuration": [_pick(c, ("uuid", "name", "save_local", "upload_to_remote_host", "upload_to_s3", "maximum_backups_stored")) for c in configs],
               "backup_schedules": selected, "automatic_backup_enabled": enabled if ctx.collections["schedulers"]["complete"] else None,
+              "backup_configuration_verified": ctx.collections['backup_config']['complete'] and ctx.collections['schedulers']['complete'],
+              "backup_history_complete": ctx.collections['backups']['complete'] and all(_utc(b.get('timestamp')) is not None for b in backups),
               "existing_backup_records": [{**_pick(b, ("uuid", "timestamp")), "backup_configuration": ctx.ref(b.get("backup_config_ref"), {"backupconfiguration"}),
                                             "scheduler": ctx.ref(b.get("scheduler_ref"), {"scheduler"})} for b in backups[:50]], "last_success": None, "last_failure": None, "restore_verified": None}
     configuration_complete = ctx.collections["backup_config"]["complete"] and ctx.collections["schedulers"]["complete"]
     ctx.check("AVI-A7", "备份", "attention" if configuration_complete and (not configs or not enabled) else "insufficient_data", values, ["backup_config", "schedulers", "backups"],
-              summary="未配置自动备份。" if configuration_complete and (not configs or not enabled) else "已读取的备份配置与记录见取数值；尚不能证明最近备份成功。",
-              limitations=["backup 响应没有成功或失败字段。", "未触发备份，未验证恢复。"], basis="备份配置引用、scheduler.enabled 与原生备份记录分别保存。",
+              summary="未配置自动备份。" if configuration_complete and (not configs or not enabled) else "已读取备份设置和现有记录，最近一次任务是否成功尚待在备份页面核对。",
+              limitations=["现有备份记录未提供任务成功或失败的结果。", "未触发备份，未验证恢复。"], basis="分别核对备份设置、计划启用状态和最近任务结果。",
               missing_fields=["last_backup_success_time_and_result", "last_backup_failure_time_and_result"])
 
 
@@ -712,10 +822,14 @@ def _operations(ctx, systems):
         ntp_ips = [_ip(n) for n in ntp.get("ntp_server_list", [])] if isinstance(ntp.get("ntp_server_list"), list) else []
         ntp_ips += [_ip(n.get("server")) for n in _rows(ntp.get("ntp_servers"))]
         projected.append({"dns_servers": [_ip(s) for s in dns.get("server_list", [])] if isinstance(dns.get("server_list"), list) else [],
+                          "dns_servers_present": isinstance(dns.get('server_list'), list),
+                          "ntp_servers_present": isinstance(ntp.get('ntp_server_list'), list) or isinstance(ntp.get('ntp_servers'), list),
                           "dns_search_domain": _scalar(dns.get("search_domain")), "ntp_servers": list(dict.fromkeys(x for x in ntp_ips if x))})
-    logs = [{"uuid": _identity(s), "name": _name(s), "servers": [_pick(server, ("syslog_server", "syslog_server_port", "udp", "tls_enable")) for server in _rows(s.get("syslog_servers"))]} for s in syslogs]
-    ctx.check("AVI-A8", "DNS、NTP 与远程日志", "insufficient_data", {"configuration": projected, "alert_syslog_configuration": logs}, ["system", "syslog"],
-              summary="读取已有配置；未确认 DNS 可用、NTP 已同步或远程日志已送达。", limitations=["远程日志来源只覆盖告警 syslog 配置。", "不发起 DNS/NTP/syslog 测试。"], basis="配置存在仅表示已配置。",
+    logs = [{"uuid": _identity(s), "name": _name(s), "servers_present": isinstance(s.get("syslog_servers"), list),
+             "servers": [_pick(server, ("syslog_server", "syslog_server_port", "udp", "tls_enable")) for server in _rows(s.get("syslog_servers"))]} for s in syslogs]
+    ctx.check("AVI-A8", "DNS、NTP 与远程日志", "insufficient_data", {"configuration": projected, "alert_syslog_configuration": logs,
+               "alert_syslog_configuration_verified": ctx.collections["syslog"]["complete"]}, ["system", "syslog"],
+              summary="已读取 DNS、时间同步和远程日志设置，实际解析、同步和日志接收情况尚待核对。", limitations=["远程日志来源只覆盖告警 syslog 配置。", "不发起 DNS/NTP/syslog 测试。"], basis="配置存在仅表示已配置。",
               missing_fields=["dns_operational_state", "ntp_synchronization_state", "remote_logging_delivery_state"])
 
 
@@ -735,7 +849,6 @@ def _clouds(ctx):
         operation = _oper(raw) or _oper(runtime)
         if not operation and raw.get("state"):
             operation = _pick(raw, ("state", "reason"))
-        status, summary = _oper_result(operation)
         values = {"configuration": _pick(config, ("uuid", "name", "vtype")), "native_runtime": _pick(runtime, ("state", "reason")), "native_status": operation}
         ctx.inventory("cloud", config, values)
         ctx.check("AVI-C1:" + (uuid or "missing-id"), "Cloud 连接状态", status, values, ["clouds", "cloud_runtime", "cloud_status"], object_id=uuid, object_name=_name(config),
@@ -747,12 +860,12 @@ def _cloud_registration(ctx):
     rows = ctx.listed("clouds", query={"fields": "uuid,name,vtype,tenant_ref"})
     records = [_pick(row, ("uuid", "name", "vtype")) for row in rows]
     known = all(isinstance(row.get("vtype"), str) and row["vtype"] for row in rows)
-    ctx.check("AVI-C1", "Cloud 登记配置事实", "not_applicable" if not rows else "normal" if known else "insufficient_data",
+    ctx.check("AVI-C1", "Cloud 登记", "not_applicable" if not rows else "normal" if known else "insufficient_data",
               {"configured_clouds": records, "configured_count": len(records), "connection_verified": False,
                "scope": "仅当前所选租户配置记录"}, ["clouds"],
-              summary="已读取所选租户的 Cloud 登记配置事实；不据类型或配置存在推断已连接 vCenter。",
-              limitations=["没有连接 vCenter，不读取 Cloud 运行态、SE 或业务目录。"],
-              basis="原生 uuid/name/vtype 配置字段；不把已配置当作已连接。",
+              summary="已读取当前租户登记的 Cloud，连接是否正常需在 Cloud 页面核对。",
+              limitations=["本项仅核对 Cloud 登记设置，运行情况另行查看。"],
+              basis="登记设置与实际连接状态分别核对。",
               missing_fields=[] if known else ["cloud_registration_type"])
 
 
@@ -762,7 +875,7 @@ def _service_engines(ctx):
     runtimes = _index(runtime_objects)
     if not configs:
         ctx.check("AVI-C2", "Service Engine", "insufficient_data" if runtime_objects else "not_deployed", {"count": 0, "unmatched_runtime_count": len(runtime_objects)}, ["ses", "se_inventory"],
-                  summary="配置与运行对象范围存在差异，不能确认未部署。" if runtime_objects else "所选租户未部署 SE；真实 SE 异常识别待验收。", limitations=["空对象不验证连接异常、资源或承载能力。"])
+                  summary="设置与运行清单不一致，请在对象列表中核对。" if runtime_objects else "当前租户未部署 Service Engine。", limitations=["部署后仍需验收连接、资源及业务承载情况。"])
     for config in configs:
         runtime = _dict(_dict(runtimes.get(_identity(config))).get("runtime"))
         operation = _oper(runtime)
@@ -771,15 +884,18 @@ def _service_engines(ctx):
                   "se_group": ctx.ref(config.get("se_group_ref"), {"serviceenginegroup"}), "runtime": operation,
                   "heartbeat": _pick(runtime.get("hb_status"), ("last_hb_req_sent", "last_hb_resp_recv", "num_hb_misses", "num_outstanding_hb")),
                   "license": _pick(runtime, ("license_state", "licensed_service_cores"))}
+        status, summary = _oper_result(operation, not disabled(values))
         ctx.inventory("service_engine", config, values)
         ctx.check("AVI-C2:" + (_identity(config) or "missing-id"), "Service Engine 运行状态", status, values, ["ses", "se_inventory"],
-                  object_id=_identity(config), object_name=_name(config), summary=summary, judgement="NATIVE", limitations=["配置 vCPU/内存不代表实际使用率或内部磁盘。"])
+                  object_id=_identity(config), object_name=_name(config), summary=summary, judgement="NATIVE", limitations=["这里显示分配的处理器和内存，实际用量另列。"])
         window = _metric_window()
         metric = ctx.get("se_metrics", uuid=_identity(config), query=dict(window, metric_id="se_stats.avg_cpu_usage,se_stats.avg_mem_usage,se_stats.avg_disk1_usage")) if _identity(config) else None
         ctx.check("AVI-C2:" + (_identity(config) or "missing-id") + ":resources", "Service Engine 资源采样", "insufficient_data",
                   {"metrics": _metric_rows(metric, _identity(config), window), "requested_window": window}, ["se_metrics"],
-                  object_id=_identity(config), object_name=_name(config), summary="展示已有 SE 资源样本；没有业务阈值，未判断长期过载。",
-                  limitations=["disk1 原生指标不代表已检查各文件系统分区。"])
+                  object_id=_identity(config), object_name=_name(config), summary="展示已有 SE 资源样本。",
+                  limitations=["当前磁盘读数未涵盖所有分区。"])
+    if ctx.product_scope and not configs:
+        return
     groups = ctx.listed("se_groups")
     if not groups:
         ctx.check("AVI-C3", "SE 组与冗余", "not_deployed", {"count": 0}, ["se_groups"], summary="所选租户没有读取到 SE 组。")
@@ -791,7 +907,7 @@ def _service_engines(ctx):
                   "configuration_member_ids": members, "native_oper_status": _oper(raw), "actual_redundancy_confirmed": None}
         ctx.inventory("service_engine_group", group, values)
         ctx.check("AVI-C3:" + (uuid or "missing-id"), "SE 组与冗余", "insufficient_data", values, ["se_groups", "se_group_runtime"],
-                  object_id=uuid, object_name=_name(group), summary="HA 配置与配置关联成员已读取；当前冗余可用性尚无充分依据。", limitations=["不触发切换；不编造统一 SE 数量标准。"],
+                  object_id=uuid, object_name=_name(group), summary="已读取高可用设置及组成员，故障接管能力尚待核对。", limitations=["组成员数量需结合业务要求核对。"],
                   missing_fields=["actual_redundancy_runtime_state"])
 
 
@@ -809,7 +925,7 @@ def _vs_and_pools(ctx):
         if not objects:
             unmatched = len(vs_runtime_objects) if cid == "AVI-C4" else len(pool_runtime_objects)
             ctx.check(cid, title, "insufficient_data" if unmatched else "not_deployed", {"count": 0, "unmatched_runtime_count": unmatched}, keys,
-                      summary="配置与运行对象范围存在差异，不能确认未部署。" if unmatched else "所选租户未读取到业务对象；真实业务状态及故障识别待验收。")
+                      summary="设置与运行清单不一致，请在对象列表中核对。" if unmatched else "当前租户未部署这类业务对象。")
     for vs in virtual_services:
         uuid = _identity(vs)
         runtime = _dict(_dict(vs_runtime.get(uuid)).get("runtime"))
@@ -835,7 +951,7 @@ def _vs_and_pools(ctx):
         ctx.inventory("virtual_service", vs, values)
         used_keys = ["virtual_services", "vs_inventory"] + (["vsvips"] if vip_ref else []) + (["application_profiles"] if application_ref else []) + (["network_profiles"] if network_ref else [])
         ctx.check("AVI-C4:" + (uuid or "missing-id"), "虚拟服务运行状态", status, values, used_keys,
-                  object_id=uuid, object_name=_name(vs), summary=summary, judgement="NATIVE", limitations=["配置存在及原生 UP 不能代替主动业务可用性测试。", "poolgroup 仅记录引用，未展开部署策略；缺失 VIP 或协议字段不能视为已确认。"])
+                  object_id=uuid, object_name=_name(vs), summary=summary, judgement="NATIVE", limitations=["设备运行正常时，业务入口仍需另行验收。", "后端池组部署策略、入口地址或协议未完整取得时，需在虚拟服务页面核对。"])
     backend_count = 0
     for pool in pools:
         uuid = _identity(pool)
@@ -844,18 +960,24 @@ def _vs_and_pools(ctx):
         status, summary = _oper_result(operation, pool.get("enabled"))
         counts = _pick(runtime, ("num_servers", "num_servers_enabled", "num_servers_up"))
         if pool.get("enabled") is not False and _number(counts.get("num_servers_enabled")) not in {None, 0} and _number(counts.get("num_servers_up")) == 0:
-            status, summary = "abnormal", "原生池状态报告有启用成员且健康成员为零。"
+            status, summary = "abnormal", "后端池有启用成员，但当前没有健康成员。"
+        raw_monitors = pool.get("health_monitor_refs")
+        monitors = ctx.refs(raw_monitors, {"healthmonitor"})
         values = {"configuration": _pick(pool, ("uuid", "name", "enabled", "lb_algorithm", "default_server_port")), "runtime": operation, "native_counts": counts,
-                  "configured_server_count": len(_rows(pool.get("servers"))), "health_monitors": ctx.refs(pool.get("health_monitor_refs"), {"healthmonitor"}),
+                  "configured_server_count": len(_rows(pool.get("servers"))), "health_monitors": monitors,
+                  "health_monitor_binding_observed": isinstance(raw_monitors, list) and len(raw_monitors) == len(monitors),
                   "ssl_profile": ctx.ref(pool.get("ssl_profile_ref"), {"sslprofile"})}
         ctx.inventory("pool", pool, values)
         ctx.check("AVI-C5:" + (uuid or "missing-id"), "后端池运行状态", status, values, ["pools", "pool_inventory"],
-                  object_id=uuid, object_name=_name(pool), summary=summary, judgement="NATIVE", limitations=["分配算法仅展示，未按统一标准判断。"])
+                  object_id=uuid, object_name=_name(pool), summary=summary, judgement="NATIVE", limitations=["负载分配算法需结合业务要求核对。"])
         servers = _rows(pool.get("servers"))
         if not servers:
             continue
         raw = ctx.get("server_runtime", uuid=uuid) if uuid else None
         runtime_rows = _server_rows(raw)
+        enabled_count = _number(counts.get("num_servers_enabled"))
+        up_count = _number(counts.get("num_servers_up"))
+        availability_graded = enabled_count is not None and up_count is not None and 0 <= up_count < enabled_count
         for server in servers:
             backend_count += 1
             ip = _ip(server.get("ip"))
@@ -865,14 +987,15 @@ def _vs_and_pools(ctx):
             statuses = {_oper_result(o, server.get("enabled"))[0] for o in observed}
             server_status = "not_applicable" if server.get("enabled") is False or pool.get("enabled") is False else "abnormal" if "abnormal" in statuses else "normal" if statuses == {"normal"} else "insufficient_data"
             entry = {"pool_uuid": uuid, "address": ip, "port": _scalar(port), "enabled": _scalar(server.get("enabled")), "pool_enabled": _scalar(pool.get("enabled")), "observed_runtime": observed,
-                     "state_conflict": len({o.get("state") for o in observed if o.get("state")}) > 1}
+                     "state_conflict": len({o.get("state") for o in observed if o.get("state")}) > 1,
+                     "pool_availability_graded": availability_graded}
             sid = f"{uuid}:{ip}:{port}"
             ctx.inventory("backend_server", {"uuid": "", "name": sid}, entry)
             ctx.check("AVI-C6:" + sid, "后端服务器健康状态", server_status, entry, ["pools", "server_runtime"],
-                      object_id=sid, object_name=sid, summary="手动停用。" if server.get("enabled") is False else "仅使用 Controller 已有健康结果；未主动探测。",
-                      judgement="NATIVE", limitations=["多 SE 结果冲突原样保留；缺结果不按健康处理。"])
+                      object_id=sid, object_name=sid, summary="手动停用。" if server.get("enabled") is False else "健康情况来自 AVI Controller 当前记录，业务访问需另行验收。",
+                      judgement="NATIVE", limitations=["不同 Service Engine 的健康结果有差异时，需逐项核对。"])
     if not backend_count:
-        ctx.check("AVI-C6", "后端服务器", "not_deployed", {"configured_member_count": 0}, ["pools"], summary="所选租户未读取到后端成员；后端异常识别待真实场景验收。")
+        ctx.check("AVI-C6", "后端服务器", "not_deployed", {"configured_member_count": 0}, ["pools"], summary="当前租户未配置后端成员。")
     return virtual_services
 
 
@@ -908,8 +1031,8 @@ def _monitors_and_tls(ctx, virtual_services, certificates):
         values["http_configuration"] = _http_projection(monitor.get("http_monitor") or monitor.get("https_monitor"))
         ctx.inventory("health_monitor", monitor, values)
         ctx.check("AVI-C7:" + (_identity(monitor) or "missing-id"), "健康检查配置", "insufficient_data", values, ["health_monitors"],
-                  object_id=_identity(monitor), object_name=_name(monitor), summary="展示探测配置，未执行额外探测；次数参数属于配置。",
-                  limitations=["successful_checks/failed_checks 不是已有探测计数。", "间隔和超时缺少业务基线，不判断合理性。"])
+                  object_id=_identity(monitor), object_name=_name(monitor), summary="已读取健康检查设置，实际检查结果需在健康检查页面核对。",
+                  limitations=["这里显示连续成功和失败次数的设置值。", "检查间隔和超时时间需结合业务要求核对。"])
     if not monitors:
         ctx.check("AVI-C7", "健康检查配置", "not_deployed", {"count": 0}, ["health_monitors"], summary="所选租户没有读取到健康检查对象。")
     profiles = ctx.listed("ssl_profiles")
@@ -919,16 +1042,25 @@ def _monitors_and_tls(ctx, virtual_services, certificates):
         values["cipher_enums"] = [_scalar(x) for x in profile.get("cipher_enums", [])[:100] if isinstance(x, str)] if isinstance(profile.get("cipher_enums"), list) else []
         ctx.inventory("ssl_profile", profile, values)
     bindings = [{"virtual_service_uuid": _identity(vs), "certificates": ctx.refs(vs.get("ssl_key_and_certificate_refs"), {"sslkeyandcertificate"}),
+                 "enabled": _scalar(vs.get('enabled')),
                  "ssl_profile": ctx.ref(vs.get("ssl_profile_ref"), {"sslprofile"}),
                  "configured_domains": [_scalar(x) for x in vs.get("vh_domain_name", [])[:100] if isinstance(x, str)] if isinstance(vs.get("vh_domain_name"), list) else []} for vs in virtual_services]
-    ctx.check("AVI-C8", "业务证书与 TLS", "insufficient_data" if virtual_services else "not_deployed", {"bindings": bindings, "profile_count": len(profiles), "certificate_fact_check_prefix": "AVI-A5:"},
+    bound_profiles = {b['ssl_profile']['uuid'] for b in bindings if b.get('ssl_profile') and b.get('enabled') is not False}
+    profile_values = [{'uuid': _identity(p), 'name': _name(p),
+                       'accepted_versions': [_pick(v, ('type',)) for v in _rows(p.get('accepted_versions'))]}
+                      for p in profiles if _identity(p) in bound_profiles]
+    ctx.check("AVI-C8", "业务证书与 TLS", "insufficient_data" if virtual_services else "not_deployed",
+              {"bindings": bindings, "profile_count": len(profiles), "profiles": profile_values, "certificate_fact_check_prefix": "AVI-A5:"},
               ["virtual_services", "ssl_profiles", "certificates"], summary="证书到期结论复用证书检查；TLS 配置和域名绑定供人工复核。" if virtual_services else "未部署虚拟服务，业务证书绑定与 TLS 故障识别待验收。",
               limitations=["未主动握手业务入口，未验证服务实际采用的 TLS。", "SNI 域名不能替代完整客户预期域名清单。"])
 
 
 def _metric_window():
-    stop = datetime.now(timezone.utc).replace(microsecond=0)
-    return {"start": (stop - timedelta(minutes=15)).isoformat(), "stop": stop.isoformat(), "step": 60, "limit": 15, "pad_missing_data": "false"}
+    # Standard (non-real-time) metrics are collected at five-minute intervals.
+    now = datetime.now(timezone.utc)
+    stop = now.replace(minute=now.minute // 5 * 5, second=0, microsecond=0)
+    return {"start": (stop - timedelta(minutes=15)).isoformat(), "stop": stop.isoformat(),
+            "step": 300, "limit": 3, "pad_missing_data": "false"}
 
 
 _METRIC_UNITS = {"controller_stats.avg_cpu_usage": "PERCENT", "controller_stats.avg_mem_usage": "PERCENT", "controller_stats.avg_disk_usage": "PERCENT",
@@ -1028,7 +1160,7 @@ def _annotate_usage(ctx):
             extra["reference_state"] = "referenced" if merged else extra["reference_state"]
             extra["identity"] = {"certificate_sha256": sha, "identity_basis": "x509_der_sha256" if sha else "target_tenant_object_uuid",
                                  "aliases": [{"object_id": a.get("object_id", ""), "name": a.get("object_name", "")} for a in aliases]}
-            extra["reference_scope_limits"].append("未独立验证证书链或撤销状态。" if management else "未展开 PKI/CA 链等引用，不推断 CA 或客户端证书未使用。")
+            extra["reference_scope_limits"].append("未独立验证撤销状态。" if management else "未展开 PKI/CA 链等引用，不推断 CA 或客户端证书未使用。")
         additions[(target_type, uuid)] = extra
         values.update(ctx.public(extra))
     for check in ctx.module["checks"]:
@@ -1046,18 +1178,26 @@ def _management_gaps(ctx):
     for cid, field, reason, source_keys in (
         ("AVI-A2:services", "service_states", "projection_omission", ["cluster_runtime"]),
         ("AVI-A3", "internal_disk_partitions", "not_implemented", ["controller_metrics"]),
-        ("AVI-A6", "local_license_validity_and_expiration", "not_implemented", ["license_status", "license_ledger"]),
+        (("AVI-A6-LOCAL", "local_license_validity_and_expiration", "response_fields_missing", ["local_license"])
+         if ctx.product_scope else ("AVI-A6", "local_license_validity_and_expiration", "not_implemented", ["license_status", "license_ledger"])),
         ("AVI-A7", "last_backup_success_failure_time_and_result", "not_implemented", ["backup_config", "schedulers", "backups"]),
         *(([("AVI-A5", "management_bound_certificate_metadata", "not_implemented", ["system"])]) if is_management_module(ctx.module) and "certificate_details" not in ROUTES else []),
     ):
         check = next((c for c in ctx.module["checks"] if c["check_id"] == cid), None)
-        observed = bool(_dict(check.get("values") if check else {}).get("services")) if field == "service_states" else False
+        values = _dict(check.get("values") if check else {})
+        observed = (bool(values.get("services")) if field == "service_states" else
+                    bool(values.get("licenses")) and not values.get("missing_required_fields")
+                    if field == "local_license_validity_and_expiration" else False)
         errors = [e for key in source_keys for e in ctx.collections.get(key, {}).get("errors", [])]
-        classification = "permission_denied" if any(e.get("kind") == "permission" for e in errors) else "source_unverified" if field == "service_states" and not observed else reason
+        kinds = {error.get("kind") for error in errors}
+        classification = ("observed" if observed and field == "local_license_validity_and_expiration"
+                          else "permission_denied" if "permission" in kinds else
+                          "interface_unavailable" if "unsupported" in kinds else "source_unverified"
+                          if field == "service_states" and not observed else reason)
         gap = {"check_id": cid, "field": field, "classification": classification, "resolved": observed,
                "source_status": "observed_in_existing_source" if observed else "source_unverified" if field != "last_backup_success_failure_time_and_result" else "confirmed_sources_do_not_supply_result_fields",
                "source_keys": source_keys, "version_basis": [ROUTES[key].version_basis for key in source_keys], "http_error_evidence": errors,
-               "note": "原生服务已补投影；关键性与能力仍待验证。" if observed else "不据此认定设备版本不支持或环境未配置；不使用相似字段代替。"}
+               "note": "已读取字段，实际能力仍待验收。" if observed else "设备未提供足够资料。"}
         gaps.append(gap)
         if check:
             check["values"]["management_evidence_gap"] = ctx.public(gap)
@@ -1087,7 +1227,9 @@ def _metric_rows(raw, uuid, requested):
             rejected = 0
             timestamps = set()
             start, stop = _utc(requested.get("start")), _utc(requested.get("stop"))
-            for point in _rows(entry.get("data"))[:15]:
+            expected = requested.get("limit", 15)
+            raw_points = _rows(entry.get("data"))
+            for point in raw_points[:max(15, expected)]:
                 moment = _utc(point.get("timestamp"))
                 if (value := _number(point.get("value"))) is not None and moment and start and stop and start <= moment <= stop and moment not in timestamps:
                     timestamps.add(moment)
@@ -1095,11 +1237,14 @@ def _metric_rows(raw, uuid, requested):
                 else:
                     rejected += 1
             points.sort(key=lambda point: point["timestamp"])
-            moments = sorted(timestamps)
+            rejected += max(0, len(raw_points) - max(15, expected)) + max(0, len(points) - expected)
+            points = points[-expected:]
+            moments = sorted(timestamps)[-expected:]
             regular = all((b-a).total_seconds() == requested["step"] for a, b in zip(moments, moments[1:]))
             output.append({"object_id": uuid, "metric_id": metric_id, "unit": _METRIC_UNITS[metric_id], "requested_window": requested,
                            "returned_window": _pick(metric, ("start", "stop", "step")), "returned_sample_count": len(points), "samples": points,
-                           "missing_samples": max(0, 15 - len(points)), "rejected_samples": rejected, "complete": len(points) == 15 and regular and rejected == 0})
+                           "missing_samples": max(0, expected - len(points)), "rejected_samples": rejected,
+                           "complete": len(points) == expected and regular and rejected == 0 and len(raw_points) == len(points)})
     return output
 
 
@@ -1113,16 +1258,21 @@ def _business_metrics(ctx, virtual_services):
         raw = ctx.get("vs_metrics", uuid=uuid, query=dict(window, metric_id="l4_client.max_open_conns,l4_client.avg_bandwidth,l7_server.avg_application_response_time,l7_client.avg_error_responses")) if uuid else None
         values = {"metrics": _metric_rows(raw, uuid, window), "requested_window": window}
         ctx.check("AVI-C9:" + (uuid or "missing-id"), "虚拟服务既有指标", "insufficient_data", values, ["vs_metrics"],
-                  object_id=uuid, object_name=_name(vs), summary="展示已有采样及缺失情况；没有业务基线，不据此编造趋势或过载结论。", limitations=["采样预算是采集限制，不是设备健康阈值。"])
+                  object_id=uuid, object_name=_name(vs), summary="已读取部分业务指标，负载趋势需结合业务情况核对。", limitations=["仅核对本次取得的读数。"])
 
 
 def collect_avi(target, credential, *, cancel_requested=None, transport_factory=ReadTransport, inspection_scope=None):
-    """Collect only Controller management data in the explicit shared scope."""
+    """Read Controller management and data-plane checks via an AVI session."""
+    from .customer_text import check_advice
     if target.product != "avi":
         raise ValueError("AVI 采集器只接受 AVI Controller 目标。")
-    resolve_scope("avi", inspection_scope)
+    inspection_scope = PRODUCT_SCOPE_ID if inspection_scope is None else inspection_scope
+    scope = resolve_scope("avi", inspection_scope)
     routes = select_routes("avi", ROUTES, inspection_scope)
+    product_scope = scope.scope_id == PRODUCT_SCOPE_ID
     matrix = management_check_matrix()
+    if product_scope:
+        matrix.extend(row for row in CHECK_MATRIX if row["id"] in {"AVI-A6-LOCAL", "AVI-C2", "AVI-C4", "AVI-C5", "AVI-C6"})
     try:
         transport = transport_factory(target, credential, routes, cancel_requested=cancel_requested,
                                       timeout=10.0, request_budget=120, page_budget=20,
@@ -1131,62 +1281,94 @@ def collect_avi(target, credential, *, cancel_requested=None, transport_factory=
         module = mark_management_scope(new_module(target), inspection_scope)
         module["errors"].append(exc.as_dict())
         for row in matrix:
-            module["checks"].append(make_check(row["id"], row["title"], "collection_failed", values={}, summary="未能建立受控连接。",
-                                               limitations=[row["limitations"]], verification="unverified", completeness="incomplete"))
+            module["checks"].append(make_check(row["id"], row["title"], "collection_failed", values={},
+                                               summary="无法建立连接，请核对设备地址和连接。", recommendation=check_advice("avi", row["id"]),
+                                               verification="unverified", completeness="incomplete"))
         return finish_module(sanitize_public(module, secrets=getattr(credential, "secret_values", (credential.password,))))
-    ctx = _Collection(target, credential, transport)
+    ctx = _Collection(target, credential, transport, product_scope=product_scope)
     mark_management_scope(ctx.module, inspection_scope)
+    systems = []
+
+    def read_system():
+        nonlocal systems
+        systems = ctx.listed("system")
+        _management_certificates(ctx, systems)
+
+    phases = [
+        ("cluster_runtime", lambda: _cluster_and_resources(ctx)), ("alerts", lambda: _alarms(ctx)),
+        ("license_status", lambda: _license(ctx)), ("backup_config", lambda: _backup(ctx)),
+        ("clouds", lambda: _cloud_registration(ctx)), ("system", read_system),
+        ("system", lambda: _operations(ctx, systems)),
+    ]
+    if product_scope:
+        phases.extend((
+            ("local_license", lambda: _local_license(ctx)), ("ses", lambda: _service_engines(ctx)),
+            ("virtual_services", lambda: _vs_and_pools(ctx)),
+        ))
+    logged_in = False
     try:
         transport.check_cancelled()
-        transport.login_avi()
-        if _version_and_scope(ctx):
-            shared = {"systems": [], "certificates": []}
-
-            def certificate_phase():
-                shared["systems"] = ctx.listed("system")
-                shared["certificates"] = _management_certificates(ctx, shared["systems"])
-
-            for key, phase in (
-                ("cluster_runtime", lambda: _cluster_and_resources(ctx)), ("alerts", lambda: _alarms(ctx)),
-                ("license_status", lambda: _license(ctx)), ("backup_config", lambda: _backup(ctx)),
-                ("clouds", lambda: _cloud_registration(ctx)),
-                ("system", certificate_phase), ("system", lambda: _operations(ctx, shared["systems"])),
-            ):
+        set_version = getattr(transport, "set_avi_version", None)
+        if set_version:
+            set_version(None)
+        try:
+            transport.login_avi()
+        except CollectionError as exc:
+            details = ctx.public(dict(exc.as_dict(), source="/login"))
+            ctx.module["errors"].append(details)
+            status = "cancelled" if exc.kind == "cancelled" else "collection_failed"
+            ctx.module["checks"].append(make_check("AVI-LOGIN", "Controller 接口认证", status,
+                                                   summary="Controller 会话登录未完成。请核对连接和账号。",
+                                                   sources=[make_source("/login", method="POST", version_basis=DOC)],
+                                                   recommendation="请核对设备连接、账号和登录权限。",
+                                                   verification=ctx.verification, completeness="incomplete"))
+            can_continue = False
+        else:
+            logged_in = True
+            can_continue = True
+        try:
+            if can_continue:
+                can_continue = _version_and_scope(ctx)
+        except Exception as exc:
+            ctx.error(exc, "version")
+            can_continue = not isinstance(exc, CollectionError) or exc.kind not in {"authentication", "cancelled", "rate_limit"}
+        if can_continue:
+            for key, phase in phases:
                 try:
                     transport.check_cancelled()
                     phase()
-                except CollectionError as exc:
-                    ctx.error(exc, key)
-                    if exc.kind == "cancelled":
-                        break
                 except Exception as exc:
                     ctx.error(exc, key)
-        else:
-            ctx.module["limitations"].append("实际版本未匹配首批 30.2.5，未继续解释其他配置及运行字段。")
+                    if isinstance(exc, CollectionError) and exc.kind == "cancelled":
+                        break
+                if getattr(transport, "metrics", {}).get("circuit_open") in {"authentication", "rate_limit"}:
+                    break
     except CollectionError as exc:
-        details = ctx.error(exc, "version")
-        status = "cancelled" if details.get("kind") == "cancelled" else "permission_denied" if details.get("kind") == "permission" else "collection_failed"
-        ctx.module["checks"].append(make_check("AVI-LOGIN", "Controller 会话认证", status, summary="未完成会话认证或采集。", values={}, sources=[make_source("/login", method="POST", version_basis=DOC, note="正常会话认证例外")], basis="仅正常认证，不开启 Basic。", verification=ctx.verification))
-    except Exception as exc:
         ctx.error(exc, "version")
     finally:
         try:
-            transport.logout_avi()
+            if logged_in:
+                transport.logout_avi()
         except CollectionError as exc:
-            details = exc.as_dict()
-            ctx.module["errors"].append(ctx.public(dict(details, stage="logout", source="/logout")))
+            ctx.module["errors"].append(ctx.public(dict(exc.as_dict(), source="/logout")))
         finally:
+            transport.close()
             ctx.module["request_metrics"] = ctx.public(getattr(transport, "metrics", {}))
             ctx.module["transport_security"] = ctx.public(getattr(transport, "transport_security", {}))
-            transport.close()
     existing = {str(c.get("check_id", "")).split(":", 1)[0] for c in ctx.module["checks"]}
     cancelled = bool(cancel_requested and cancel_requested()) or any(e.get("kind") == "cancelled" for e in ctx.module["errors"])
-    for row in matrix:
-        if row["id"] not in existing:
-            ctx.module["checks"].append(make_check(row["id"], row["title"], "cancelled" if cancelled else "insufficient_data", values={},
-                                                 summary="本次没有取得足以完成该项判断的数据。", sources=[ctx.source(key) for key in row["source"]],
-                                                 basis=row["judgement_basis"], limitations=[row["limitations"]], verification="unverified", completeness="incomplete"))
-    ctx.module["limitations"].extend(["本轮仅 Controller 管理范围；live_observed 不等于逐项能力验收。", "配置与原生状态不证明实际使用、网络可达或运行能力。"])
+    if "AVI-LOGIN" not in existing:
+        for row in matrix:
+            if row["id"] not in existing:
+                ctx.module["checks"].append(make_check(row["id"], row["title"], "cancelled" if cancelled else "insufficient_data", values={},
+                                                     summary="本次没有取得足以完成该项判断的数据。", sources=[ctx.source(key) for key in row["source"]],
+                                                     basis=row["judgement_basis"], limitations=[row["limitations"]], recommendation=check_advice("avi", row["id"]),
+                                                     verification="unverified", completeness="incomplete"))
+    if cancelled:
+        ctx.module["collection_state"] = "cancelled"
+    if product_scope:
+        ctx.module["limitations"].append("数据面检查仍待业务环境验收。")
+    ctx.module["limitations"].append("巡检使用设备已有记录，未测试业务流量。")
     _annotate_usage(ctx)
     _management_gaps(ctx)
     return finish_module(ctx.public(ctx.module))

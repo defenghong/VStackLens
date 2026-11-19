@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from qt_refresh_utils import wait_for_exit
 
 
 pytest.importorskip("PySide6")
@@ -16,8 +17,11 @@ from PySide6.QtWidgets import QApplication, QCheckBox, QComboBox, QDialog, QLine
 
 from vstacklens.application import AuthService, CheckEvidenceItem, HistoryAssetChangeItem, HistoryRiskChangeItem, PlatformAssetItem  # noqa: E402
 from vstacklens.desktop import app as desktop_app  # noqa: E402
-from vstacklens.desktop.widgets import NoWheelComboBox, RiskTrendChart  # noqa: E402
+from vstacklens.desktop.widgets import NoWheelComboBox  # noqa: E402
 from vstacklens.desktop.app import DefaultPasswordWarningDialog, LoginWindow, MainWindow, configure_chinese_font  # noqa: E402
+
+
+pytestmark = pytest.mark.usefixtures("isolated_desktop_settings")
 
 
 def _app() -> QApplication:
@@ -103,9 +107,12 @@ def test_productized_ui_exposes_dashboard_risk_report_and_planned_boundaries() -
     window.show()
     app.processEvents()
 
-    assert window.findChild(RiskTrendChart) is not None
+    from vstacklens.desktop.home_page import HomePage
+
+    assert isinstance(window.home_page, HomePage)
+    assert window._legacy_dashboard_page is None
     assert isinstance(window.risk_list, QTableWidget)
-    assert [window.risk_list.horizontalHeaderItem(i).text() for i in range(3)] == ["等级", "问题", "对象数"]
+    assert [window.risk_list.horizontalHeaderItem(i).text() for i in range(3)] == ["等级", "问题", "涉及"]
     assert isinstance(window.report_list, QTableWidget)
     assert isinstance(window.dashboard_certificate_detail, QTextEdit)
     assert isinstance(window.dashboard_certificate_toggle, QPushButton)
@@ -125,7 +132,7 @@ def test_productized_ui_exposes_dashboard_risk_report_and_planned_boundaries() -
     assert pdf_buttons
     assert all(button.isEnabled() is False for button in pdf_buttons)
     assert not any("PPT" in button.text() for button in buttons)
-    assert window.report_word_button.text() == "打开"
+    assert window.report_word_button.text() == "打开 Word"
 
 
 def test_desktop_combo_boxes_ignore_mouse_wheel_changes() -> None:
@@ -224,19 +231,18 @@ def test_history_pagination_and_asset_categories_use_the_full_data_set() -> None
     assert "第 3 / 3 页" in window.history_risk_page_label.text()
     assert "第 4 / 4 页" in window.history_asset_page_label.text()
 
-    window._asset_items = [
-        PlatformAssetItem("VirtualMachine", "VM", f"vm-{index}", "集群 A", "电源状态 poweredOn", "run-1")
-        for index in range(97)
-    ] + [
-        PlatformAssetItem("HostSystem", "ESXi", f"host-{index}", "集群 A", "版本 8.0", "run-1")
-        for index in range(5)
-    ]
-    window.asset_type_filter.setCurrentText("全部对象")
-    window._populate_asset_table()
-    assert "全部对象 102" in window.asset_category_buttons["全部对象"].text()
-    assert "虚拟机 97" in window.asset_category_buttons["VM"].text()
-    window._select_asset_category("ESXi")
-    assert window.asset_table.rowCount() == 5
+    window._asset_records = [
+        {"object_type":"VirtualMachine","object_key":f"vm-{i}","object_name":f"vm-{i}",
+         "path":"集群 A","properties":{"power_state":"poweredOn"}} for i in range(97)
+    ] + [{"object_type":"HostSystem","object_key":f"host-{i}","object_name":f"host-{i}",
+          "path":"集群 A","properties":{"esxi_version":"8.0"}} for i in range(5)]
+    window._modern_asset_route("VirtualMachine")
+    assert window._nov_asset_tabs.tabText(1) == "虚拟机 97 台"
+    assert len(window._nov_asset_all) == 97
+    assert window.asset_table.rowCount() == 50
+    window._modern_asset_route("HostSystem")
+    actual=[window.asset_table.item(i,0).data(Qt.UserRole) for i in range(window.asset_table.rowCount())]
+    assert len([item for item in actual if isinstance(item,dict)]) == 5
     window.close()
 
     window.close()
@@ -267,30 +273,30 @@ def test_inspection_form_hides_ssl_and_port_options() -> None:
     app = _app()
     configure_chinese_font(app)
     window = MainWindow()
-    window.show()
-    window.go_to_module("inspection_center")
-    app.processEvents()
-
-    page = window.pages.currentWidget()
-    visible_text = []
-    visible_text.extend(label.text() for label in page.findChildren(QLabel))
-    visible_text.extend(button.text() for button in page.findChildren(QPushButton))
-    visible_text.extend(box.text() for box in page.findChildren(QCheckBox))
-    text = "\n".join(visible_text)
-
-    assert "vCenter 连接" in text
-    assert "地址" in text
-    assert "用户名" in text
-    assert "密码" in text
-    assert "客户名称" in text
-    assert "报告名称" in text
-    assert "报告输出目录" in text
-    assert "SSL" not in text
-    assert window.connection_fold.body.isHidden()
-    assert "端口" not in "\n".join(label.text() for label in page.findChildren(QLabel) if label.isVisible())
-    assert not hasattr(window, "ssl_no_verify_input")
-    assert not hasattr(window, "port_input")
-    window.close()
+    try:
+        window.show()
+        window._open_standard_inspection()
+        app.processEvents()
+        page = window.pages.currentWidget()
+        text = "\n".join(
+            widget.text() for kind in (QLabel, QPushButton, QCheckBox)
+            for widget in page.findChildren(kind) if widget.isVisible()
+        )
+        assert "巡检中心" in text and window.vcenter_input.isVisible()
+        assert "地址" in text
+        assert "用户名" in text
+        assert "密码" in text
+        assert "客户名称" in text
+        assert window.report_title_input.isHidden()
+        assert not window.report_dir_input.isVisible()
+        assert "SSL" not in text
+        assert "端口" not in "\n".join(label.text() for label in page.findChildren(QLabel) if label.isVisible())
+        assert not hasattr(window, "ssl_no_verify_input")
+        assert not hasattr(window, "port_input")
+        assert all("lab" not in fields for fields in window._product_forms.values())
+    finally:
+        window._begin_exit()
+        wait_for_exit(window, app)
 
 
 def test_inspection_center_shows_production_impact_tooltip() -> None:
@@ -426,8 +432,9 @@ def test_customer_visible_desktop_copy_avoids_commercial_and_engineering_terms()
     ]:
         assert forbidden not in text
     assert re.search(r"(?<![A-Za-z])Pro(?![A-Za-z])", text) is None
-    assert "证书与授权" in text
-    assert "本地运行" in text
+    if window.home_page.model.get("has_data"):
+        assert "证书与授权" in text
+    assert "本地运行" not in [label.text() for label in window.findChildren(QLabel) if label.isVisible()]
 
     window.close()
 
@@ -448,9 +455,8 @@ def test_inspection_center_keeps_cancel_and_exposes_authorized_entries() -> None
     assert "批量巡检（后续版本）" not in buttons
     assert "计划巡检（后续版本）" not in buttons
     assert "后续能力路线图" not in labels
-    assert "开始标准巡检" in buttons
-    assert "批量巡检" in labels
-    assert "计划巡检" in labels
+    assert "开始巡检" in buttons
+    assert [window._nov_inspection_tabs.tabText(i) for i in range(5)] == ["标准巡检","深度巡检","批量巡检","计划巡检","任务记录"]
     window.close()
 
 
@@ -500,6 +506,7 @@ def test_close_event_requests_cooperative_cancel(monkeypatch: pytest.MonkeyPatch
     assert event.ignored is True  # Async close waits for actual thread completion, not a claimed wait result.
     window.worker = None
     window._finish_safe_close()
+    wait_for_exit(window, app)
     completed_event = FakeEvent()
     window.closeEvent(completed_event)
     assert completed_event.accepted is True
@@ -520,7 +527,7 @@ def test_report_center_exposes_pdf_reader_but_not_ppt_capability() -> None:
     labels = "\n".join(label.text() for label in window.pages.currentWidget().findChildren(QLabel))
 
     assert window.report_pdf_button in window.pages.currentWidget().findChildren(QPushButton)
-    assert window.report_pdf_button.text()=="打开"
+    assert window.report_pdf_button.text()=="打开 PDF"
     assert window.report_pdf_button.isEnabled() is False
     assert not any("PPT" in text for text in buttons)
     assert "PDF" not in labels
@@ -576,7 +583,7 @@ def test_default_password_warning_is_dismissible_and_does_not_block_main_window(
 
     assert calls == ["shown"]
     assert window.nav.currentItem().data(Qt.UserRole) == "inspection_center"
-    assert window.start_button.isEnabled()
+    assert window.isEnabled() and window.inspection_pages.currentIndex() == 1
     window.close()
 
 

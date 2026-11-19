@@ -6,6 +6,8 @@ import os
 import sys
 from pathlib import Path
 
+ACCEPTANCE_BUILD = False
+
 def _run_runtime_import_check() -> bool:
     """Write a frozen-runtime dependency check when explicitly requested."""
 
@@ -45,7 +47,31 @@ def _run_runtime_import_check() -> bool:
 
 
 if __name__ == "__main__":
-    if not _run_runtime_import_check():
-        from vstacklens.desktop.app import main
-
-        main()
+    from multiprocessing import freeze_support
+    freeze_support()
+    if len(sys.argv) == 2 and sys.argv[1] == '--vstacklens-artifact-scan-worker':
+        from vstacklens.application.artifact_safety import _scan_worker_main
+        sys.exit(_scan_worker_main())
+    if not ACCEPTANCE_BUILD and any(arg == '--offline-acceptance' or arg.startswith('--offline-acceptance=') for arg in sys.argv[1:]):
+        sys.exit(2)
+    from vstacklens.crash_diagnostics import (
+        enable_crash_diagnostics, install_exception_logging, install_qt_message_logging,
+        instrument_qapplication,
+    )
+    enable_crash_diagnostics()
+    install_qt_message_logging()
+    install_exception_logging()
+    if ACCEPTANCE_BUILD and len(sys.argv)==3 and sys.argv[1]=='--offline-acceptance':
+        from vstacklens.desktop.offline_acceptance import run
+        sys.exit(run(sys.argv[2]))
+    elif not _run_runtime_import_check():
+        instance = None
+        if sys.platform == 'win32':
+            from vstacklens.application.single_instance import WindowsSingleInstance
+            instance = WindowsSingleInstance()
+            if not instance.primary:
+                instance.close()
+                sys.exit(0)
+        import vstacklens.desktop.app as desktop_app
+        desktop_app.QApplication = instrument_qapplication(desktop_app.QApplication, instance=instance)
+        desktop_app.main()

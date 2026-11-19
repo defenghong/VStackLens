@@ -42,15 +42,21 @@ _DEFINITIONS = [
     _d("VC-CONNECTIVITY", "vCenter 连通性", "vCenter", ["VSL-VC-001"]),
     _d("VC-LIFECYCLE", "vCenter 生命周期", "vCenter", ["VSL-VC-002"]),
     _d("VC-ALARMS", "vCenter 活动告警", "vCenter", ["VSL-VC-004"]),
+    _d("VC-YELLOW-ALARMS", "vCenter 存在黄色活动告警", "vCenter", ["VSL-VC-016"]),
     _d("VC-CERTIFICATE", "vCenter 证书问题", "vCenter", ["VSL-VC-005"]),
     _d("VC-LICENSE", "vCenter License 状态", "vCenter", ["VSL-VC-006"]),
     _d("VC-TASK-BACKLOG", "vCenter 任务积压", "vCenter", ["VSL-VC-015"]),
+    _d("VC-FILE-BACKUP", "vCenter 文件备份需要关注", "vCenter", ["VSL-VC-017"]),
+    _d("VC-PARTITION", "vCenter 分区使用率过高", "vCenter", ["VSL-VC-018"]),
+    _d("VC-AUTO-SERVICES", "vCenter 自动启动服务未运行", "vCenter", ["VSL-VC-019"]),
+    _d("VC-STS-CERTIFICATE", "vCenter STS 签名证书有效期需关注", "vCenter", ["VSL-VC-020"]),
+    _d("VC-TRUSTED-ROOT", "vCenter 可信根证书有效期需关注", "vCenter", ["VSL-VC-021"]),
     _d("CLUSTER-HA", "集群 HA 配置问题", "Cluster", ["VSL-CL-001"]),
     _d("CLUSTER-HA-ADMISSION-CONTROL", "集群 HA 准入控制问题", "Cluster", ["VSL-CL-002"]),
     _d("CLUSTER-DRS", "集群 DRS 配置问题", "Cluster", ["VSL-CL-003"]),
     _d("CLUSTER-DRS-AUTOMATION", "集群 DRS 自动化配置", "Cluster", ["VSL-CL-004"]),
     _d("CLUSTER-CPU", "集群 CPU 使用率问题", "Cluster", ["VSL-CL-005"]),
-    _d("CLUSTER-ESXI-VERSION", "集群 ESXi 版本一致性", "Cluster", ["VSL-CL-006"]),
+    _d("CLUSTER-ESXI-VERSION", "集群 ESXi 版本与构建号一致性", "Cluster", ["VSL-CL-006"]),
     _d("CLUSTER-EVC", "集群 EVC 配置", "Cluster", ["VSL-CL-007"]),
     _d("CLUSTER-HA-ISOLATION", "集群 HA 隔离响应", "Cluster", ["VSL-CL-009"]),
     _d("CLUSTER-CPU-CONSISTENCY", "集群 CPU 一致性", "Cluster", ["VSL-CL-010"]),
@@ -58,9 +64,15 @@ _DEFINITIONS = [
     _d("CLUSTER-DRS-RULE", "集群 DRS 规则", "Cluster", ["VSL-CL-012"]),
     _d("CLUSTER-MAINTENANCE-MODE", "集群维护模式主机", "Cluster", ["VSL-CL-013"]),
     _d("CLUSTER-VMOTION-NETWORK", "集群 vMotion 网络", "Cluster", ["VSL-CL-016"]),
+    _d("CLUSTER-HA-HEARTBEAT", "HA 心跳数据存储不足", "Cluster", ["VSL-CL-017"]),
+    _d("CLUSTER-DRS-PLACEMENT", "虚拟机部署未满足 DRS 规则", "Cluster", ["VSL-CL-018"]),
+    _d("CLUSTER-VMCP", "共享存储故障保护未开启", "Cluster", ["VSL-CL-019"]),
     _d("HOST-CONNECTION", "ESXi 主机连接状态", "Host", ["VSL-HOST-001"]),
     _d("HOST-MANAGEMENT-SERVICE", "ESXi 高权限管理服务开启", "Host", ["VSL-HOST-002", "VSL-HOST-016"]),
     _d("HOST-TIME-SYNC", "ESXi 时间同步问题", "Host", ["VSL-HOST-003"]),
+    _d("HOST-CLOCK-OFFSET", "ESXi 主机时间偏差过大", "Host", ["VSL-HOST-028"]),
+    _d("HOST-DNS", "ESXi 主机未配置 DNS", "Host", ["VSL-HOST-029"]),
+    _d("HOST-UNPLANNED-REBOOT", "ESXi 主机近期发生非计划重启", "Host", ["VSL-HOST-030"]),
     _d("HOST-CPU", "ESXi CPU 使用率问题", "Host", ["VSL-HOST-005"]),
     _d("HOST-MEMORY", "ESXi 内存使用率问题", "Host", ["VSL-HOST-006"]),
     _d("HOST-CERTIFICATE", "ESXi 证书问题", "Host", ["VSL-HOST-008"]),
@@ -69,6 +81,7 @@ _DEFINITIONS = [
     _d("HOST-LICENSE", "ESXi License 状态", "Host", ["VSL-HOST-023"]),
     _d("HOST-HARDWARE-HEALTH", "ESXi 硬件健康问题", "Host", ["VSL-HOST-024"]),
     _d("HOST-RESOURCE-ALLOCATION", "ESXi 资源分配需要关注", "Host", ["VSL-HOST-026"]),
+    _d("HOST-LIFECYCLE", "ESXi 版本支持期限需关注", "Host", ["VSL-HOST-027"]),
     _d("VM-SNAPSHOT", "虚拟机存在快照", "Virtual Machine", ["VSL-VM-001", "VSL-VM-007", "VSL-VM-022"]),
     _d("VM-CPU-READY", "虚拟机 CPU Ready 过高", "Virtual Machine", ["VSL-VM-004"]),
     _d("VM-MEMORY-PRESSURE", "虚拟机存在内存压力", "Virtual Machine", ["VSL-VM-005"]),
@@ -80,14 +93,19 @@ _DEFINITIONS = [
     _d("VM-INVENTORY-STATE", "虚拟机不可访问或清单异常", "Virtual Machine", ["VSL-VM-017"]),
     _d("VM-LONG-POWERED-OFF", "存在关机的虚拟机", "Virtual Machine", ["VSL-VM-018"]),
     _d("VM-LOCAL-DATASTORE", "虚拟机运行在本地存储", "Virtual Machine", ["VSL-VM-023"]),
+    _d("VM-GUEST-DISK", "虚拟机内磁盘剩余空间不足", "Virtual Machine", ["VSL-VM-025"]),
     _d("DS-CAPACITY", "Datastore 容量使用率过高", "Datastore", ["VSL-DS-001"]),
     _d("DS-ACCESSIBILITY", "Datastore 可访问性问题", "Datastore", ["VSL-DS-002"]),
+    _d("DS-LATENCY", "数据存储平均延迟过高", "Datastore", ["VSL-DS-003"]),
     _d("DS-MOUNT", "Datastore 挂载状态问题", "Datastore", ["VSL-DS-006"]),
     _d("DS-MULTIPATH", "Datastore 多路径问题", "Datastore", ["VSL-DS-007"]),
     _d("DS-ACTIVE-PATH", "Datastore 活动路径问题", "Datastore", ["VSL-DS-008"]),
     _d("DS-THIN-OVERCOMMIT", "Datastore Thin Provisioning 超分", "Datastore", ["VSL-DS-013"]),
     _d("NET-PNIC-ERROR", "物理网卡错误", "Network", ["VSL-NET-003"]),
-    _d("NET-VMK-MTU", "VMkernel MTU 配置问题", "Network", ["VSL-NET-004"]),
+    _d("NET-VMK-MTU", "同集群 VMkernel 配置问题", "Network", ["VSL-NET-004"]),
+    _d("NET-MGMT-REDUNDANCY", "主机交换机上联冗余不足", "Network", ["VSL-NET-016"]),
+    _d("NET-DVS-MEMBER", "分布式交换机成员主机状态异常", "Network", ["VSL-NET-017"]),
+    _d("NET-DVS-HEALTH", "分布式交换机健康检查发现配置不匹配", "Network", ["VSL-NET-018"]),
     _d("SEC-ADMIN-COUNT", "管理员账号数量需要关注", "Security", ["VSL-SEC-002"]),
     _d("SEC-PERMISSION-INHERITANCE", "权限继承配置需要关注", "Security", ["VSL-SEC-008"]),
     _d("VSAN-CLUSTER-HEALTH", "vSAN 集群健康状态", "vSAN", ["VSAN-01", "VSL-VSAN-01"]),
@@ -104,6 +122,7 @@ CATEGORY_DEFINITIONS: dict[str, FindingCategoryDefinition] = {item.category_id: 
 RULE_TO_CATEGORY: dict[str, str] = {
     rule_id: item.category_id for item in _DEFINITIONS for rule_id in item.source_rule_ids
 }
+RULE_TO_CATEGORY["VSL-DS-020"] = "VSAN-CLUSTER-HEALTH"
 
 HIDDEN_STANDARD_RULES = DENIED_RULES
 
@@ -204,8 +223,9 @@ def _resync_actionable(item: dict[str, Any]) -> bool:
 
 
 def _subreason(item: dict[str, Any]) -> str:
+    from vstacklens.reports.customer_names import customer_issue_name
     rule_id = str(item.get("rule_id") or "")
-    return {
+    labels = {
         "VSL-VM-001": "超期快照",
         "VSL-VM-007": "快照链过深",
         "VSL-VM-022": "Consolidation Needed",
@@ -214,20 +234,51 @@ def _subreason(item: dict[str, Any]) -> str:
         "VSL-VM-012": "vCPU 配置过大",
         "VSL-HOST-002": "SSH",
         "VSL-HOST-016": "ESXi Shell",
-    }.get(rule_id, str(item.get("title") or item.get("rule_name") or rule_id))
+    }
+    return labels.get(rule_id) or customer_issue_name(rule_id, item.get("title") or item.get("rule_name"))
 
 
-def map_findings_to_categories(findings: Iterable[dict[str, Any]], *, vsan_applicable: bool = False) -> CategoryMappingResult:
+def _lifecycle_members(findings, assets):
+    """Project explicitly recorded version-group members as affected hosts."""
+    from copy import deepcopy
+    hosts = assets.get("HostSystem") or []
+    for finding in findings:
+        detail = finding.get("observed_detail") or (finding.get("evidence") or {}).get("observed_detail") or {}
+        names = detail.get("lifecycle_host_names") if isinstance(detail,dict) else None
+        if not isinstance(names,(list,tuple)) or not all(isinstance(name,str) and name.strip() for name in names):
+            yield finding
+            continue
+        if finding.get("rule_id") != "VSL-HOST-027" or not names or not str(finding.get("object_key","")).startswith("esxi-lifecycle:"):
+            yield finding
+            continue
+        for name in sorted(set(names)):
+            candidates = [host for host in hosts if host.get("object_name") == name]
+            row = deepcopy(finding)
+            row["lifecycle_source_key"] = finding["object_key"]
+            row["object_key"] = str(candidates[0]["object_key"]) if len(candidates)==1 else "lifecycle-host:"+str(finding["object_key"])+":"+name
+            row["object_name"] = name
+            summary=row.get("evidence_summary_zh")
+            original_name=finding.get("object_name")
+            if isinstance(summary,str) and original_name:
+                version="ESXi "+str(detail.get("lifecycle_version") or "")
+                row["evidence_summary_zh"]=name+"："+summary.replace(original_name,version,1)
+            row["object_path"] = candidates[0].get("object_path","") if len(candidates)==1 else name
+            yield row
+
+
+def map_findings_to_categories(findings: Iterable[dict[str, Any]], *, vsan_applicable: bool = False, assets=None) -> CategoryMappingResult:
     """Map findings in one O(N) pass and deduplicate objects per category."""
     groups: OrderedDict[str, dict[str, Any]] = OrderedDict()
     mapped: list[dict[str, Any]] = []
     hidden: list[dict[str, Any]] = []
     unmapped: set[str] = set()
     bridges: list[dict[str, Any]] = []
-    for original in findings:
+    for original in _lifecycle_members(findings, assets or {}):
         item = dict(original)
         rule_id = str(item.get("rule_id") or "")
-        if rule_id in INTERNAL_BRIDGE_RULES:
+        # A captured per-test result is the source of the modern vSAN grade.
+        # Saved bridge-only results still use their original report provenance.
+        if rule_id in INTERNAL_BRIDGE_RULES and not (_lookup(item, "vsan_standard_health") or {}).get("issues"):
             item.update(report_status="INTERNAL_BRIDGE")
             bridges.append(item)
             continue
@@ -303,14 +354,12 @@ def map_findings_to_categories(findings: Iterable[dict[str, Any]], *, vsan_appli
         group["object_count"] = group["affected_object_count"]
         actual_rules = sorted({item["rule_id"] for item in group["evidence_items"]})
         group["matched_rule_ids"] = actual_rules
-        group["title"] = group["title_zh"]
-        if len(actual_rules) == 1:
-            specific = next(item for item in mapped if item["category_id"] == group["category_id"])
-            fields = recorded_rule(specific).get("report_fields") or {}
-            group["title"] = fields.get("finding_title_zh") or fields.get("title_zh") or specific.get("title") or group["title_zh"]
-            if actual_rules[0] == "VSL-VM-011":
-                # Reuse Word's existing customer wording across every consumer.
-                group["title"] = group["title"].replace("资源 Limit", "资源限制").replace("Limit", "资源限制")
+        from vstacklens.reports.customer_names import customer_issue_name
+        specific = next(item for item in mapped if item["category_id"] == group["category_id"])
+        group["title"] = customer_issue_name(actual_rules[0], specific.get("title") or group["title_zh"],
+                                              category_title=group["title_zh"], source_rule_ids=actual_rules)
+        if len(actual_rules) == 1 and actual_rules[0] == "VSL-VM-011":
+            group["title"] = group["title"].replace("资源 Limit", "资源限制").replace("Limit", "资源限制")
         group["module_name"] = group["section"]
         categories.append(group)
         if group["priority"] in affected_occurrences:

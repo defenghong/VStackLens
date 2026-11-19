@@ -9,12 +9,6 @@ from math import isfinite
 from pathlib import Path
 from typing import Any
 
-from docx import Document
-from docx.enum.text import WD_ALIGN_PARAGRAPH
-from docx.enum.table import WD_CELL_VERTICAL_ALIGNMENT
-from docx.oxml import OxmlElement
-from docx.oxml.ns import qn
-from docx.shared import Cm, Pt, RGBColor
 
 from vstacklens.deep.contracts import DeepCategory, DeepDataset, DeepFinding, DeepReport
 
@@ -559,267 +553,32 @@ def _log_correlation_lines(dataset: DeepDataset, *, limit: int = 3) -> list[str]
 
 
 class DeepHtmlReportBuilder:
-    def render(self, report: DeepReport, output_path: Path, dataset: DeepDataset) -> Path:
+    """Legacy API adapter to the current Deep projection and offline template."""
+    def render(self, report, output_path, dataset, *, title='', secrets=()):
+        from vstacklens.deep.customer_text import customer_report_payload
+        from vstacklens.reports.deep_view import build_deep_view
+        from vstacklens.reports.deep_inspection import render_deep_html
+        from vstacklens.application.report_names import report_name
         output_path = Path(output_path)
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        from vstacklens.application.artifact_publish import staged_file
-        from vstacklens.application.artifact_safety import ensure_artifacts_safe
-        with staged_file(output_path) as stage:
-            stage.write_text(self._html(report, dataset), encoding="utf-8")
-            payload = stage.parent / "deep_report_payload.json"
-            payload.write_text(json.dumps({"report": report.model_dump(mode="json"), "dataset_id": dataset.dataset_id}, ensure_ascii=False, indent=2), encoding="utf-8")
-            ensure_artifacts_safe([stage, payload])
-            os.replace(payload, output_path.parent / payload.name)
-        return output_path
+        if output_path.exists():
+            raise FileExistsError('拒绝覆盖已有深度报告')
+        if not title:
+            target = dataset.manifest.target
+            environment = target.get('environment_name') or target.get('vcenter_ref') or '环境资料不足'
+            stamp = datetime.fromisoformat(dataset.manifest.created_at_utc.replace('Z', '+00:00'))
+            title = report_name(target.get('customer_name', ''), environment, kind='deep', now=stamp,
+                                existing=(p.name for p in output_path.parent.iterdir()) if output_path.parent.is_dir() else ())
+        view = build_deep_view(report, dataset, title=title)
+        source = customer_report_payload(report, dataset.dataset_id)
+        return render_deep_html(view, output_path.parent / title, source=source, secrets=secrets)
 
-    def _html(self, report: DeepReport, dataset: DeepDataset) -> str:
-        empty_analysis_message = html.escape(_no_analysis_message(dataset))
-        log_coverage_note = _log_coverage_note(dataset)
-        log_coverage_html = (
-            f'<p class="boundary">{html.escape(log_coverage_note)}</p>'
-            if log_coverage_note
-            else ""
-        )
-        log_correlation_lines = _log_correlation_lines(dataset)
-        log_correlation_html = (
-            '<h3>日志时间关联（共现不代表因果）</h3><ul>'
-            + "".join(f"<li>{html.escape(line)}</li>" for line in log_correlation_lines)
-            + "</ul>"
-            if log_correlation_lines
-            else ""
-        )
-        scope_rows = "".join(
-            f"<li><strong>{html.escape(item.label)}</strong>：已完成 {html.escape('、'.join(item.completed_capabilities))}，可信 Finding {item.finding_count}，通过检查 {item.pass_count} 项</li>"
-            for item in report.analysis_scope
-        ) or f"<li>{empty_analysis_message}</li>"
-        pass_rows = "".join(
-            f"<tr><td>{html.escape(CATEGORY_LABELS.get(item['category'], item['category']))}</td><td>{html.escape(str(item['profile']))}</td><td>{item['passed']}</td></tr>"
-            for item in report.pass_summary
-        ) or '<tr><td colspan="3">无可展示的通过项聚合</td></tr>'
-        trend_summary = report.trend_summary or {}
-        trend_block = ""
-        ready_windows = []
-        for window, summary in (report.trend_summaries or {}).items():
-            if summary.get("state") == "READY":
-                ready_windows.append(
-                    f"<li>过去 {html.escape(window)} 天：对比 {summary.get('dataset_count', 0)} 次 Dataset；风险 {summary.get('finding_count_baseline', 0)} → {summary.get('finding_count_current', 0)}，新增 {summary.get('new_finding_count', 0)}，已解决 {summary.get('resolved_finding_count', 0)}，持续 {summary.get('persistent_finding_count', 0)}，未核实 {summary.get('unverified_finding_count', 0)}（未核实不计作已解决）。</li>"
-                )
-        if ready_windows:
-            trend_block = f"<h3>历史风险趋势</h3><ul>{''.join(ready_windows)}</ul>"
-        category_sections = []
-        for category in DeepCategory:
-            findings = [item for item in report.findings if item.category == category]
-            scope = next((item for item in report.analysis_scope if item.category == category), None)
-            if not findings and scope is None:
-                continue
-            cards = "".join(self._finding_html(item) for item in findings) or '<div class="empty">该分类暂无形成可信 Finding。</div>'
-            category_sections.append(
-                f'<section id="{category.value}" class="l1"><h2>{html.escape(CATEGORY_LABELS[category])}</h2>{cards}</section>'
-            )
-        return f"""<!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>VStackLens Deep Inspection</title><style>{self._css()}</style></head><body>
-<main class="shell">
-<header class="cover"><div class="eyebrow">VStackLens Deep Inspection</div><h1>深度巡检客户报告</h1><p>Dataset：{html.escape(dataset.dataset_id)}</p></header>
-<section id="summary" class="l0"><h2>L0 摘要</h2><p class="boundary">{html.escape(report.boundary_statement)}</p>{log_coverage_html}{log_correlation_html}
-<h3>本次已完成分析范围</h3><ul>{scope_rows}</ul>
-<h3>PASS 聚合</h3><table><thead><tr><th>分类</th><th>能力层</th><th>通过项</th></tr></thead><tbody>{pass_rows}</tbody></table>{trend_block}</section>
-{''.join(category_sections)}
-<footer>报告默认只展示摘要和可信结论；技术细节与 Evidence 可按 Finding 展开。</footer>
-</main></body></html>"""
-
-    def _finding_html(self, finding: DeepFinding) -> str:
-        if _uses_evidence_table(finding):
-            evidence = self._evidence_table_html(finding.evidence)
-        else:
-            evidence = "<ol>" + "".join(
-                f"<li><code>{html.escape(item.ref)}</code><br><span>来源：{html.escape(item.source.api)}<br>{'<br>'.join(html.escape(line) for line in _evidence_summary_lines(item))}</span></li>"
-                for item in finding.evidence
-            ) + "</ol>" if finding.evidence else "<p>无</p>"
-        details = f"""<article class="finding">
-<div class="finding-head"><span class="badge">{html.escape(finding.display_priority)}</span><div><h3>{html.escape(finding.title)}</h3><span class="subtle">{html.escape(finding.confidence_class.value)} · {html.escape(finding.scope.scope_type.value)} · {html.escape(finding.finding_id)}</span></div></div>
-<p>{html.escape(finding.finding or finding.fact)}</p>
-<details><summary>L3 技术细节与人工复核</summary><div class="detail-grid"><div><strong>事实</strong><p>{html.escape(finding.fact)}</p></div><div><strong>人工复核指引</strong><p>{html.escape(finding.verification_guidance)}</p></div><div><strong>反证条件</strong><p>{html.escape('；'.join(finding.disconfirming_conditions) or '未记录')}</p></div><div><strong>诊断边界</strong><p>{html.escape(finding.diagnosis_boundary or '无')}</p></div></div>
-<details><summary>L4 Evidence（{len(finding.evidence)}）</summary>{evidence}</details></details></article>"""
-        return details
-
-    @staticmethod
-    def _evidence_table_html(items: list[Any]) -> str:
-        rows = []
-        for item in items:
-            summary = "<br>".join(html.escape(line) for line in _evidence_summary_lines(item))
-            entity = item.entity.display_ref or item.entity.stable_id
-            source_window = f"{item.source.api}<br>{item.window.start} 至 {item.window.end}"
-            rows.append(
-                f"<tr><td>{html.escape(entity)}</td><td><code>{html.escape(item.ref)}</code></td>"
-                f"<td>{html.escape(source_window).replace('&lt;br&gt;', '<br>')}<br>{summary}</td></tr>"
-            )
-        return (
-            '<div class="evidence-table-scroll"><table class="evidence-table">'
-            "<thead><tr><th>对象</th><th>Evidence Ref</th><th>来源、时间窗与摘要</th></tr></thead>"
-            f"<tbody>{''.join(rows)}</tbody></table></div>"
-        )
-
-    @staticmethod
-    def _css() -> str:
-        return """
-:root{--ink:#172033;--muted:#667085;--blue:#173b67;--line:#dbe2ea;--surface:#fff;--bg:#f5f7fa;--accent:#0f766e;--risk:#9f1239}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font-family:"Microsoft YaHei","Segoe UI",Arial,sans-serif;line-height:1.6}.shell{max-width:1120px;margin:0 auto;padding:34px 28px 56px}.cover{padding-bottom:22px;border-bottom:1px solid var(--line);margin-bottom:18px}.eyebrow{font-size:12px;color:var(--muted);letter-spacing:.08em;text-transform:uppercase}h1{margin:4px 0;font-size:30px;color:var(--blue)}h2{margin:0 0 14px;color:var(--blue);font-size:21px}h3{margin:15px 0 7px;font-size:16px;color:var(--blue)}p{margin:6px 0}.l0,.l1{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:20px;margin:0 0 16px}.boundary{background:#f0fdfa;border:1px solid #99d5cc;padding:11px 13px;color:#134e4a}.subtle{color:var(--muted);font-size:12px}table{width:100%;border-collapse:collapse;margin:8px 0 10px}th,td{border:1px solid var(--line);padding:9px 10px;text-align:left;vertical-align:top;font-size:13px}th{background:#eef3f8;color:var(--blue)}.evidence-table-scroll{overflow-x:auto}.evidence-table td{font-size:12px;padding:7px 8px}.evidence-table code{font-size:10px}.finding{border:1px solid var(--line);border-radius:8px;padding:14px 16px;margin:12px 0;background:#fff}.finding-head{display:flex;gap:11px;align-items:flex-start}.finding h3{margin:0 0 2px}.badge{display:inline-flex;min-width:42px;justify-content:center;border:1px solid #f3b4c2;border-radius:999px;padding:3px 8px;color:var(--risk);font-weight:700}.detail-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:8px 0}.detail-grid>div{background:#f8fafc;border:1px solid var(--line);padding:10px;border-radius:6px}.detail-grid strong{font-size:12px;color:var(--muted)}details{margin-top:10px;border-top:1px solid var(--line);padding-top:8px}summary{cursor:pointer;font-weight:700;color:var(--blue)}code{font-size:12px;word-break:break-all}footer{margin-top:18px;color:var(--muted);font-size:12px}@media(max-width:720px){.shell{padding:20px 14px 36px}.detail-grid{grid-template-columns:1fr}h1{font-size:25px}}
-"""
+    def _html(self, report, dataset, *, title=''):
+        from vstacklens.reports.deep_view import build_deep_view
+        from vstacklens.reports.report_template import render_view
+        return render_view('deep', build_deep_view(report, dataset, title=title or None))
 
 
 class DeepWordReportBuilder:
-    def render(self, report: DeepReport, output_path: Path, dataset: DeepDataset) -> Path:
-        output_path = Path(output_path)
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        document = Document()
-        self._setup(document)
-        title = document.add_paragraph(style="Title")
-        title.add_run("VStackLens Deep Inspection")
-        subtitle = document.add_paragraph()
-        subtitle_run = subtitle.add_run("深度巡检客户报告")
-        subtitle_run.bold = True
-        subtitle_run.font.size = Pt(18)
-        subtitle_run.font.color.rgb = RGBColor(64, 111, 166)
-        document.add_paragraph(f"Dataset：{dataset.dataset_id}")
-        document.add_heading("摘要", level=1)
-        document.add_paragraph(report.boundary_statement)
-        log_coverage_note = _log_coverage_note(dataset)
-        if log_coverage_note:
-            document.add_paragraph(log_coverage_note)
-        log_correlation_lines = _log_correlation_lines(dataset)
-        if log_correlation_lines:
-            document.add_heading("日志时间关联（共现不代表因果）", level=2)
-            for line in log_correlation_lines:
-                document.add_paragraph(line, style="List Bullet")
-        document.add_heading("本次已完成分析范围", level=2)
-        if report.analysis_scope:
-            for item in report.analysis_scope:
-                document.add_paragraph(f"{item.label}：已完成 {', '.join(item.completed_capabilities)}；可信 Finding {item.finding_count} 项；通过检查 {item.pass_count} 项。", style="List Bullet")
-        else:
-            document.add_paragraph(_no_analysis_message(dataset))
-        document.add_heading("PASS 聚合", level=2)
-        self._table(document, ["分类", "能力层", "通过项"], [[CATEGORY_LABELS[DeepCategory(item["category"])], item["profile"], item["passed"]] for item in report.pass_summary] or [["无可展示的通过项聚合", "", ""]])
-        for category in DeepCategory:
-            findings = [item for item in report.findings if item.category == category]
-            if not findings:
-                continue
-            category_heading = document.add_heading(CATEGORY_LABELS[category], level=1)
-            category_heading.paragraph_format.keep_with_next = True
-            for finding in findings:
-                finding_heading = document.add_heading(finding.title, level=2)
-                finding_heading.paragraph_format.keep_with_next = True
-                document.add_paragraph(finding.finding or finding.fact)
-                document.add_paragraph(f"可信度：{finding.confidence_class.value}；Finding ID：{finding.finding_id}")
-                document.add_heading("人工复核指引", level=3)
-                document.add_paragraph(finding.verification_guidance)
-                if finding.diagnosis_boundary:
-                    document.add_paragraph(f"诊断边界：{finding.diagnosis_boundary}")
-        ready_windows = [summary for summary in (report.trend_summaries or {}).values() if summary.get("state") == "READY"]
-        if ready_windows:
-            document.add_heading("趋势摘要", level=1)
-            for summary in ready_windows:
-                document.add_paragraph(
-                    f"过去 {summary.get('window_days', 0)} 天：已对比 {summary.get('dataset_count', 0)} 次同环境 Dataset。风险数量从 {summary.get('finding_count_baseline', 0)} 变为 {summary.get('finding_count_current', 0)}，"
-                    f"新增 {summary.get('new_finding_count', 0)}，已解决 {summary.get('resolved_finding_count', 0)}，持续 {summary.get('persistent_finding_count', 0)}，未核实 {summary.get('unverified_finding_count', 0)}（未核实不计作已解决）。"
-                )
-        if report.findings:
-            appendix_heading = document.add_heading("Evidence 附录", level=1)
-            appendix_heading.paragraph_format.keep_with_next = True
-            for finding in report.findings:
-                finding_heading = document.add_heading(finding.title, level=2)
-                finding_heading.paragraph_format.keep_with_next = True
-                if _uses_evidence_table(finding):
-                    document.add_paragraph(f"共 {len(finding.evidence)} 条逐对象证据；完整记录见对应 Dataset 引用。")
-                    self._append_evidence_table(document, finding.evidence)
-                else:
-                    for item in finding.evidence:
-                        paragraph = document.add_paragraph()
-                        paragraph.paragraph_format.keep_together = True
-                        paragraph.paragraph_format.keep_with_next = True
-                        ref_run = paragraph.add_run("Evidence Ref\n")
-                        ref_run.bold = True
-                        ref_run.font.color.rgb = RGBColor(23, 59, 103)
-                        ref_value = paragraph.add_run(item.ref)
-                        ref_value.font.name = "Consolas"
-                        ref_value.font.size = Pt(8)
-                        details = [
-                            f"来源：{item.source.api}",
-                            f"窗口：{item.window.start} 至 {item.window.end}",
-                            *_evidence_summary_lines(item),
-                        ]
-                        for index, line in enumerate(details):
-                            detail_paragraph = document.add_paragraph(str(line))
-                            detail_paragraph.paragraph_format.keep_together = True
-                            detail_paragraph.paragraph_format.keep_with_next = index < len(details) - 1
-                            detail_paragraph.paragraph_format.space_before = Pt(0)
-                            detail_paragraph.paragraph_format.space_after = Pt(0)
-        from vstacklens.application.artifact_publish import staged_file
-        with staged_file(output_path) as stage:
-            document.save(stage)
-        return output_path
-
-    @staticmethod
-    def _append_evidence_table(document: Document, items: list[Any]) -> None:
-        table = document.add_table(rows=1, cols=3)
-        table.style = "Table Grid"
-        table.autofit = False
-        widths = (Cm(2.9), Cm(5.1), Cm(8.4))
-        headers = ("对象", "Evidence Ref", "来源、时间窗与摘要")
-        for index, (cell, header) in enumerate(zip(table.rows[0].cells, headers, strict=True)):
-            cell.width = widths[index]
-            cell.text = header
-            cell.vertical_alignment = WD_CELL_VERTICAL_ALIGNMENT.TOP
-            for run in cell.paragraphs[0].runs:
-                run.bold = True
-                run.font.color.rgb = RGBColor(23, 59, 103)
-                run.font.size = Pt(8)
-        header_properties = table.rows[0]._tr.get_or_add_trPr()
-        repeat_header = OxmlElement("w:tblHeader")
-        repeat_header.set(qn("w:val"), "true")
-        header_properties.append(repeat_header)
-        for item in items:
-            cells = table.add_row().cells
-            values = (
-                item.entity.display_ref or item.entity.stable_id,
-                item.ref,
-                f"来源：{item.source.api}\n窗口：{item.window.start} 至 {item.window.end}\n" + "\n".join(_evidence_summary_lines(item)),
-            )
-            row_properties = table.rows[-1]._tr.get_or_add_trPr()
-            row_properties.append(OxmlElement("w:cantSplit"))
-            for index, (cell, value) in enumerate(zip(cells, values, strict=True)):
-                cell.width = widths[index]
-                cell.vertical_alignment = WD_CELL_VERTICAL_ALIGNMENT.TOP
-                cell.text = str(value)
-                for paragraph in cell.paragraphs:
-                    paragraph.paragraph_format.space_after = Pt(1)
-                    for run in paragraph.runs:
-                        run.font.size = Pt(7.5 if index == 1 else 8)
-                        if index == 1:
-                            run.font.name = "Consolas"
-
-    @staticmethod
-    def _setup(document: Document) -> None:
-        section = document.sections[0]
-        section.top_margin = Cm(2.0)
-        section.bottom_margin = Cm(2.0)
-        section.left_margin = Cm(2.2)
-        section.right_margin = Cm(2.2)
-        styles = document.styles
-        styles["Normal"].font.name = "Microsoft YaHei"
-        styles["Normal"]._element.rPr.rFonts.set(qn("w:eastAsia"), "Microsoft YaHei")
-        styles["Normal"].font.size = Pt(10.5)
-
-    @staticmethod
-    def _table(document: Document, headers: list[str], rows: list[list[Any]]) -> None:
-        table = document.add_table(rows=1, cols=len(headers))
-        table.style = "Table Grid"
-        for cell, header in zip(table.rows[0].cells, headers):
-            cell.text = str(header)
-            for run in cell.paragraphs[0].runs:
-                run.bold = True
-                run.font.color.rgb = RGBColor(23, 59, 103)
-        for row in rows:
-            cells = table.add_row().cells
-            for cell, value in zip(cells, row):
-                cell.text = str(value)
+    """Compatibility guard for old API callers; no Word generation remains."""
+    def render(self, *args, **kwargs):
+        raise ValueError('深度巡检仅输出 HTML 和 PDF，不再生成 Word；已有 Word 文件保留')

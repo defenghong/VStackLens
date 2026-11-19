@@ -5,11 +5,13 @@ from datetime import UTC, datetime
 from typing import Any
 
 from vstacklens.deep.contracts import DatasetRecord, DeepDataset, DeepEntity, DeepSource, DeepWindow
+from vstacklens.deep.event_collection import event_input_rows, raw_event_reference_matches
+from vstacklens.deep.history_records import EVENT_REFERENCES, HistoryArgument, event_class
 
 
-LOG_CATEGORIES = ("vmkernel", "hostd", "vpxa", "vobd", "syslog", "vsan", "ha")
+LOG_CATEGORIES = ("vmkernel", "hostd", "vpxa", "vobd", "syslog", "vsan", "ha", "vmkwarning")
 VCENTER_LOG_CATEGORIES = ("vpxd",)
-MAX_LOG_LINES_PER_PAGE = 200
+MAX_LOG_LINES_PER_PAGE = 1000
 MAX_LOG_LINE_CHARS = 4096
 MAX_LOG_FILES = 64
 MAX_LOG_FILE_BYTES = 1024 * 1024
@@ -144,6 +146,8 @@ def log_category_for_descriptor(descriptor: Any, *, scope: str) -> str | None:
         return "vpxd" if any(item in lowered for item in ("vpxd", "vcenter server", "virtualcenter server")) else None
     if "fdm" in lowered or "fault domain manager" in lowered:
         return "ha"
+    if re.search(r"\b(?:clomd|cmmdsd|osfsd)(?:\.log|\b)", lowered):
+        return "vsan"
     for category in ("vmkernel", "hostd", "vpxa", "vobd", "vsan", "syslog"):
         if category in lowered or (category == "syslog" and any(item in lowered for item in ("messages", "syslog"))):
             return category
@@ -154,6 +158,14 @@ def classify_log_fault(error: Exception) -> str:
     name = type(error).__name__.casefold()
     detail = str(getattr(error, "msg", "") or "").casefold()
     text = f"{name} {detail}"
+    if "collectionstopped" in name and str(error) in {"cancelled", "budget_exceeded", "memory_limit_exceeded", "cpu_limit_exceeded"}:
+        return str(error)
+    if "notauthenticated" in name:
+        return "session_expired"
+    if "notconnected" in name or "hostcommunication" in name:
+        return "connection_lost"
+    if isinstance(error, (ConnectionError, OSError)) and "timeout" not in name:
+        return "connection_lost"
     if "nopermission" in text or "permission" in text or "privilege" in text or "denied" in text:
         return "permission_denied"
     if "cannotaccessfile" in text or "file not found" in text or "nosuchfile" in text:
@@ -285,7 +297,10 @@ def normalize_powercli_logs(
         source_name = str(payload.get("source") or "PowerCLI.Get-Log")
         source_tag = "powercli" if "PowerCLI" in source_name else "diagnostic_api" if "DiagnosticManager" in source_name else "other"
         raw_lines = [str(line) for line in payload.get("lines") or []]
-        source_input_bytes = sum(len(line.encode("utf-8")) for line in raw_lines)
+        source_input_bytes = max(
+            int(payload.get("source_bytes_read") or 0),
+            sum(len(line.encode("utf-8")) for line in raw_lines),
+        )
         payload_line_numbers = payload.get("source_line_numbers")
         if not isinstance(payload_line_numbers, (list, tuple)):
             payload_line_numbers = []
@@ -434,6 +449,14 @@ def normalize_powercli_logs(
                     "page_count": payload.get("page_count"),
                     "pagination_complete": payload.get("pagination_complete"),
                     "source_line_ranges": _compact_source_line_numbers(stored_line_numbers),
+                    **{
+                        key: payload[key]
+                        for key in (
+                            "selection_mode", "ordinary_line_count", "ordinary_first_time",
+                            "ordinary_last_time", "scanned_line_count",
+                        )
+                        if key in payload
+                    },
                     "time_source": "line_timestamp" if lines and inferred_start != collected_at else "collection_time_or_unparsed_line",
                 },
             )
@@ -457,18 +480,7 @@ def event_object_references(event: Any) -> tuple[set[str], set[str]]:
 
     object_ids: set[str] = set()
     object_names: set[str] = set()
-    typed_refs = (
-        ("entity", "entity"),
-        ("datacenter", "datacenter"),
-        ("computeResource", "computeResource"),
-        ("host", "host"),
-        ("vm", "vm"),
-        ("ds", "datastore"),
-        ("net", "network"),
-        ("dvs", "dvs"),
-        ("tgw", "tgw"),
-    )
-    for argument_name, reference_name in typed_refs:
+    for argument_name, reference_name, _ in EVENT_REFERENCES:
         argument = safe_getattr(event, argument_name)
         if argument is None:
             continue
@@ -488,7 +500,8 @@ def event_object_references(event: Any) -> tuple[set[str], set[str]]:
         name = safe_getattr(argument, "name")
         if name:
             object_names.add(str(name).casefold())
-        reference = safe_getattr(argument, reference_name) or argument
+        reference = argument.reference if isinstance(argument, HistoryArgument) else safe_getattr(argument, reference_name)
+        reference = reference or argument
         reference_id = (
             safe_getattr(reference, "_moId")
             or safe_getattr(reference, "value")
@@ -564,7 +577,7 @@ def correlate_log_records(
             matched_rule_ids.update((event_rule_ids or {}).get(id(event), set()))
         else:
             timestamp = getattr(event, "createdTime", None) or getattr(event, "time", None)
-            event_type = type(event).__name__
+            event_type = event_class(event)
             message = str(getattr(event, "fullFormattedMessage", None) or getattr(event, "message", "") or "")
             event_key = getattr(event, "key", None)
             event_pointer = getattr(event, "dataset_pointer", None) or getattr(event, "raw_pointer", None)
@@ -772,6 +785,7 @@ def validate_log_event_references(dataset: DeepDataset) -> dict[str, Any]:
         for record in dataset.records
         if record.kind == "event" and record.raw_pointer
     }
+    raw_events = dict(event_input_rows(dataset.raw_events, dataset.event_analysis_inputs))
     event_sources = sorted({record.source.api for record in dataset.records if record.kind == "event" and record.source.api})
     default_source = event_sources[0] if len(event_sources) == 1 else "EventManager.QueryEvents"
     counts = {
@@ -799,7 +813,15 @@ def validate_log_event_references(dataset: DeepDataset) -> dict[str, Any]:
                 counts["pointerless_count"] += 1
             else:
                 target = event_records.get(pointer)
-                if target and _exact_event_sample_exists(target, sample, record.entity.stable_id):
+                raw = raw_events.get(pointer)
+                verified = (
+                    raw_event_reference_matches(raw, sample, record.entity.stable_id)
+                    if raw is not None
+                    else target is not None and _exact_event_sample_exists(
+                        target, sample, record.entity.stable_id
+                    )
+                )
+                if verified:
                     counts["verified_pointer_count"] += 1
                     sample["dataset_pointer_validation"] = "event_key_time_object_verified"
                 else:

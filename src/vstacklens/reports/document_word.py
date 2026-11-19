@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+from copy import deepcopy
 from pathlib import Path
 import re
 
@@ -16,15 +17,33 @@ from vstacklens.reports.document_model import get_document, COLORS, NAVY, INK, N
 from vstacklens.reports.word_toc import update_word_toc
 
 
+# These are display atoms, not replacements: their source characters (including
+# ordinary spaces and hyphens) must remain unchanged in the generated document.
+_ATOMIC_VALUE = re.compile(
+    r'(?<![A-Za-z0-9_.])(?:'
+    r'\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2})?)?|'
+    r'[+-]?\d[\d,.]*[ \t]*(?:[KMGT]i?B(?:/s)?|[KMG]bit/s|[KMGT]bps|[kMG]Hz|IOPS|ms|%|毫秒|分钟|小时|天|台|个|条|层)|'
+    r'v?\d+(?:\.\d+)+(?:[ \t]+U\d+[a-z]?)?|\d{6,}'
+    r')(?![A-Za-z0-9_]|\.\d)',
+    re.IGNORECASE,
+)
+_SHORT_CELL_VALUE = re.compile(r'(?:[A-Za-z_][A-Za-z0-9_-]{0,20}|[+-]?\d[\d,.]*)')
+
+
+def _cell_segments(part):
+    """Preserve source characters and share inline fitting boundaries."""
+    segments=[];start=0
+    for match in _ATOMIC_VALUE.finditer(part):
+        if match.start()>start:segments.append((part[start:match.start()],False))
+        segments.append((match.group(),True));start=match.end()
+    if start<len(part):segments.append((part[start:],False))
+    return segments or [('',False)]
+
+
 def _font(run, size=10.5, bold=False, color=INK):
     run.font.name = 'Microsoft YaHei'
     run._element.get_or_add_rPr().get_or_add_rFonts().set(qn('w:eastAsia'),'Microsoft YaHei')
     run.font.size=Pt(size);run.bold=bold;run.font.color.rgb=RGBColor.from_string(color.lstrip('#'))
-
-
-def _soft(value):
-    value = str(value)
-    return re.sub(r'([/\\_.-])',lambda m:m.group()+'\u200b',value)
 
 
 def _bookmark(p, name, number):
@@ -60,7 +79,7 @@ class WordDocumentWriter:
         # LO's Microsoft YaHei auto line spacing includes the East Asian grid.
         # This is a pagination measurement, not a reduced line-spacing setting.
         self.line_height=20.15
-        self.serial=0;self.trace=[]
+        self.serial=0;self.fit_serial=0;self.trace=[]
         self.pending_page_break=False
         try:self.metrics=pymupdf.Font(fontfile=r'C:\Windows\Fonts\msyh.ttc')
         except Exception:self.metrics=pymupdf.Font('china-s')
@@ -70,20 +89,27 @@ class WordDocumentWriter:
         label_width=max(120,min(190,max((self.metrics.text_length(name,fontsize=10.5)*1.06+12 for name in labels),default=120)))
         self.chart_widths=[label_width,self.width-label_width-56,56]
         footer=self.document.sections[0].footer.paragraphs[0]
-        footer.clear();_font(footer.add_run((model['date_label']+' · ' if model['date_label'] else '')+'第 '),10.5)
+        label = model.get('footer_identity') or model['date_label']
+        footer.clear();_font(footer.add_run((label + ' · ' if label else '') + '第 '),10.5)
         _field(footer,' PAGE ');_font(footer.add_run(' 页'),10.5)
         header=self.document.sections[0].header.paragraphs[0]
         _font(header.add_run(model['header_identity']),10.5,color=NAVY)
 
-    def lines(self,text,width):
+    def lines(self,text,width,*,fit_atoms=False):
         if not text:return 1
         result=0
         for part in str(text).split('\n'):
             used=0;count=1;available=max(width-12,10)
-            for token in part:
-                if token=='\u200b':continue
-                if token not in self.glyph_widths:self.glyph_widths[token]=self.metrics.text_length(token,fontsize=10.5)
-                length=self.glyph_widths[token]
+            units=[]
+            for content,atomic in _cell_segments(part) if fit_atoms else [(part,False)]:
+                if atomic:
+                    units.append((content,min(self.metrics.text_length(content,fontsize=10.5),available)))
+                else:
+                    for token in content:
+                        if token=='\u200b':continue
+                        if token not in self.glyph_widths:self.glyph_widths[token]=self.metrics.text_length(token,fontsize=10.5)
+                        units.append((token,self.glyph_widths[token]))
+            for token,length in units:
                 if used and used+length>available:count+=1;used=0
                 if not used and token.isspace():continue
                 while length>available:
@@ -91,6 +117,65 @@ class WordDocumentWriter:
                 used+=length
             result+=count
         return result
+
+    def table_widths(self, node):
+        """Keep the page width while reserving room for dates, units and IPs."""
+        total = sum(node['weights'])
+        preferred = [self.width * weight / total for weight in node['weights']]
+        minimum = [60.0 if header in {'主机','对象','对象名称','名称','虚拟机','ESXi 主机'} else 28.0
+                   for header in node['headers']]
+        for index, header in enumerate(node['headers']):
+            if _SHORT_CELL_VALUE.fullmatch(str(header)):
+                minimum[index] = max(minimum[index], min(self.width*.14, self.metrics.text_length(str(header), fontsize=10.5) * 1.06 + 14))
+        for row in node['rows']:
+            for index, value in enumerate(row['cells']):
+                cell_value = str(value).strip()
+                if _SHORT_CELL_VALUE.fullmatch(cell_value):
+                    minimum[index] = max(minimum[index], min(self.width*.14, self.metrics.text_length(cell_value, fontsize=10.5) * 1.06 + 14))
+                for match in _ATOMIC_VALUE.finditer(str(value)):
+                    length = self.metrics.text_length(match.group(), fontsize=10.5)
+                    minimum[index] = max(minimum[index], length * 1.06 + 14)
+        # A two-column evidence table needs room for its sentence, rather than
+        # allocating most of the page to a short object name.
+        if len(preferred) == 2:
+            for index, header in enumerate(node['headers']):
+                if header in {'关键值', '判断依据', '说明', '内容'}:
+                    minimum[index] = max(minimum[index], self.width * .58)
+        if sum(minimum) >= self.width:
+            # Do not expand an exceptional table outside its page margins.
+            return [self.width * value / sum(minimum) for value in minimum]
+        flexible = [max(0.0, value - floor) for value, floor in zip(preferred, minimum)]
+        remaining = self.width - sum(minimum)
+        total_flexible = sum(flexible)
+        if not total_flexible:
+            flexible = list(node['weights'])
+            total_flexible = sum(flexible)
+        return [floor + remaining * weight / total_flexible
+                for floor, weight in zip(minimum, flexible)]
+
+    def wrap_long_tokens(self, text, width):
+        """Allow character breaks only where an ordinary ASCII token needs it.
+
+        Protected dates/units/addresses are separate fit-text runs. They must
+        not request paragraph-wide character breaking on their own.
+        """
+        text = str(text)
+        protected = [match.span() for match in _ATOMIC_VALUE.finditer(text)]
+        available = max(width - 12, 10)
+        return any(self.metrics.text_length(match.group(), fontsize=10.5) > available
+                   for match in re.finditer(r'[!-~]+', text)
+                   if any(character.isalnum() for character in match.group())
+                   and not any(start <= match.start() and match.end() <= end for start,end in protected))
+
+    def _fit_value_run(self, properties, value, available_width):
+        # Word treats this run as an inline unit. Retain its measured width
+        # unless the complete value would exceed the available line.
+        advance = self.metrics.text_length(value, fontsize=10.5)
+        self.fit_serial += 1
+        fit = OxmlElement('w:fitText')
+        fit.set(qn('w:val'), str(round(min(advance, max(1, available_width)) * 20)))
+        fit.set(qn('w:id'), str(self.fit_serial))
+        properties.append(fit)
 
     def page_break(self):
         self.pending_page_break=True;self.remaining=self.page_height
@@ -142,10 +227,10 @@ class WordDocumentWriter:
         return p
 
     def table(self,node,*,appendix=False,keep_after=False):
-        if not node or not node['rows']:return
-        total=sum(node['weights']);widths=[self.width*w/total for w in node['weights']]
+        if not node or not node['rows'] or node.get('pdf_only'):return
+        widths=self.table_widths(node)
         rows=node['rows'];index=0;fragment=0
-        line_counts=[max(self.lines(value,widths[i]) for i,value in enumerate(row['cells'])) for row in rows]
+        line_counts=[max(self.lines(value,widths[i],fit_atoms=True) for i,value in enumerate(row['cells'])) for row in rows]
         # Word/LO can wrap a path or mixed-script identifier one line earlier
         # than font-advance measurement. Reserve that line for wrapped rows
         # when choosing keep-together fragments; do not alter visible spacing.
@@ -163,7 +248,10 @@ class WordDocumentWriter:
             head_height+=max(self.lines(value,widths[i]) for i,value in enumerate(node['headers']))*self.line_height+6
             all_height=head_height+suffix[0]
             if appendix:
-                if index or (len(rows)<=15 and all_height<=self.page_height-10):
+                # A short row count is not a short physical block after
+                # wrapping. Only keep a compact first table whole; taller
+                # tables use the same initial-fragment budget as long tables.
+                if index or (len(rows)<=15 and all_height<=self.page_height*.42):
                     selected=rows[index:];used=suffix[index]
                 else:
                     # Keep the first titled fragment below half a page. Let
@@ -199,7 +287,8 @@ class WordDocumentWriter:
                 follows=keep_after or (not appendix and (bool(node.get('notes')) or bool(node.get('reference'))))
                 keep=(keep_whole and offset<len(selected)-1) or (follows and index+offset==len(rows)-1)
                 self._row(table,row['cells'],widths,key=row['id'],keep=keep,split=long,
-                          grade_columns=[i for i,h in enumerate(node['headers']) if h=='等级'])
+                          grade_columns=[i for i,h in enumerate(node['headers']) if h=='等级'],
+                          cell_colors={i:row['status_color'] for i,h in enumerate(node['headers']) if h=='状态' and row.get('status_color')})
                 self.trace.append({'table':node['id'],'row':row['id'],'key':row['key'],'fragment':fragment})
             self.remaining-=head_height+used
             index+=len(selected);fragment+=1
@@ -210,7 +299,7 @@ class WordDocumentWriter:
         # a new page before the next explicit page break. Cell line spacing and
         # visible text sizes are unchanged.
 
-    def _row(self,table,values,widths,*,header=False,merge=False,key='',keep=False,split=False,grade_columns=(),heading=0,anchor=''):
+    def _row(self,table,values,widths,*,header=False,merge=False,key='',keep=False,split=False,grade_columns=(),heading=0,anchor='',cell_colors=None):
         tr=OxmlElement('w:tr');properties=OxmlElement('w:trPr')
         if header:properties.append(OxmlElement('w:tblHeader'))
         if not split:properties.append(OxmlElement('w:cantSplit'))
@@ -224,31 +313,40 @@ class WordDocumentWriter:
             for side,n in [('top',60),('bottom',60),('left',108),('right',108)]:
                 node=OxmlElement('w:'+side);node.set(qn('w:w'),str(n));node.set(qn('w:type'),'dxa');margin.append(node)
             pr.append(margin)
+            atom = str(value).strip()
+            if not header and (_ATOMIC_VALUE.fullmatch(atom) or _SHORT_CELL_VALUE.fullmatch(atom)) and self.metrics.text_length(atom, fontsize=10.5) * 1.06 + 12 <= widths[i]:
+                pr.append(OxmlElement('w:noWrap'))
             if header:
                 fill=OxmlElement('w:shd');fill.set(qn('w:fill'),NAVY.lstrip('#'));pr.append(fill)
             cell.append(pr);p=OxmlElement('w:p');ppr=OxmlElement('w:pPr')
             if heading:
                 style=OxmlElement('w:pStyle');style.set(qn('w:val'),'Heading'+str(heading));ppr.append(style)
             spacing=OxmlElement('w:spacing');spacing.set(qn('w:after'),'0');spacing.set(qn('w:before'),'0');spacing.set(qn('w:line'),'276');spacing.set(qn('w:lineRule'),'auto');ppr.append(spacing)
-            wrapping=OxmlElement('w:wordWrap');wrapping.set(qn('w:val'),'off');ppr.append(wrapping)
+            if self.wrap_long_tokens(value, widths[i]):
+                wrapping=OxmlElement('w:wordWrap');wrapping.set(qn('w:val'),'off');ppr.append(wrapping)
             if header or keep:ppr.append(OxmlElement('w:keepNext'))
             p.append(ppr)
             if anchor:
                 self.serial+=1;bs=OxmlElement('w:bookmarkStart');bs.set(qn('w:id'),str(self.serial));bs.set(qn('w:name'),'d_'+anchor.replace('-','_'));p.append(bs)
             if key and i==0:
                 self.serial+=1;bs=OxmlElement('w:bookmarkStart');bs.set(qn('w:id'),str(self.serial));bs.set(qn('w:name'),'r_'+key[:30]);p.append(bs)
-            run=OxmlElement('w:r');rp=OxmlElement('w:rPr');fonts=OxmlElement('w:rFonts')
+            rp=OxmlElement('w:rPr');fonts=OxmlElement('w:rFonts')
             for attr in ('ascii','hAnsi','eastAsia'):fonts.set(qn('w:'+attr),'Microsoft YaHei')
             rp.append(fonts);size=OxmlElement('w:sz');size.set(qn('w:val'),'32' if heading else '21');rp.append(size)
             text_color=COLORS.get(str(value),INK) if i in grade_columns else INK
+            text_color=(cell_colors or {}).get(i,text_color)
             color=OxmlElement('w:color');color.set(qn('w:val'),'FFFFFF' if header else text_color.lstrip('#'));rp.append(color)
             if header:rp.append(OxmlElement('w:b'))
-            run.append(rp)
             parts=str(value).split('\n')
             for j,part in enumerate(parts):
-                if j:run.append(OxmlElement('w:br'))
-                text=OxmlElement('w:t');text.set(qn('xml:space'),'preserve');text.text=part;run.append(text)
-            p.append(run)
+                if j:
+                    line_break=OxmlElement('w:r');line_break.append(OxmlElement('w:br'));p.append(line_break)
+                for content,atomic in _cell_segments(part):
+                    run=OxmlElement('w:r');properties=deepcopy(rp)
+                    if atomic and not header:
+                        self._fit_value_run(properties, content, widths[i] - 12)
+                    run.append(properties)
+                    text=OxmlElement('w:t');text.set(qn('xml:space'),'preserve');text.text=content;run.append(text);p.append(run)
             if key and i==0:
                 end=OxmlElement('w:bookmarkEnd');end.set(qn('w:id'),str(self.serial));p.append(end)
             if anchor:
@@ -360,7 +458,7 @@ class WordDocumentWriter:
             self.heading(section['title'],1,section['id'])
             if section['kind']=='overview':
                 rows=section['rows'];t={'id':'overview','title':'问题总览','weights':[1,5,1],'headers':['等级','问题类别','受影响对象'],
-                  'rows':[{'id':'ov'+str(i),'key':'ov'+str(i),'cells':[r['level'],r['title'],str(r['objects'])]} for i,r in enumerate(rows)]}
+                  'rows':[{'id':'ov'+str(i),'key':'ov'+str(i),'cells':[r['level'],r['title'],r.get('affected_text',str(r['objects']))]} for i,r in enumerate(rows)]}
                 self.table(t)
                 self.graph(section['distribution'])
             elif section['kind']=='problems':
@@ -405,7 +503,9 @@ def render_document_word(engine,report,output_path):
     ensure_report_has_valid_data(report)
     output_path=Path(output_path);output_path.parent.mkdir(parents=True,exist_ok=True)
     from vstacklens.reports.document_word_visual import VisualWordWriter
-    writer=VisualWordWriter(engine,report,get_document(report))
+    from vstacklens.reports.document_output import add_collection_notice, prepare_customer_names
+    prepare_customer_names()
+    writer=VisualWordWriter(engine,report,add_collection_notice(get_document(report),report))
     with staged_file(output_path) as stage:
         writer.render(stage)
         engine.last_toc_update=update_word_toc(stage)

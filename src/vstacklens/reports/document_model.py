@@ -13,6 +13,10 @@ import math
 import re
 from typing import Any
 
+from vstacklens.findings.maintenance_evidence import (
+    DETAIL_HEADERS, REBOOT_UNCONFIRMED, hardware_coverage_notes, maintenance_detail, partition_coverage_notes,
+    uplink_coverage_note, vmkernel_coverage_note,
+)
 from vstacklens.reports.customer_format import CAPACITY_NOTE, capacity_text, capacity_bytes_text, decimal_text, local_time_text, percent_text
 from vstacklens.reports.customer_view import get_customer_problem_view, customer_display_facts, shared_passed_checks, customer_text
 from vstacklens.reports.presentation import customer_check_statistics, delivery_overview
@@ -68,12 +72,15 @@ def _table(table_id: str, title: str, headers: list[str], rows: list[dict], *, r
     if not visible:
         return None
     selected_headers = [headers[i] for i in visible]
-    weights = [4 if h in {'资源状态','保护与版本配置'} else 3 if h in {'硬件信息','集群 / 主机','网络'} else
+    weights = [2 if h in {'构建号','实际速率','配置速率'} else 5 if h in {'上联与承载流量','等级与支持状态','版本支持状态','资源配置','当前情况','当前状态','建议值','关键值'} else 4 if h in {'资源状态','保护与版本配置'} else 3 if h in {'硬件信息','集群 / 主机','网络'} else
                2 if h in {'IP','交换机'} else
                5 if '明细' in h else 3 if any(s in h for s in ('路径', '快照名称', '创建时间', '日期来源', '涉及的问题')) else
                2 if any(s in h for s in ('名称', '虚拟机', '主机', '集群', '设备', '数据存储')) else 1 for h in selected_headers]
     if table_id=='licenses':
         weights=[3 if header=='对象' else weight for header,weight in zip(selected_headers,weights)]
+    if table_id in {'certificates','certificate-attention','certificate-details'}:
+        weights=[{'名称':2.6,'到期日':1.8,'剩余时间':1.4,'状态':1.5,'日期来源':3}.get(header,weight)
+                 for header,weight in zip(selected_headers,weights)]
     for column,source_index in enumerate(visible):
         length=max(len(r['cells'][source_index]) for r in rows)
         if selected_headers[column]=='主机' and length>24:
@@ -119,6 +126,8 @@ def select_representatives(category_id: str, objects: list[dict], assets: dict) 
 
 def get_document(report, context: dict | None = None) -> dict:
     """Return an independent copy, keyed by saved evidence and scope identity."""
+    from vstacklens.reports.document_output import prepare_customer_names
+    prepare_customer_names()
     context = context or {}
     fingerprint = _source_fingerprint(report,context)
     cached = report._document_view_cache
@@ -144,7 +153,8 @@ def _source_fingerprint(report,context):
     identity=[report.report_info.model_dump(),report.customer_info.model_dump(),report.asset_inventory,
               report.vsan_summary,report.appendix,inputs,
               [row.model_dump() for row in report.findings],report.environment_summary.model_dump(),
-              {key:context.get(key) for key in ('object_results','findings','rule_checklist','history_comparison') if key not in inputs and key not in report.appendix}]
+              {key:context.get(key) for key in ('object_results','findings','rule_checklist','history_comparison') if key not in inputs and key not in report.appendix},
+              {key:context.get(key) for key in ('run_timing','run','certificate_license_evidence')}]
     if (report.customer_caliber.get('judgment_provenance') or {}).get('mode')=='EXPLICIT_REINTERPRETATION':
         identity.append(report.customer_caliber)
     encoder=json.JSONEncoder(ensure_ascii=False,sort_keys=True,default=str)
@@ -158,7 +168,7 @@ def _build_document(report, context, view) -> dict:
     # choose any section in this document; all layout selection follows below.
     from vstacklens.reports.pdf_report import PdfReportEngine
     legacy = PdfReportEngine()._build_payload(report, context, _allow_connection_diagnostic=True)
-    facts = customer_display_facts(report)
+    facts = customer_display_facts(report, context)
     stats = customer_check_statistics(report, context)
     if stats['total']==0:
         stats={**stats,'text':''} # Unknown / unavailable results are not verified zero checks.
@@ -179,6 +189,8 @@ def _build_document(report, context, view) -> dict:
     host_names = {r.get('object_name') for r in hosts if r.get('object_name')}
     def direct_cluster(row):
         p = row.get('properties') or {}
+        if row.get('object_type') == 'ClusterComputeResource' and row.get('object_name') in cluster_names:
+            return row['object_name']
         explicit = p.get('cluster_name') or row.get('cluster')
         if explicit in cluster_names:
             return explicit
@@ -293,10 +305,24 @@ def _build_document(report, context, view) -> dict:
                                     for s in props['snapshots'] if isinstance(s,dict)]
             return props
         objects = [{**o, 'cluster': placement(asset_for(o))[0], 'host': placement(asset_for(o))[1]} for o in category['objects']]
+        maintenance_headers = DETAIL_HEADERS.get(category_id) if any(o.get('maintenance_rows') for o in objects) else None
+
         def problem_cells(obj, full):
             a = asset_for(obj)
             p = object_properties(obj)
             identity = [obj['name'], placement(a)[0] if obj['object_type']=='HostSystem' else locate(a)]
+            if maintenance_headers:
+                rows = obj.get('maintenance_rows') or []
+                return identity + [
+                    '\n'.join(str(row[index] or '—') for row in rows)
+                    for index in range(len(maintenance_headers))
+                ]
+            if category_id == 'HOST-LIFECYCLE':
+                members=[obj['name']] if not str(obj['object_key']).startswith('esxi-lifecycle:') else p.get('lifecycle_host_names') or []
+                support=customer_text(obj.get('basis')).split('建议',1)[0].rstrip('；。')+'。'
+                if support.startswith(obj['name']):
+                    support=support[len(obj['name']):]
+                return [obj['name'], '、'.join(members), obj['level']+'；'+support]
             if category_id == 'VM-SNAPSHOT':
                 snaps = p.get('snapshots') or []
                 values = [metric(p.get('snapshot_age_days_max'), '天'), metric(p.get('snapshot_chain_depth'))]
@@ -315,7 +341,7 @@ def _build_document(report, context, view) -> dict:
                 return identity + [decimal_text(cpu,2)+':1' if _number(cpu) is not None else '',
                                    percent_text(float(memory)*100) if _number(memory) is not None else '']
             if category_id == 'VM-LONG-POWERED-OFF':
-                return identity + [committed(p), metric(p.get('powered_off_days'), '天')]
+                return identity + [committed(p), metric(p.get('powered_off_days'), '天') if _number(p.get('powered_off_days')) is not None else '未记录关机时间']
             if category_id == 'VM-LOCAL-DATASTORE':
                 local = p.get('local_datastore_names') or [name for name in p.get('datastore_names') or [] if any(
                     s.get('object_name') == name and (s.get('properties') or {}).get('is_local') is True for s in stores)]
@@ -359,17 +385,20 @@ def _build_document(report, context, view) -> dict:
                 values = ['\n'.join(line for line in basis.splitlines() if not any(term in line for term in ('建议状态为','当前状态为','当前值为')))]
             return identity + ['；'.join(v for v in values if v)]
         headers = {
+            'HOST-LIFECYCLE': ['主机', '成员主机', '等级与支持状态'],
             'VM-SNAPSHOT': ['对象名称', '集群 / 主机', '最长快照保留', '链深度', '快照名称', '创建时间'],
             'VM-CDROM': ['虚拟机', '集群 / 主机', 'ISO 路径'],
             'VM-RESOURCE-CONFIG': ['虚拟机', '集群 / 主机', 'CPU 预留', '内存预留', 'CPU 限制', '内存限制'],
             'HOST-RESOURCE-ALLOCATION': ['主机', '集群', 'vCPU:pCPU', '内存分配比例'],
-            'VM-CPU-READY': ['对象名称','集群 / 主机','CPU 调度等待（CPU Ready）'],
+            'VM-CPU-READY': ['对象名称','集群 / 主机','处理器就绪率（%）'],
             'VM-LONG-POWERED-OFF': ['虚拟机', '集群 / 主机', '已占用存储', '关机时长'],
             'VM-LOCAL-DATASTORE': ['虚拟机', '集群 / 主机', '本地数据存储', '已占用存储'],
         }.get(category_id, ['对象名称', '集群 / 主机', '关键值'])
+        if maintenance_headers:
+            headers = ['对象名称', '集群 / 主机', *maintenance_headers]
         rows = [_entry(str(o['object_key']), o['name'], problem_cells(o, True), o['cluster'], o['host'], category['title'], o['level']) for o in objects]
         full_headers=list(headers)
-        technical=category.get('technical') or {}
+        technical={} if maintenance_headers or category_id=='HOST-LIFECYCLE' else (category.get('technical') or {})
         if technical.get('headers') and technical.get('rows'):
             # Reuse the already validated saved-evidence adapter. Keep its key
             # observations in this one appendix, never a second technical list.
@@ -445,6 +474,9 @@ def _build_document(report, context, view) -> dict:
         shown = _table('representative-' + category_id, '代表对象' if not iso_groups else 'ISO 文件汇总', shown_headers, reps)
         count = len(objects)
         unit = {'HostSystem':'台主机', 'VirtualMachine':'台虚拟机', 'ClusterComputeResource':'个集群', 'Datastore':'个数据存储'}.get(objects[0]['object_type'] if objects else '', '个对象')
+        if category_id=='HOST-LIFECYCLE':
+            unit='台主机'
+            category['current']=f'{count} 台 ESXi 主机的版本支持期限需要关注，支持状态和等级见下表。'
         reference = ''
         if complete and count > 5:
             if category_id == 'VM-CDROM':
@@ -562,22 +594,63 @@ def _build_document(report, context, view) -> dict:
     certificates=legacy.get('certificates') or {}
     cert_data=([certificates['vcenter']] if certificates.get('vcenter') else [])+list(certificates.get('hosts') or [])
     cert_data=[v for v in cert_data if v.get('expiry') or _number(v.get('remaining_days')) is not None]
-    cert_rows=[_entry('certificate:'+str(v.get('object_key') or v['name']),v['name'],[v['name'],v.get('expiry'),metric(v.get('remaining_days'),'天'),v.get('date_source')],host_clusters.get(v['name'],''),v['name'],'环境明细',attention=v.get('attention') is True or v.get('expired') is True) for v in cert_data]
-    cert_full=register(_table('certificates','证书完整清单',['名称','到期日','剩余时间','日期来源'],cert_rows))
-    # Customer decision: license information shows assignment/name/version.
-    # Expiry and query diagnostics stay in the original evidence and rules.
+    cert_rows=[_entry('certificate:'+str(v.get('object_key') or v['name']),v['name'],[v['name'],v.get('expiry'),metric(v.get('remaining_days'),'天'),v.get('status'),v.get('date_source')],host_clusters.get(v['name'],''),v['name'],'环境明细',
+        attention=v.get('attention') is True or v.get('expired') is True,status_color=COLORS.get(v.get('risk_level'),INK)) for v in cert_data]
+    cert_full=register(_table('certificates','证书完整清单',['名称','到期日','剩余时间','状态','日期来源'],cert_rows))
+    # Assignment metadata and expiry evidence retain their separate meanings.
     from vstacklens.collection.license_state import verified_state
-    license_rows=[];license_groups=defaultdict(set)
+    license_rows=[];license_groups=defaultdict(set);license_states={}
     for kind in ('vCenter','HostSystem'):
         for a in raw.get(kind) or []:
             if not a.get('object_key'):continue
             s=verified_state(a.get('properties') or {},kind=='HostSystem',str(a.get('object_key') or ''))
+            license_states[kind,str(a['object_key'])]=s
             assigned='已分配' if s.get('assigned') is True else '未分配' if s.get('assigned') is False else ''
             values=[str(s.get('name') or ''),str(s.get('product_version') or ''),assigned]
             if not any(values):continue
             license_rows.append(cell_entry(a,[a.get('object_name',''),'ESXi' if kind=='HostSystem' else 'vCenter',*values],suffix=':license'))
             license_groups[tuple(values)].add((kind,str(a.get('object_key') or '')))
     license_full=register(_table('licenses','授权分配完整清单',['对象','类型','授权名称','版本','分配状态'],license_rows))
+    from vstacklens.reports.license_evidence import report_license_details
+    expiry_rows=report_license_details(report,context)
+    license_evidence=[]
+    license_notes=[]
+    for row in expiry_rows:
+        missing=row['status']=='资料不足'
+        expiry=row.get('observed_expiry_date') or row['expiry_date']
+        days=row['days']
+        if missing:
+            expiry='—' if expiry=='资料不足' else expiry
+            days='—' if days=='资料不足' else days
+            license_state=license_states.get((row['object_type'],row['object_key']),{})
+            if license_state.get('query_status')=='success' and license_state.get('expiration_state')=='unknown':
+                note='资料不足的主机许可信息里没有返回到期时间。' if row['object_type']=='HostSystem' else '资料不足的 vCenter 许可信息里没有返回到期时间。'
+            elif license_state.get('query_status')=='permission_denied':
+                note='当前账号没有取得许可到期信息所需的权限。'
+            else:
+                note='标为资料不足的对象未取得可核实的许可到期时间。'
+            note+='建议在 vCenter 许可管理中核对到期日。'
+            if note not in license_notes:
+                license_notes.append(note)
+        license_evidence.append(_entry('license-expiry:'+row['object_type']+row['object_key'],row['name'],
+            [row['name'],expiry,days,row['status']],status_color=COLORS.get(row['risk_level'],INK)))
+    # All formats retain every object's expiry evidence, including normal vCenter rows.
+    license_expiry=_table('license-expiry-details','授权到期核验',['对象','到期日期','剩余天数','状态'],
+                          license_evidence,role='certificate-evidence',notes=license_notes)
+    license_pdf_summary=None
+    if license_expiry and len(expiry_rows)>10:
+        license_expiry['omit_pdf']=True
+        status_groups=defaultdict(int)
+        for row in expiry_rows:
+            status_groups[row['object_type'],row['status']]+=1
+        summary_rows=[]
+        for (kind,status),total in sorted(status_groups.items()):
+            scope=f'{total} 台 ESXi 主机' if kind=='HostSystem' else f'{total} 个 vCenter'
+            summary_rows.append(_entry('license-summary:'+kind+status,scope,[scope,status]))
+        omission=(f'共 {len(expiry_rows)} 个对象，本页按类型和状态汇总。'
+                  '已省略逐对象名称、到期日期和剩余天数，完整明细见 Word / HTML 报告“授权到期核验”表。')
+        license_pdf_summary=_table('license-expiry-summary','授权到期核验汇总',['对象范围','状态'],
+                                    summary_rows,role='summary',pdf_only=True,notes=[omission,*license_notes])
     saved_status=defaultdict(dict)
     from vstacklens.reports.customer_caliber import approved_result_projection
     for r in approved_result_projection(report,context).get('object_results') or []:
@@ -586,8 +659,11 @@ def _build_document(report, context, view) -> dict:
     safety_columns=[('SSH','VSL-HOST-002'),('ESXi Shell','VSL-HOST-016'),('NTP','VSL-HOST-003')]
     safety_rows=[]
     for a in sorted(hosts,key=lambda r:str(r.get('object_name'))):
-        values=[{'passed':'✓','failed':'×'}.get(saved_status[str(a.get('object_key'))].get(rule),'—') for _,rule in safety_columns]
-        safety_rows.append({**cell_entry(a,[a['object_name'],*values]),'fail_count':values.count('×')})
+        statuses=[saved_status[str(a.get('object_key'))].get(rule) for _,rule in safety_columns]
+        if all(status is None for status in statuses):
+            continue
+        values=[{'passed':'符合基线','failed':'不符合基线','not_applicable':'不适用'}.get(status,'资料不足') for status in statuses]
+        safety_rows.append({**cell_entry(a,[a['object_name'],*values]),'fail_count':statuses.count('failed')})
     safety_candidate=_table('security','主机安全基线完整矩阵',['主机',*[c[0] for c in safety_columns]],safety_rows)
     safety_full=register(safety_candidate) if safety_candidate and len(safety_candidate['headers'])>1 else None
     vsan=legacy.get('vsan') or {}
@@ -620,10 +696,36 @@ def _build_document(report, context, view) -> dict:
     disk_observations=register(_table('vsan-disk-observations','vSAN 磁盘状态明细',['主机','设备','状态','说明'],observed_disks))
 
     env=[]
+    partial = defaultdict(list)
+    for asset in hosts:
+        props = asset.get('properties') or {}
+        if props.get('host_hardware_health_issue_count') is not None:
+            for note in hardware_coverage_notes(props):
+                partial[('主机硬件健康', note)].append(asset['object_name'])
+        if props.get('host_restart_unconfirmed'):
+            partial[('近期重启', REBOOT_UNCONFIRMED)].append(asset['object_name'])
+        for check, count_key, coverage in (
+            ('管理与存储网络上联冗余', 'service_uplink_issue_count', uplink_coverage_note),
+            ('同集群 VMkernel 配置', 'vmkernel_consistency_issue_count', vmkernel_coverage_note),
+        ):
+            if props.get(count_key) is not None and (note := coverage(props)):
+                partial[(check, note)].append(asset['object_name'])
+    if partial:
+        rows = []
+        for (check, note), names in partial.items():
+            rows.append(_entry(check + ':' + note, check, [check, '、'.join(sorted(set(names))), note]))
+        env.append(_table('maintenance-coverage', '主机检查明细', ['检查', '主机', '说明'], rows))
     vc_props=(raw.get('vCenter') or [{}])[0].get('properties') or {}
+    coverage = partition_coverage_notes(vc_props)
+    used = vc_props.get('vc_partition_max_used_percent')
+    if used is not None and vc_props.get('vc_partition_details'):
+        _, values = maintenance_detail('VSL-VC-018', vc_props, used)
+        rows = [_entry('partition:' + value[0], value[0], value) for value in values[:5]]
+        env.append(_table('vc-partition-details', 'vCenter 分区使用率最高的分区',
+                          list(DETAIL_HEADERS['VC-PARTITION']), rows, notes=coverage))
     vc_identity=[f'vCenter：{report.customer_info.vcenter}' if report.customer_info.vcenter else '',
                  f'版本 {vc_props["version"]}' if vc_props.get('version') else '',
-                 f'Build {vc_props["build"]}' if vc_props.get('build') else '',
+                 f'构建号 {vc_props["build"]}' if vc_props.get('build') else '',
                  '连接成功' if vc_props.get('connected') is True else '连接失败' if vc_props.get('connected') is False else '']
     identity=[' · '.join(value for value in vc_identity if value),
               (legacy.get('delivery') or {}).get('scope') or '']
@@ -742,18 +844,24 @@ def _build_document(report, context, view) -> dict:
         sources=list(dict.fromkeys(v.get('date_source') for v in certificates.get('hosts') or [] if v.get('date_source')))
         if sources:
             env.append({'kind':'paragraph','id':'host-cert-source','title':'主机证书日期来源','text':'；'.join(sources)})
+    if cert_rows:
+        env.append(_table('certificate-details','证书明细',cert_full['headers'],cert_rows,role='certificate-evidence',pdf_only=True))
     if license_full:
         groups=sorted(license_groups.items(),key=lambda item:(-len(item[1]),item[0]))
         env.append(_table('licenses','授权分配信息',['授权名称','版本','分配状态','目标数'],[
             _entry('license-group:'+_token(values),'授权信息',[*values,len(keys)]) for values,keys in groups[:5]],role='summary',
             notes=[f'完整列表见 Word / HTML 报告附录 {license_full["letter"]}。']))
+    if license_expiry:
+        env.append(license_expiry)
+    if license_pdf_summary:
+        env.append(license_pdf_summary)
     attention_safety=sorted([r for r in safety_rows if r['fail_count']>0],key=lambda r:(-r['fail_count'],r['name']))
     if safety_full and attention_safety:
         # All-null metric columns are hidden under the higher-priority R1-07.
         cols=[['主机',*[c[0] for c in safety_columns]].index(h) for h in safety_full['headers']]
         chosen=[{**r,'cells':[r['cells'][i] for i in cols]} for r in attention_safety[:10]]
         env.append(_table('security-attention','主机安全基线',safety_full['headers'],chosen,notes=[f'完整列表见 Word / HTML 报告附录 {safety_full["letter"]}。'] if len(attention_safety)>10 else []))
-    elif safety_full and all(r['cells'][1:] and all(v=='✓' for v in r['cells'][1:]) for r in safety_full['rows']):
+    elif safety_full and all(r['cells'][1:] and all(v=='符合基线' for v in r['cells'][1:]) for r in safety_full['rows']):
         env.append({'kind':'paragraph','id':'security-summary','title':'主机安全基线','text':f'{len(safety_rows)} 台主机的已检查安全基线项目均通过。'})
     for key,title in [('top_vcpu','vCPU 配置 Top 5'),('top_capacity','VMDK 配置容量 Top 5'),('top_cpu','CPU 实际用量 Top 5'),('top_memory','内存实际用量 Top 5')]:
         rows=list(legacy.get(key) or [])[:5]
@@ -778,12 +886,17 @@ def _build_document(report, context, view) -> dict:
     health=(view.caliber.get('health') or {}).get('label') or delivery_overview(report)['conclusion']
     if health not in {'危险','关注','存在整改事项','健康','评估受限'}:
         health='评估受限'
+    def affected_text(category):
+        kinds={obj['object_type'] for obj in category['objects']}
+        unit={'HostSystem':'台主机','VirtualMachine':'台虚拟机','ClusterComputeResource':'个集群',
+              'Datastore':'个数据存储','vCenter':'个 vCenter'}.get(next(iter(kinds)) if len(kinds)==1 else '', '个对象')
+        return f"{category['count']} {unit}"
     doc['opening']={'conclusion':health,'problem_text':f'{len(categories)} 类问题、{view.caliber["affected_total"]} 个受影响对象',
-                    'priorities':[{'title':c['title'],'level':c['level'],'objects':c['count']} for c in categories[:5]],
+                    'priorities':[{'title':c['title'],'level':c['level'],'objects':c['count'],'affected_text':affected_text(c)} for c in categories[:5]],
                     'more':f'另有 {len(categories)-5} 类，见问题总览' if len(categories)>5 else '', 'statistics':stats['text']}
     if categories:
         doc['sections'].append({'id':'overview','title':'问题总览','kind':'overview',
-                                'rows':[{'title':c['title'],'level':c['level'],'objects':c['count']} for c in categories],
+                                'rows':[{'title':c['title'],'level':c['level'],'objects':c['count'],'affected_text':affected_text(c)} for c in categories],
                                 'levels':doc['counts']['levels'],
                                 'distribution':{'id':'level-distribution','title':'问题等级分布','kind':'chart','threshold':None,
                                     'axis_max':max(1,len(categories)),
@@ -795,11 +908,12 @@ def _build_document(report, context, view) -> dict:
         doc['sections'].append({'id':'passed','title':'已通过的检查','kind':'checklist',
                                 'items':[{key:value for key,value in item.items() if key!='rule_id'} for item in passed]})
     if env:
-        definitions=[('scale-clusters','资产规模与集群',{'environment-identity','judgment-boundary','saved-comparison','scale','cluster-summary','capacity-note','snapshot-overview'}),
-                     ('host-resources','主机与资源',{'cpu_pct','memory_pct','memory_allocation_pct','hardware-attention'}),
+        definitions=[('scale-clusters','资产规模与集群',{'environment-identity','judgment-boundary','saved-comparison','scale','cluster-summary','capacity-note','snapshot-overview','vc-partition-details'}),
+                     ('host-resources','主机与资源',{'cpu_pct','memory_pct','memory_allocation_pct','hardware-attention','maintenance-coverage'}),
                      ('storage','数据存储与 vSAN' if known_vsan else '数据存储',{'storage-ranking','vsan','vsan-checked','disk-attention','vsan-object-attention','vsan-disk-attention'}),
                      ('network','网络',{'network','network-summary','network-health','link-attention'}),
-                     ('security-certificates','安全与证书',{'certificate-attention','cert-summary','vc-cert','host-cert-source','licenses','security-attention','security-summary'}),
+                     ('security-certificates','安全与证书',{'certificate-attention','certificate-details','cert-summary','vc-cert','host-cert-source','security-attention','security-summary'}),
+                     ('licenses','授权',{'licenses','license-expiry-details','license-expiry-summary'}),
                      ('resource-top','资源 Top 5',{'top_vcpu','top_capacity','top_cpu','top_memory'})]
         groups=[{'id':key,'title':title,'blocks':[n for n in env if n and n['id'] in ids]}
                 for key,title,ids in definitions]

@@ -35,7 +35,8 @@ def local_time(value, *, compact=False):
         return str(value)
 
 def ui_text(value):
-    text = str(value or "")
+    from vstacklens.reports.customer_names import hide_rule_ids
+    text = hide_rule_ids(value)
     text = _DATE.sub(lambda m: local_time(m.group()) if "T" in m.group() or len(m.group()) > 16 else m.group(), text)
     return _NAME.sub(lambda m: m.group() if m.group() == "ESXi" and text[m.end():].startswith(" 主机") else NAMES[m.group()], text)
 
@@ -73,11 +74,15 @@ def task_numbers(db_path):
 
 def current_sentence(item):
     """Present supplied evidence; never infer a missing value or a threshold."""
+    from vstacklens.reports.customer_names import customer_issue_name
     current, expected = str(item.current_observed or "").strip(), str(item.expected_state or "").strip()
     unknown = {"", "未记录", "—", "None", "按健康评估基线执行"}
-    title = ui_text(item.rule_name or item.title)
+    title = ui_text(customer_issue_name(item.rule_id, item.rule_name or item.title, prefer_check_name=True))
     if current in unknown:
         return f"{title}：尚无可展示的当前值。"
+    if item.rule_id in {"VSL-CL-001", "VSL-CL-003", "VSL-HOST-002", "VSL-HOST-016"}:
+        current = {"是": "已启用", "否": "未启用"}.get(current, current)
+        expected = {"是": "启用", "否": "关闭"}.get(expected, expected)
     if current.lower() in {"true", "false"}:
         current = "已启用" if current.lower() == "true" else "未启用"
     if expected.lower() in {"true", "false"}:

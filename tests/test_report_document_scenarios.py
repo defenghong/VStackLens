@@ -3,14 +3,11 @@ from pathlib import Path
 import json,os,subprocess
 import pytest
 
-from report_document_checks import NAMES, render_case, model_assertions, forbidden_hits, generator
+from report_document_checks import NAMES, render_case, model_assertions, forbidden_hits
 
 
 @pytest.fixture(scope='session',params=NAMES)
 def scenario_bundle(request,tmp_path_factory):
-    if request.param=='frozen':
-        loader=Path(os.environ.get('VSTACKLENS_FROZEN_REPORT_LOADER',r'private-source-not-distributed.py'))
-        if not loader.exists():pytest.skip('Local frozen customer source is not bundled with portable fixtures')
     reuse=os.environ.get('VSTACKLENS_QA_INPUT_REUSE')
     input_root=Path(reuse)/('document-'+request.param+'0')/'scenario-input' if reuse else None
     replay=os.environ.get('VSTACKLENS_LAYOUT_FACT_REPLAY')
@@ -27,6 +24,13 @@ def scenario_bundle(request,tmp_path_factory):
 
 def test_six_scenario_artifacts_keep_counts_and_complete_appendices(scenario_bundle):
     model_assertions(scenario_bundle)
+    if scenario_bundle["result"]["name"] == "large":
+        from report_document_checks import compact
+
+        pdf_text = compact(scenario_bundle["result"]["pdf"]["text"])
+        checklist = next(section for section in scenario_bundle["document"]["sections"] if section["kind"] == "checklist")
+        missing = [item["label"] for item in checklist["items"] if compact(item["label"]) not in pdf_text]
+        assert not missing, missing
 
 
 def test_display_axes_stay_sorted_and_on_one_line(scenario_bundle):
@@ -74,7 +78,7 @@ def test_six_scenario_body_fields_are_present_in_pdf_and_word(scenario_bundle):
 
 def test_six_scenario_browser_search_filters_and_responsiveness(scenario_bundle):
     root=scenario_bundle['root']
-    runtime=Path(os.environ.get('VSTACKLENS_TEST_NODE',r'C:\Users\Public\.cache\codex-runtimes\codex-primary-runtime\dependencies\node'))
+    runtime=Path(os.environ.get('VSTACKLENS_TEST_NODE',r'<本机路径>'))
     node=runtime/'bin/node.exe'
     if not node.is_file():pytest.skip('Bundled offline browser runtime is not available')
     env=os.environ.copy();env['NODE_PATH']=str(runtime/'node_modules')

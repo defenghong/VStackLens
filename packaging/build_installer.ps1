@@ -14,7 +14,7 @@ $ErrorActionPreference = "Stop"
 $ProjectRoot = Resolve-Path (Join-Path $PSScriptRoot "..")
 $DesktopBuildScript = Join-Path $ProjectRoot "packaging\build_desktop.ps1"
 $InstallerSpec = Join-Path $ProjectRoot "packaging\inno\vstacklens.iss"
-$ExpectedInstaller = Join-Path $ProjectRoot "dist\installer\VStackLens-Setup-0.2.8.exe"
+$ExpectedInstaller = Join-Path $ProjectRoot "dist\installer\VStackLens-Setup-0.3.2.exe"
 
 function Resolve-Iscc {
     param([string]$ExplicitPath)

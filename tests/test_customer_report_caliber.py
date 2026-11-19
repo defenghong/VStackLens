@@ -157,10 +157,23 @@ def test_invalid_capacity_observation_is_never_a_pass(value):
     assert result["health"]["label"] == "旧口径"
 
 
+_LEGACY_VSAN_LEVELS = {
+    "VSAN-CLUSTER-HEALTH": "P1", "VSAN-DISK": "P1", "VSAN-OBJECT-HEALTH": "P1", "VSAN-OBJECT-VMDK": "P1",
+    "VSAN-RESYNC": "P1", "VSAN-NETWORK": "P1", "VSAN-CAPACITY": "P2", "VSAN-POLICY": "P2",
+}
+
+
+def _legacy_vsan_bridge_snapshot():
+    from vstacklens.reports.rule_provenance import capture_rule
+    return capture_rule({"rule_id": "VSL-DS-020", "rule_version": "1.0.0",
+                         "severity_policy": {"type": "fixed", "default_level": "P3",
+                                             "derived_category_levels": _LEGACY_VSAN_LEVELS}}, {})
+
+
 def _bridge_report(summary):
     from vstacklens.reports.report_model import CustomerInfo, EnvironmentSummary, FindingItem, HealthScore, ReportData, ReportInfo, RiskSummary
 
-    _, derived, _ = ReportContextBuilder()._vsan_report_semantics(summary)
+    _, derived, _ = ReportContextBuilder()._vsan_report_semantics(summary, bridge_snapshot=_legacy_vsan_bridge_snapshot())
     bridge = row("VSL-DS-020", "Datastore", "vsan-store", current_value=1,
                  rule_name="vSAN storage health", title="vSAN 存储健康存在异常", status="open",
                  result_status="not_applicable" if summary["status"] == "not_applicable" else "failed")
@@ -212,33 +225,32 @@ def test_not_applicable_vsan_bridge_is_absent_from_reports_and_main_numbers(tmp_
     assert report.customer_caliber["counts"] == {"P1": 0, "P2": 0, "P3": 0, "P4": 0}
 
 
-@pytest.mark.parametrize("category_id,level", [
-    ("VSAN-CLUSTER-HEALTH", "P1"), ("VSAN-DISK", "P1"),
-    ("VSAN-OBJECT-HEALTH", "P1"), ("VSAN-OBJECT-VMDK", "P1"),
-    ("VSAN-RESYNC", "P1"), ("VSAN-NETWORK", "P1"),
-    ("VSAN-CAPACITY", "P2"), ("VSAN-POLICY", "P2"),
-])
-def test_eight_vsan_priorities_come_from_bridge_yaml(category_id, level):
+@pytest.mark.parametrize("category_id,level", _LEGACY_VSAN_LEVELS.items())
+def test_saved_vsan_bridge_grades_use_the_recorded_policy(category_id, level):
     from vstacklens.reports.category_mapping import CATEGORY_DEFINITIONS
-    from vstacklens.reports.customer_caliber import rule_grade, yaml_rules
-    from vstacklens.rules.schema_validator import SchemaValidator
+    from vstacklens.reports.customer_caliber import rule_grade
 
-    raw = yaml_rules()["VSL-DS-020"]
-    validated = SchemaValidator().validate_rule(raw)
-    assert validated.severity_policy.derived_category_levels[category_id] == level
-    assert ReportContextBuilder._yaml_bridge_grade(category_id) == level
+    snapshot = _legacy_vsan_bridge_snapshot()
+    assert ReportContextBuilder._yaml_bridge_grade(category_id, snapshot) == level
     rule_id = CATEGORY_DEFINITIONS[category_id].source_rule_ids[0]
-    from vstacklens.reports.rule_provenance import capture_rule
-    params = {name: item.get("default") for name, item in raw.get("parameters", {}).items()}
-    assert rule_grade({"rule_id": rule_id, "risk_level": None, "grade_source_rule_id": "VSL-DS-020", "rule_snapshot": capture_rule(raw, params)}) == level
-    assert rule_grade({"rule_id": rule_id, "risk_level": "P3", "grade_source_rule_id": "VSL-DS-020"}) == "P3"
+    item = {"rule_id": rule_id, "grade_source_rule_id": "VSL-DS-020", "rule_snapshot": snapshot}
+    assert rule_grade(item) == level
+    assert rule_grade({**item, "risk_level": "P3"}) == "P3"
+
+
+def test_current_vsan_bridge_only_keeps_the_separate_storage_policy_grade():
+    from vstacklens.reports.customer_caliber import yaml_rules
+
+    current = yaml_rules()["VSL-DS-020"]["severity_policy"]["derived_category_levels"]
+    assert current == {"VSAN-POLICY": "P2"}
 
 
 def test_single_rule_keeps_specific_title_multiple_rules_use_category_title():
     single = calculate([row("VSL-CL-001", "ClusterComputeResource", "cluster")], asset_total=1)
     assert single["categories"][0]["title"] == "集群 HA 未启用"
     two_objects = calculate([row("VSL-HOST-002", "HostSystem", key) for key in ("host1", "host2")], asset_total=2)
-    assert two_objects["categories"][0]["title"] == "ESXi 主机 SSH 服务已开启"
+    from vstacklens.reports.customer_caliber import yaml_rules
+    assert two_objects["categories"][0]["title"] == yaml_rules()["VSL-HOST-002"]["report_fields"]["title_zh"]
     merged = calculate([row(rule, "HostSystem", "host") for rule in ("VSL-HOST-002", "VSL-HOST-016")], asset_total=1)
     assert merged["categories"][0]["title"] == "ESXi 高权限管理服务开启"
     assert merged["problem_count"] == two_objects["problem_count"] == 1

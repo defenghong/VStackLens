@@ -63,6 +63,7 @@ def _host_resource_raw(cpu_ratio: float | None, memory_ratio: float | None) -> d
                 "object_name": "esxi-01",
                 "object_path": "vc/esxi-01",
                 "properties": {
+                    "connection_state": "connected",
                     "host_resource_overcommit": bool(
                         (cpu_ratio is not None and cpu_ratio >= 4.0)
                         or (memory_ratio is not None and memory_ratio >= 1.5)
@@ -168,6 +169,7 @@ def test_cpu_ready_customer_display_formatting_does_not_change_rule_semantics() 
                 "properties": {
                     "power_state": "poweredOn",
                     "cpu_ready_percent": 13.19,
+                    "vcpu_count": 8,
                 },
             }
         ]
@@ -182,8 +184,8 @@ def test_cpu_ready_customer_display_formatting_does_not_change_rule_semantics() 
     assert result["expected_value"] == "< 5"
     assert result["evidence"]["current_value"] == 13.19
     assert result["evidence"]["expected_value"] == "< 5"
-    assert result["evidence"]["observed_detail"] == {"current_value": 13.19}
-    assert result["evidence"]["expected_detail"] == {"expected_value": "< 5"}
+    assert result["evidence"]["observed_detail"] == {"cpu_ready_percent": 13.19, "vcpu_count": 8}
+    assert result["evidence"]["expected_detail"] == {"expected_policy": "平均每个 vCPU 就绪率低于 5%。"}
 
 
 def test_healcheck_backfill_rules_trigger_with_collected_fields() -> None:
@@ -215,6 +217,7 @@ def test_healcheck_backfill_rules_trigger_with_collected_fields() -> None:
                     "host_power_policy": "Balanced",
                     "host_power_policy_high_performance": False,
                     "power_policy_collector_source": "host.config.powerSystemInfo.currentPolicy",
+                    "connection_state": "connected",
                     "host_resource_overcommit": True,
                     "host_pcpu_count": 16,
                     "host_memory_capacity_mb": 65536,

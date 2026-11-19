@@ -42,8 +42,6 @@ def from_snapshot(model) -> dict:
 
 def load_run(db_path: Path, run_id: str) -> dict:
     """Never migrate, checkpoint, update scores, or overwrite historical files."""
-    from vstacklens.reports.context_builder import ReportContextBuilder
-    from vstacklens.reports.report_model import ReportData, ReportDataFactory
     db = Path(db_path)
     if not db.exists() or not run_id:
         return legacy_summary()
@@ -51,9 +49,35 @@ def load_run(db_path: Path, run_id: str) -> dict:
         with sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True) as conn:
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA query_only=ON")
+            snapshots = conn.execute("SELECT file_path FROM reports WHERE run_id=? AND report_type='json' AND report_status='success'", (run_id,)).fetchall()
+            if not any(Path(row['file_path'] or '').is_file() for row in snapshots):
+                # A missing internal snapshot otherwise makes each history
+                # query scan every task's rule results repeatedly.  Use a
+                # private in-memory table for this run only; the attached
+                # database remains read-only and no persistent schema changes.
+                try:
+                    return _load_run_from_memory_slice(db, run_id)
+                except (sqlite3.Error, OSError, ValueError, TypeError):
+                    # Old schemas or a temporary-memory failure retain the
+                    # original read-only reconstruction path.
+                    pass
             return load_connection(conn, run_id)
     except (sqlite3.Error, ValueError, OSError, TypeError):
         return legacy_summary()
+
+
+def _load_run_from_memory_slice(db: Path, run_id: str) -> dict:
+    """Rebuild from a transactionally consistent, disposable single-run slice."""
+    uri = db.resolve().as_uri() + "?mode=ro"
+    with sqlite3.connect(':memory:', uri=True) as conn:
+        conn.row_factory = sqlite3.Row
+        conn.execute('PRAGMA temp_store=MEMORY')
+        conn.execute('ATTACH DATABASE ? AS source', (uri,))
+        conn.execute('BEGIN')
+        conn.execute('CREATE TEMP TABLE rule_results AS SELECT * FROM source.rule_results WHERE run_id=?', (run_id,))
+        conn.execute('CREATE INDEX temp.vsl_run_status ON rule_results(run_id, result_status)')
+        conn.execute('PRAGMA query_only=ON')
+        return load_connection(conn, run_id)
 
 
 def load_connection(conn: sqlite3.Connection, run_id: str) -> dict:
@@ -80,6 +104,8 @@ def load_connection(conn: sqlite3.Connection, run_id: str) -> dict:
     rows = conn.execute("SELECT COUNT(*) FROM rule_results WHERE run_id=?", (run_id,)).fetchone()[0]
     assets = conn.execute("SELECT COUNT(*) FROM inventory_objects WHERE run_id=?", (run_id,)).fetchone()[0]
     if rows and assets:
-        context = ReportContextBuilder().build(conn, run_id, include_history=False)
-        return ReportDataFactory().from_context(context).customer_caliber
+        import threading
+        context = ReportContextBuilder().build(conn, run_id, include_history=False,
+            yield_for_ui=threading.current_thread() is not threading.main_thread())
+        return ReportDataFactory().from_context(context, build_customer_view=False).customer_caliber
     return legacy_summary(cached)

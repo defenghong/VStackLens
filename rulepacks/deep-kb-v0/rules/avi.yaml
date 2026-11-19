@@ -1,0 +1,121 @@
+# 知识规则表 v0 —— AVI（子代理 C 编写，2026-11-07）
+# 已定口径：AVI 原生事件不定级、单列、不计数，本文件全部是说明型规则（levels: []）。
+# match.alarm_names 放 AVI 的 event_id（全大写）。注意：采集端 products/avi.py 第 533-539 行从 /api/alert 只保留
+# uuid、name、obj_uuid、obj_name、level、state、summary、reason、timestamp（字段清单也见第 142 行），没有 event_id；
+# name 是告警实例名（如 System-Controller-Alert-...），不是事件名。要让本文件生效，需要采集端补存告警里 events[].event_id，
+# 或加载器在 summary/reason 文本里按整词查找这些 event_id。两种都要改 VStackLens 代码，已在 C-报告.md 提出。
+
+- id: KB-AVI-001
+  title: AVI 服务引擎宕机
+  domain: avi
+  class: A
+  sources:
+    - avi_event
+  match:
+    alarm_names:
+      - SE_DOWN
+  group_by: object
+  evaluator: presence
+  params: {}
+  levels: []
+  exclude: []
+  meaning: 服务引擎被控制器标记为宕机，原因多为引擎进程崩溃。承载在它上面的虚拟服务会切到其他引擎，没有冗余时业务直接中断。
+  advice: 看事件里的失败原因；原因是引擎进程失败的，收集引擎日志和崩溃文件，核对当前版本是否有已知缺陷（30.2.1 的流量日志字段问题、22.1.3/22.1.4 的空字符串组问题、给 SNI 父虚拟服务端口设四层覆盖），按修复版本升级或改配置。
+  kb: [374001, 374128, 374721]
+  versions: ""
+  fixed_in: ""
+  verified: true
+  note: "空字符串组导致的崩溃在 22.1.6-2p4、30.1.1、30.2.1 修复；30.2.1 流量日志字段导致的崩溃需按发行说明里的修复版本升级。GCP 上的同类问题与本地环境无关，未收。"
+  overlap: ""
+
+- id: KB-AVI-002
+  title: AVI 虚拟服务中断
+  domain: avi
+  class: A
+  sources:
+    - avi_event
+  match:
+    alarm_names:
+      - VS_DOWN
+  group_by: object
+  evaluator: presence
+  params: {}
+  levels: []
+  exclude: []
+  meaning: 虚拟服务变为不可用，常见原因是后端服务器健康检查全部失败或网络问题。多引擎横向扩展、连接数很大的虚拟服务在高峰期抖动时，还会连带引发引擎的 BGP 抖动和流量突增。
+  advice: 先看后端池成员的健康检查结果和后端服务器负载；对高连接数的关键虚拟服务配置中断告警；BGP/BFD 计时器设得过紧的，适当放宽。
+  kb: [392744]
+  versions: ""
+  fixed_in: ""
+  verified: true
+  note: ""
+  overlap: ""
+
+- id: KB-AVI-003
+  title: AVI 控制器服务故障
+  domain: avi
+  class: A
+  sources:
+    - avi_event
+  match:
+    alarm_names:
+      - CONTROLLER_SERVICE_FAILURE
+  group_by: object
+  evaluator: presence
+  params: {}
+  levels: []
+  exclude: []
+  meaning: 控制器上某个服务进程失败或被重启。常见于控制器内存超过 85% 后被内存保护机制重启，或集群主节点切换时个别服务崩溃。
+  advice: 看事件里是哪个服务、发生频率；查控制器内存使用率，22.1.x 上缓存内存统计偏高属已知问题；集群主节点切换后安全管理服务崩溃的，升级到 30.2.3、31.1.1、31.2.1 或更新版本。
+  kb: [369460, 394923, 403510]
+  versions: ""
+  fixed_in: ""
+  verified: true
+  note: "22.1.x 内存统计问题的修复版本见 KB（22.1.3/22.1.4/22.1.5 的补丁版本及 30.1.1）。告警全部失效、事件延迟的问题在 30.2.4、31.1.2、31.2.1 修复。"
+  overlap: ""
+
+- id: KB-AVI-004
+  title: AVI 服务引擎网卡发送卡住
+  domain: avi
+  class: A
+  sources:
+    - avi_event
+  match:
+    alarm_names:
+      - SE_VNIC_TX_QUEUE_STALL
+  group_by: object
+  evaluator: presence
+  params: {}
+  levels: []
+  exclude: []
+  meaning: 服务引擎某块虚拟网卡的发送队列卡住。一小时内出现 3 次及以上，引擎会自动重启，表现为引擎周期性重启、业务闪断。
+  advice: 核对承载服务引擎的主机网卡型号、驱动和固件是否与当前 AVI 版本兼容；临时可调高引擎组里队列卡住后重启的次数门限，避免频繁重启，根本上要处理底层网卡兼容性。
+  kb: [391420]
+  versions: ""
+  fixed_in: ""
+  verified: true
+  note: ""
+  overlap: ""
+
+- id: KB-AVI-005
+  title: AVI 云连接器访问 vCenter 失败
+  domain: avi
+  class: A
+  sources:
+    - avi_event
+  match:
+    alarm_names:
+      - VCENTER_ACCESS_FAIL
+  group_by: object
+  evaluator: presence
+  params: {}
+  levels: []
+  exclude: []
+  meaning: AVI 的云连接器访问 vCenter 失败，云状态变为红色，提示没有有效的 vCenter 配置。
+  advice: 检查云配置里的 vCenter 地址、账号是否有效；配置里引用的内容库在 vCenter 里是否还存在，被删了要重新指定。
+  kb: [381776]
+  versions: AVI 22.1.x、30.1.x、30.2.x
+  fixed_in: ""
+  verified: true
+  note: ""
+  overlap: ""

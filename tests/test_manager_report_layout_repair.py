@@ -23,11 +23,14 @@ def long_report():
     target = TargetRef("layout-nsx", "nsx", "offline-customer", "offline-site", "离线 Manager", "192.0.2.110")
     module = new_module(target)
     mark_management_scope(module)
-    module["checks"] = [make_check("nsx.version", "版本", "normal", values={"version": "4.2.3"},
-        sources=[make_source("/offline/version", version_basis="离线合成样本")], verification="offline_sample")]
     advice = "SYSLOG-BEGIN " + "Review the current Manager logging configuration and preserve the source evidence. " * 24 + " SYSLOG-END"
-    module["native_alerts"] = [{"status": "OPEN", "severity": "MEDIUM", "object_name": "layout-object",
-        "description": "Remote logging requires review", "recommendation": advice}]
+    # Explicitly saved check advice remains a long customer cell. Native alarm
+    # descriptions/recommendations now belong only to the engineering attachment.
+    source = make_source("/offline/version", version_basis="离线合成样本")
+    module["checks"] = [make_check("nsx.version", "版本", "normal", values={"version": "4.2.3"},
+                                   sources=[source], verification="offline_sample"),
+        make_check("nsx.cluster", "管理配置复核", "attention", values={"cluster": {"state": "STABLE"}},
+                   sources=[source], verification="offline_sample", object_name='layout-object', recommendation=advice)]
     report = build_integrated_report("layout-only", [target], [finish_module(module)], "管理报告长建议离线核对")
     return report, advice
 

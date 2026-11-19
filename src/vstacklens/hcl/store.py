@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import sqlite3
@@ -11,6 +12,13 @@ from vstacklens.core.time import utc_now_iso
 
 from .models import DataVersionMeta
 from .sources import JsonHclDataSource
+
+
+_LATEST_VERSION_ORDER = " ORDER BY created_at DESC, rowid DESC LIMIT 1"
+_LATEST_DEVICE_VERSION = (
+    "d.data_version_id = (SELECT data_version_id FROM hcl_data_versions WHERE source = d.source"
+    + _LATEST_VERSION_ORDER + ")"
+)
 
 
 class HclDataSource(Protocol):
@@ -38,7 +46,9 @@ class HclStore:
         version_id = metadata.data_version_id or f"hclver-{inferred_source}-{metadata.checksum_sha256[:24]}"
         downloaded = metadata.downloaded_at
         self.conn.execute(
-            "INSERT OR REPLACE INTO hcl_data_versions (data_version_id, source_url, downloaded_at, json_updated_time, total_count, checksum_sha256, supported_releases_json, source, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT OR IGNORE INTO hcl_data_versions "
+            "(data_version_id, source_url, downloaded_at, json_updated_time, total_count, checksum_sha256, "
+            "supported_releases_json, source, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (version_id, metadata.source_url, downloaded, metadata.json_updated_time, metadata.total_count, metadata.checksum_sha256, json.dumps(metadata.supported_releases), inferred_source, now),
         )
         if inferred_source == "vcg":
@@ -53,7 +63,12 @@ class HclStore:
         data = payload.get("data") or {}
         total = int(payload.get("totalCount") or sum(len(value) for value in data.values() if isinstance(value, list)))
         metadata = payload.get("metadata") if isinstance(payload.get("metadata"), dict) else {}
-        return DataVersionMeta(source=source, source_url="unknown", downloaded_at=now, checksum_sha256="", json_updated_time=payload.get("jsonUpdatedTime") or metadata.get("jsonUpdatedTime"), total_count=total, supported_releases=[str(value) for value in releases if value])
+        checksum = hashlib.sha256(json.dumps(dict(payload), sort_keys=True).encode("utf-8")).hexdigest()
+        return DataVersionMeta(
+            source=source, source_url="unknown", downloaded_at=now, checksum_sha256=checksum,
+            json_updated_time=payload.get("jsonUpdatedTime") or metadata.get("jsonUpdatedTime"),
+            total_count=total, supported_releases=[str(value) for value in releases if value],
+        )
 
     def _ingest_vsan(self, payload: Mapping[str, Any], version_id: str, now: str) -> None:
         for category, records in (payload.get("data") or {}).items():
@@ -122,13 +137,8 @@ class HclStore:
             )
 
     def supported_releases(self, *, source: str | None = None) -> list[str]:
-        sql = "SELECT supported_releases_json FROM hcl_data_versions"
-        params: list[Any] = []
-        if source:
-            sql += " WHERE source = ?"
-            params.append(source)
-        row = self.conn.execute(sql + " ORDER BY created_at DESC LIMIT 1", params).fetchone()
-        return list(json.loads(row[0] or "[]")) if row else []
+        version = self.latest_data_version(source=source)
+        return list(json.loads(version["supported_releases_json"] or "[]")) if version else []
 
     def get_device(self, quadruple: tuple[str, str, str, str] | None = None, *, model: str | None = None, category: str | None = None, source: str | None = None) -> list[sqlite3.Row]:
         clauses: list[str] = []
@@ -144,14 +154,14 @@ class HclStore:
             clauses.append("model_normalized <> ''")
         if not clauses:
             raise ValueError("quadruple or model is required")
-        sql = "SELECT * FROM hcl_devices WHERE (" + " AND ".join(clauses) + ")"
+        sql = "SELECT d.* FROM hcl_devices AS d WHERE " + " AND ".join([*clauses, _LATEST_DEVICE_VERSION])
         if category:
             sql += " AND category = ?"
             params.append(category)
         if source:
             sql += " AND source = ?"
             params.append(source)
-        rows = self.conn.execute(sql + " ORDER BY rowid", params).fetchall()
+        rows = self.conn.execute(sql + " ORDER BY d.rowid", params).fetchall()
         return rows if model is None else [row for row in rows if normalized in row["model_normalized"]]
 
     def release_rows(self, hcl_device_id: str, release: str) -> list[sqlite3.Row]:
@@ -168,7 +178,10 @@ class HclStore:
         normalized = _normalize_model(smbios_model)
         if not normalized:
             return []
-        rows = self.conn.execute("SELECT * FROM hcl_devices WHERE category = 'server' AND source = ?", (source,)).fetchall()
+        rows = self.conn.execute(
+            "SELECT d.* FROM hcl_devices AS d WHERE category = 'server' AND source = ? AND " + _LATEST_DEVICE_VERSION,
+            (source,),
+        ).fetchall()
         return [
             row for row in rows
             if normalized == _normalize_model(row["model"])
@@ -177,7 +190,9 @@ class HclStore:
 
     def latest_data_version(self, *, source: str | None = None) -> sqlite3.Row | None:
         sql = "SELECT * FROM hcl_data_versions"
-        return self.conn.execute(sql + (" WHERE source = ?" if source else "") + " ORDER BY created_at DESC LIMIT 1", (source,) if source else ()).fetchone()
+        return self.conn.execute(
+            sql + (" WHERE source = ?" if source else "") + _LATEST_VERSION_ORDER, (source,) if source else (),
+        ).fetchone()
 
 
 def _normalize_model(value: Any) -> str:

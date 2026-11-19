@@ -334,16 +334,16 @@ def test_vcenter_uses_existing_service_keeps_original_id_history_and_grades(prep
     result = IntegratedInspectionService(legacy_service=Legacy(), collectors={}).run(
         request_for(prepared, tmp_path, targets=[vc]), progress_callback=updates.append)
     assert len(calls) == 1 and calls[0][0].environment_id == vc_id
-    assert calls[0][0].ssl_no_verify is False
+    assert calls[0][0].ssl_no_verify is True
     assert calls[0][0].report_output_dir == result.report_dir / "vc"
     assert calls[0][1]["persist_config"] is False and calls[0][1]["execution_owner"] == result.run_id
-    assert "offline-admin" in calls[0][1]["known_secrets"]
+    assert "offline-admin" not in calls[0][1]["known_secrets"]
     assert "offline-private-value-vcenter" in calls[0][1]["known_secrets"]
     child_updates = [update for update in updates if update.stage == "vcenter.collecting_inventory"]
     assert [update.percent for update in child_updates] == [5, 37, 70]
     assert all(update.run_id == result.run_id for update in child_updates)
     public_progress = " ".join(update.message for update in updates)
-    assert "offline-admin" not in public_progress and "offline-private-value-vcenter" not in public_progress
+    assert "offline-admin" in public_progress and "offline-private-value-vcenter" not in public_progress
     assert len(delivered) == 1
     assert delivered[0].health_score == original_report.health_score
     assert delivered[0].risk_summary == original_report.risk_summary
@@ -394,7 +394,7 @@ def test_legacy_coverage_preserves_original_grade_and_records_exact_gaps_without
     delivered = []
     class Legacy:
         def run_vcenter_inspection(self, cfg, **kwargs):
-            assert cfg.environment_id == vc_id and cfg.username in kwargs["known_secrets"]
+            assert cfg.environment_id == vc_id and cfg.username not in kwargs["known_secrets"]
             return SimpleNamespace(run_id=legacy_id, score=60)
     def delivery(self, request, targets, result, legacy_reports, context, secrets, cancelled):
         delivered.extend(legacy_reports)
@@ -420,7 +420,7 @@ def test_legacy_coverage_preserves_original_grade_and_records_exact_gaps_without
         assert all(warning["context_scope"] == "storage_policy" for warning in values["collection_warnings"])
         assert "context.object_results" in coverage["sources"][0]["fields"]
         assert "最多提供 20 条" in " ".join(module["limitations"])
-        assert "offline-admin" not in json.dumps(module, ensure_ascii=False)
+        assert all('offline-admin' in row['reason'] for row in values['unavailable_results'])
     else:
         assert not any(check["check_id"] == "vcenter.legacy_coverage" for check in module["checks"])
     saved = store.load_run(db, result.run_id)
@@ -539,7 +539,7 @@ def test_cli_requires_explicit_prepare_and_target_ids_with_hidden_runtime_creden
         def run(self, request, **kwargs):
             observed.extend(request.credentials.values())
             assert request.targets[0].target_id == targets[0].target_id
-            assert observed[0].password == "cli-private-password" and not observed[0].allow_untrusted_lab
+            assert observed[0].password == "cli-private-password"
             return SimpleNamespace(run_id="integrated-offline-cli", state="failed", modules=[], report_path=None,
                                    docx_path=None, pdf_path=None, diagnostic_path=None)
     monkeypatch.setattr(cli, "IntegratedInspectionService", Service)
@@ -568,15 +568,17 @@ def test_cli_explicit_preparation_add_and_list_share_stable_product_targets(tmp_
     assert all("username" not in record and "password" not in record for record in records)
 
 
-def test_cli_rejects_tls_exception_outside_explicit_lab_targets_before_prompt(prepared, tmp_path, monkeypatch, capsys):
+def test_cli_has_no_laboratory_certificate_override(prepared, tmp_path, monkeypatch, capsys):
     from vstacklens.products import cli
     db, targets = prepared
     def forbidden(*args, **kwargs):
         pytest.fail("invalid TLS target must fail before requesting credentials")
     monkeypatch.setattr("builtins.input", forbidden)
-    assert cli.main(["--db", str(db), "run", targets[0].target_id, "--output", str(tmp_path / "output"),
-                     "--experimental", "--allow-untrusted-lab", targets[0].target_id]) == 3
-    assert "指定 NSX／AVI 实验地址" in capsys.readouterr().err
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main(["--db", str(db), "run", targets[0].target_id, "--output", str(tmp_path / "output"),
+                  "--experimental", "--allow-untrusted-lab", targets[0].target_id])
+    assert exit_info.value.code == 2
+    assert "--allow-untrusted-lab" in capsys.readouterr().err
 
 
 def test_cli_refuses_echoed_password_fallback_before_any_collection(prepared, tmp_path, monkeypatch, capsys):

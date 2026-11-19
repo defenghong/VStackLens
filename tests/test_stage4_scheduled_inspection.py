@@ -229,8 +229,9 @@ def test_weekly_timezone_dst_gap_and_fold_have_one_future_slot():
 def test_schema_backup_and_restoration_before_creation(setup, tmp_path):
     _, _, settings, _, _, _ = setup
     ScheduleStore(settings.db_path)
-    backups = list(settings.db_path.parent.glob("*.before-stage4-schedules-*.bak"))
-    assert backups and backups[0].with_name(backups[0].name + ".restore-verified").exists()
+    backups = list(settings.db_path.parent.glob("*.before-migration.bak"))
+    assert len(backups) == 1
+    assert not list(settings.db_path.parent.glob('*.restore-verified'))
     restored = restore_history_backup(backups[0], tmp_path / "again-restored.db")
     with sqlite3.connect(restored) as conn:
         assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
@@ -240,8 +241,8 @@ def test_schema_backup_and_restoration_before_creation(setup, tmp_path):
 
 def test_restore_failure_stops_schedule_schema_migration(setup, monkeypatch):
     _, _, settings, _, _, _ = setup
-    import vstacklens.deep.backup as backup
-    monkeypatch.setattr(backup, "restore_history_backup", lambda *args: (_ for _ in ()).throw(OSError("offline restore failure")))
+    import vstacklens.db.maintenance as backup
+    monkeypatch.setattr(backup, "restore_backup", lambda *args: (_ for _ in ()).throw(OSError("offline restore failure")))
     with pytest.raises(OSError): ScheduleStore(settings.db_path)
     with closing(connect(settings.db_path)) as conn:
         assert not conn.execute("SELECT name FROM sqlite_master WHERE name='inspection_schedules'").fetchone()
@@ -298,12 +299,15 @@ def test_exit_cleanup_still_clears_private_copies_when_metadata_write_fails(sche
 
 
 @pytest.mark.parametrize("mode,expected", [("connection", "partial_failed"), ("no_identity", "partial_failed"), ("partial", "partial_failed")])
-def test_failed_target_preserves_independent_results_and_continues(scheduled, mode, expected):
+def test_failed_target_preserves_independent_results_and_continues(scheduled, mode, expected, caplog, monkeypatch):
+    import logging
+    monkeypatch.setattr(logging.getLogger('vstacklens'), 'propagate', True)
     service, plan, _, _, _, _, _, controls = scheduled
     controls["behaviors"]["192.0.2.10"] = mode
     trigger = authorize_due(scheduled); result = service.run_trigger(trigger)
     assert result["items"][1]["state"] == "completed"
     assert service.store.occurrences(plan["schedule_id"])[0]["state"] == expected
+    assert "计划巡检未完成" in caplog.text
     assert not service.batch._credentials
 
 

@@ -18,7 +18,8 @@ class VCenterRestReadClient:
         self.port = int(port)
         self.timeout = float(timeout)
         self._session_id: str | None = None
-        self._ssl_context = ssl.create_default_context() if ssl_verify else ssl._create_unverified_context()  # noqa: SLF001
+        from vstacklens.collection import tls_policy
+        self._ssl_context = tls_policy.create_ssl_context()
         host_part = f"[{self.host}]" if ":" in self.host else self.host
         self._base_url = f"https://{host_part}:{self.port}"
 

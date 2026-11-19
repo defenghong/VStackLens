@@ -144,9 +144,9 @@ def _snapshot_support_bundle_zip(path: Path) -> Path:
             f"{vm_dir}/B-longxiagm-133.242.vmx",
             "\n".join(
                 [
-                    'displayName = "B-longxiagm-172.16.133.242"',
+                    'displayName = "B-longxiagm-10.20.133.242"',
                     'scsi0:0.fileName = "B-longxiagm-133.242.vmdk"',
-                    f'scsi0:1.fileName = "/vmfs/volumes/vsan:525731262becee94-187a12b3670f1951/3e6aee69-1a70-96ba-d4e6-3868dd1ad2e0/B-longxiagm-172.16.133.242-000003.vmdk"',
+                    f'scsi0:1.fileName = "/vmfs/volumes/vsan:525731262becee94-187a12b3670f1951/3e6aee69-1a70-96ba-d4e6-3868dd1ad2e0/B-longxiagm-10.20.133.242-000003.vmdk"',
                 ]
             ),
         )
@@ -161,10 +161,10 @@ def _snapshot_support_bundle_zip(path: Path) -> Path:
             ),
         )
         descriptors = {
-            "B-longxiagm-172.16.133.242.vmdk": ('CID=8521875c', 'parentCID=ffffffff', ""),
-            "B-longxiagm-172.16.133.242-000001.vmdk": ('CID=242aa430', 'parentCID=8521875c', 'parentFileNameHint="B-longxiagm-172.16.133.242.vmdk"'),
-            "B-longxiagm-172.16.133.242-000002.vmdk": ('CID=6bb648ab', 'parentCID=242aa430', 'parentFileNameHint="B-longxiagm-172.16.133.242-000001.vmdk"'),
-            "B-longxiagm-172.16.133.242-000003.vmdk": ('CID=754b316c', 'parentCID=6bb648ab', 'parentFileNameHint="B-longxiagm-172.16.133.242-000002.vmdk"'),
+            "B-longxiagm-10.20.133.242.vmdk": ('CID=8521875c', 'parentCID=ffffffff', ""),
+            "B-longxiagm-10.20.133.242-000001.vmdk": ('CID=242aa430', 'parentCID=8521875c', 'parentFileNameHint="B-longxiagm-10.20.133.242.vmdk"'),
+            "B-longxiagm-10.20.133.242-000002.vmdk": ('CID=6bb648ab', 'parentCID=242aa430', 'parentFileNameHint="B-longxiagm-10.20.133.242-000001.vmdk"'),
+            "B-longxiagm-10.20.133.242-000003.vmdk": ('CID=754b316c', 'parentCID=6bb648ab', 'parentFileNameHint="B-longxiagm-10.20.133.242-000002.vmdk"'),
         }
         for name, lines in descriptors.items():
             _tar_add_text(tar, f"{vsan_dir}/{name}", "\n".join(line for line in lines if line))
@@ -249,13 +249,13 @@ def _migration_network_support_bundle_zip(path: Path) -> Path:
 def _arp_conflict_support_bundle_zip(path: Path) -> Path:
     conflict_line = (
         "2026-06-14T09:32:12Z cpu12:2097152)WARNING: arp: "
-        "00:50:56:6d:f7:1b is using my IP address 172.16.103.187 on vmk2!"
+        "00:50:56:6d:f7:1b is using my IP address 10.20.103.187 on vmk2!"
     )
     tar_buffer = io.BytesIO()
     with tarfile.open(fileobj=tar_buffer, mode="w:gz") as tar:
         _tar_add_text(
             tar,
-            "esx-atcdi-node-0115/var/run/log/vmkernel-172.16.102.187.log",
+            "esx-atcdi-node-0115/var/run/log/vmkernel-10.20.102.187.log",
             "\n".join([conflict_line for _ in range(586)]),
         )
         _tar_add_text(
@@ -266,7 +266,7 @@ def _arp_conflict_support_bundle_zip(path: Path) -> Path:
         _tar_add_text(
             tar,
             "esx-atcdi-node-0115/commands/esxcli_network.txt",
-            "vmk2 172.16.103.187 VLAN 103 uplink vmnic4\n",
+            "vmk2 10.20.103.187 VLAN 103 uplink vmnic4\n",
         )
     tar_buffer.seek(0)
     with zipfile.ZipFile(path, "w") as bundle:
@@ -276,14 +276,14 @@ def _arp_conflict_support_bundle_zip(path: Path) -> Path:
 
 def _arp_conflict_variant_support_bundle_zip(path: Path) -> Path:
     lines = [
-        "2026-06-14T09:32:12Z cpu12:2097152)WARNING: arp: 00:50:56:6d:f7:1b is using my IP address 172.16.103.187 on vmk2",
-        "2026-06-14T09:32:13Z cpu12:2097152)WARNING: arp: 00:50:56:6d:f7:1b is using my IP address 172.16.103.187 on vmk2.",
+        "2026-06-14T09:32:12Z cpu12:2097152)WARNING: arp: 00:50:56:6d:f7:1b is using my IP address 10.20.103.187 on vmk2",
+        "2026-06-14T09:32:13Z cpu12:2097152)WARNING: arp: 00:50:56:6d:f7:1b is using my IP address 10.20.103.187 on vmk2.",
     ]
     tar_buffer = io.BytesIO()
     with tarfile.open(fileobj=tar_buffer, mode="w:gz") as tar:
         _tar_add_text(
             tar,
-            "esx-atcdi-node-0115/var/run/log/vmkernel-172.16.102.187.log",
+            "esx-atcdi-node-0115/var/run/log/vmkernel-10.20.102.187.log",
             "\n".join(lines),
         )
     tar_buffer.seek(0)
@@ -568,7 +568,7 @@ def _arp_cloud_content() -> dict:
         "confidence": "中",
         "current_judgement": (
             "当前日志可以确认主机 esx-atcdi-node-0115 的 vmk2 接口反复检测到 IP 地址 "
-            "172.16.103.187 被 MAC 00:50:56:6d:f7:1b 使用，属于 VMkernel 层面的 ARP/IP 冲突告警。"
+            "10.20.103.187 被 MAC 00:50:56:6d:f7:1b 使用，属于 VMkernel 层面的 ARP/IP 冲突告警。"
             "该问题可能导致 vmk2 所在网络通信异常或间歇性不稳定。结合客户网络不通类问题，"
             "当前更倾向于优先排查重复 IP、端口组 / VLAN 或目标网络路径方向；但仅凭当前 support bundle "
             "不能确认冲突 MAC 对应的具体设备身份。"
@@ -578,18 +578,18 @@ def _arp_cloud_content() -> dict:
         "evidence_chain": [
             {
                 "strength": "强",
-                "file": "vmware-support-hosts.tgz!esx-atcdi-node-0115/var/run/log/vmkernel-172.16.102.187.log",
+                "file": "vmware-support-hosts.tgz!esx-atcdi-node-0115/var/run/log/vmkernel-10.20.102.187.log",
                 "location": "lines 1-586",
-                "message": "arp: 00:50:56:6d:f7:1b is using my IP address 172.16.103.187 on vmk2!",
-                "relevance": "该日志反复出现 586 次，直接说明 vmk2 检测到自身 IP 172.16.103.187 被 00:50:56:6d:f7:1b 使用。",
+                "message": "arp: 00:50:56:6d:f7:1b is using my IP address 10.20.103.187 on vmk2!",
+                "relevance": "该日志反复出现 586 次，直接说明 vmk2 检测到自身 IP 10.20.103.187 被 00:50:56:6d:f7:1b 使用。",
             }
         ],
         "evidence_reasoning": [
-            "vmkernel 日志中的 ARP/IP 冲突告警属于现场运行日志，不是静态字典或配置清单；vmk2、172.16.103.187 和 00:50:56:6d:f7:1b 与客户网络不通类现象存在直接排查关系。",
+            "vmkernel 日志中的 ARP/IP 冲突告警属于现场运行日志，不是静态字典或配置清单；vmk2、10.20.103.187 和 00:50:56:6d:f7:1b 与客户网络不通类现象存在直接排查关系。",
             "该证据能够证明主机侧检测到重复 IP/ARP 冲突，但不能单独识别冲突 MAC 属于哪台虚拟机、物理服务器或网络设备。",
         ],
         "can_confirm": [
-            "主机 esx-atcdi-node-0115 的 vmk2 接口检测到 172.16.103.187 与 00:50:56:6d:f7:1b 存在 ARP/IP 冲突。",
+            "主机 esx-atcdi-node-0115 的 vmk2 接口检测到 10.20.103.187 与 00:50:56:6d:f7:1b 存在 ARP/IP 冲突。",
             "该告警在当前日志片段中重复出现，具备优先排查价值。",
         ],
         "cannot_confirm": [
@@ -598,13 +598,13 @@ def _arp_cloud_content() -> dict:
         ],
         "missing_materials": [
             "vCenter 中 VMkernel 适配器配置截图",
-            "172.16.103.187 的规划归属",
+            "10.20.103.187 的规划归属",
             "交换机 MAC 地址表 / ARP 表",
             "相关 VLAN / 端口组配置",
             "是否有虚拟机或物理设备配置了相同 IP",
         ],
         "recommended_actions": [
-            "优先核对 172.16.103.187 是否被其他 VMkernel、虚拟机、物理服务器或网络设备重复配置。",
+            "优先核对 10.20.103.187 是否被其他 VMkernel、虚拟机、物理服务器或网络设备重复配置。",
             "结合交换机 MAC 地址表和 vCenter 网络配置定位 00:50:56:6d:f7:1b 的归属。",
         ],
         "evidence_quality": "strong",
@@ -880,6 +880,7 @@ def test_generic_problem_fallback_generates_problem_driven_report(tmp_path: Path
     assert "2. 关键发现" not in combined
     assert "3. 日志证据摘要" not in combined
     assert "rule_based_log_diagnosis_with_optional_cloud" not in combined
+    assert "信任链" not in combined and "组件信任关系" not in combined
 
 
 def test_snapshot_consolidation_problem_generates_problem_driven_diagnosis(tmp_path: Path) -> None:
@@ -904,7 +905,7 @@ def test_snapshot_consolidation_problem_generates_problem_driven_diagnosis(tmp_p
     assert diagnosis["scenario"] == "snapshot_consolidation_failure"
     _assert_rule_only_engine(diagnosis["diagnosis_engine"])
     assert diagnosis["can_fully_determine"] is False
-    assert diagnosis["affected_objects"]["vm_name"] == "B-longxiagm-172.16.133.242"
+    assert diagnosis["affected_objects"]["vm_name"] == "B-longxiagm-10.20.133.242"
     timeline_text = json.dumps(diagnosis.get("timeline", []), ensure_ascii=False)
     _assert_no_model_log_check_report(combined)
     assert "SnapshotVMX_ConsolidateCancel" in timeline_text
@@ -1020,13 +1021,13 @@ def test_problem_driven_diagnosis_recognizes_arp_conflict_variants(tmp_path: Pat
     sources = [
         {
             "path": "/var/run/log/vmkernel.log",
-            "archive_path": "vmware-support-hosts.tgz!esx-atcdi-node-0115/var/run/log/vmkernel-172.16.102.187.log",
+            "archive_path": "vmware-support-hosts.tgz!esx-atcdi-node-0115/var/run/log/vmkernel-10.20.102.187.log",
             "host": "esx-atcdi-node-0115",
-            "host_management_ip": "172.16.102.187",
+            "host_management_ip": "10.20.102.187",
             "text": "\n".join(
                 [
-                    "2026-06-14T09:32:12Z cpu12:2097152)WARNING: arp: 00:50:56:6d:f7:1b is using my IP address 172.16.103.187 on vmk2",
-                    "2026-06-14T09:32:13Z cpu12:2097152)WARNING: arp: 00:50:56:6d:f7:1b is using my IP address 172.16.103.187 on vmk2.",
+                    "2026-06-14T09:32:12Z cpu12:2097152)WARNING: arp: 00:50:56:6d:f7:1b is using my IP address 10.20.103.187 on vmk2",
+                    "2026-06-14T09:32:13Z cpu12:2097152)WARNING: arp: 00:50:56:6d:f7:1b is using my IP address 10.20.103.187 on vmk2.",
                 ]
             ),
         }
@@ -1037,7 +1038,7 @@ def test_problem_driven_diagnosis_recognizes_arp_conflict_variants(tmp_path: Pat
     assert len(candidates) == 1
     assert candidates[0]["type"] == "ARP/IP 冲突"
     assert candidates[0]["vmkernel_interface"] == "vmk2"
-    assert candidates[0]["conflict_ip"] == "172.16.103.187"
+    assert candidates[0]["conflict_ip"] == "10.20.103.187"
     assert candidates[0]["conflict_mac"] == "00:50:56:6d:f7:1b"
     assert candidates[0]["count"] == 2
 
@@ -1177,7 +1178,7 @@ def test_cloud_success_generates_model_assisted_diagnosis_report(monkeypatch: py
     assert "�" not in combined
     assert api_key not in combined
     assert "sk-secret" not in combined
-    for local_marker in ("D:\\日志", "D:\\LOG", "C:\\Users", "D:\\ExampleProject", "src\\vstacklens", "site-packages", "sqlite"):
+    for local_marker in ("D:\\日志", "D:\\LOG", "C:\\Users", "<本机路径>", "src\\vstacklens", "site-packages", "sqlite"):
         assert local_marker.lower() not in combined.lower()
 
     with connect(tmp_path / "log-analysis.db") as conn:
@@ -1190,9 +1191,9 @@ def test_cloud_arp_conflict_candidate_can_drive_model_diagnosis(monkeypatch: pyt
     plan = {
         "requests": [
             {
-                "file": "vmware-support-hosts.tgz!esx-atcdi-node-0115/var/run/log/vmkernel-172.16.102.187.log",
+                "file": "vmware-support-hosts.tgz!esx-atcdi-node-0115/var/run/log/vmkernel-10.20.102.187.log",
                 "component": "vmkernel",
-                "keywords": ["arp", "using my IP address", "vmk2", "172.16.103.187", "00:50:56:6d:f7:1b"],
+                "keywords": ["arp", "using my IP address", "vmk2", "10.20.103.187", "00:50:56:6d:f7:1b"],
                 "context_lines": 20,
                 "reason": "候选强证据显示 vmk2 存在 ARP/IP 冲突，需要提取上下文。",
             }
@@ -1222,20 +1223,20 @@ def test_cloud_arp_conflict_candidate_can_drive_model_diagnosis(monkeypatch: pyt
 
     assert [call["stage"] for call in calls] == ["planning", "diagnosis"]
     assert "vmk2" in calls[0]["prompt"]
-    assert "172.16.103.187" in calls[0]["prompt"]
+    assert "10.20.103.187" in calls[0]["prompt"]
     assert "00:50:56:6d:f7:1b" in calls[0]["prompt"]
     _assert_cloud_engine(diagnosis["diagnosis_engine"])
     assert strong
     assert strong[0]["type"] == "ARP/IP 冲突"
     assert strong[0]["host"] == "esx-atcdi-node-0115"
-    assert strong[0]["host_management_ip"] == "172.16.102.187"
+    assert strong[0]["host_management_ip"] == "10.20.102.187"
     assert strong[0]["vmkernel_interface"] == "vmk2"
-    assert strong[0]["conflict_ip"] == "172.16.103.187"
+    assert strong[0]["conflict_ip"] == "10.20.103.187"
     assert strong[0]["conflict_mac"] == "00:50:56:6d:f7:1b"
     assert strong[0]["count"] == 586
     assert "VStackLens 模型辅助日志诊断报告" in report_text
     assert "vmk2" in combined
-    assert "172.16.103.187" in combined
+    assert "10.20.103.187" in combined
     assert "00:50:56:6d:f7:1b" in combined
     assert "ARP/IP 冲突" in combined
     assert "当前能够确认" in combined
@@ -1372,7 +1373,7 @@ def test_cloud_rejected_output_falls_back_to_rule_report_without_leaks(monkeypat
     bundle = _migration_network_support_bundle_zip(tmp_path / "vmware-support.zip")
     api_key = "sk-secret-api-key"
     content = _cloud_content(
-        current_judgement=f"当前日志显示 example-vm-01 存在线索，但模型错误输出了敏感内容 {api_key} 和本机路径 D:\\ExampleProject\\secret\\trace.py。"
+        current_judgement=f"当前日志显示 example-vm-01 存在线索，但模型错误输出了敏感内容 {api_key} 和本机路径 <本机路径>。"
     )
     _patch_cloud_success(monkeypatch, content)
 
@@ -1396,7 +1397,7 @@ def test_cloud_rejected_output_falls_back_to_rule_report_without_leaks(monkeypat
     assert "VStackLens 模型辅助粗排查报告" not in combined
     assert api_key not in combined
     assert "sk-secret" not in combined
-    assert "D:\\ExampleProject" not in combined
+    assert "<本机路径>" not in combined
     assert "trace.py" not in combined
 
 
@@ -1767,10 +1768,11 @@ def test_report_center_lists_log_analysis_reports_without_health_metrics(tmp_pat
     types = {item.report_type for item in items}
     log_items = [item for item in items if item.report_type.startswith(("日志分析", "日志排查", "日志粗排查"))]
 
-    assert {"日志粗排查 HTML 报告", "日志粗排查 Word 报告"} <= types
+    assert "日志分析报告" in types
     assert "HTML 报告包" not in types
     assert "Word 报告" not in types
-    assert len(log_items) == 2
+    assert len(log_items) == 1
+    assert set(log_items[0].available_formats) == {"HTML", "Word"}
     assert {item.score for item in log_items} == {"不适用"}
     assert all(item.history_summary == "独立日志分析，不参与健康巡检历史对比。" for item in log_items)
     assert all(item.asset_summary["LogFile"] > 0 for item in log_items)
@@ -1849,7 +1851,8 @@ def test_report_center_uses_diagnosis_stats_from_log_payload(tmp_path: Path) -> 
     items = InspectionService(config_path=tmp_path / "desktop_config.json").list_report_packages(db_path, report_root=tmp_path / "reports")
     log_items = [item for item in items if item.report_type.startswith(("日志分析", "日志排查", "日志粗排查"))]
 
-    assert len(log_items) == 2
+    assert len(log_items) == 1
+    assert set(log_items[0].available_formats) == {"HTML", "Word"}
     for item in log_items:
         assert item.asset_summary["LogFile"] == 7
         assert item.asset_summary["Evidence"] == 4
@@ -1938,7 +1941,7 @@ def test_report_center_read_transaction_does_not_block_log_analysis_write(tmp_pa
 
     assert result.html_path.exists()
     assert result.docx_path.exists()
-    assert {"日志粗排查 HTML 报告", "日志粗排查 Word 报告"} <= {item.report_type for item in items}
+    assert "日志分析报告" in {item.report_type for item in items}
 
 
 def test_log_analysis_failure_leaves_failed_run_without_report_rows(monkeypatch, tmp_path: Path) -> None:

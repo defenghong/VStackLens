@@ -29,7 +29,7 @@ def test_reservation_and_limit_operations_each_carry_the_approved_impact(limit_n
     result=operation_steps('VM-RESOURCE-CONFIG',['调整 CPU 或内存预留值','观察资源变化并复跑巡检','移除或调整不合理 '+limit_name,'复核性能并复跑巡检'])
     attached=[step for step in result if '可在线修改，不用关机。' in step]
     assert len(attached)==2
-    assert '预留' in attached[0] and limit_name in attached[1]
+    assert '预留' in attached[0] and '资源限制' in attached[1]
     assert all(step!='可在线修改，不用关机。' for step in result)
 
 def test_only_the_approved_scheduling_words_change():

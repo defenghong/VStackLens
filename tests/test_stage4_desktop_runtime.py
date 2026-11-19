@@ -2,6 +2,7 @@ from __future__ import annotations
 import time
 from pathlib import Path
 import pytest
+from qt_refresh_utils import wait_for_refresh
 
 from test_stage3_batch_inspection import setup
 from vstacklens.application.inspection_service import DesktopInspectionConfig
@@ -13,12 +14,18 @@ from PySide6.QtWidgets import QDialog, QLineEdit
 
 
 @pytest.fixture
-def window(setup, qt_application_lifetime):
+def window(setup, qt_application_lifetime, monkeypatch):
     single, batch, settings, ids, credentials, controls = setup
+    # Scheduling/layout tests do not need the unrelated large HCL catalog.
+    from vstacklens.db.connection import init_db
+    def small_compat(db_path, **_kwargs):
+        init_db(Path(db_path))
+        return Path(db_path)
+    monkeypatch.setattr(single.upgrade_compat_service, "ensure_isolated_database", small_compat)
     single.save_config(DesktopInspectionConfig(db_path=settings.db_path, report_output_dir=settings.report_output_dir, rulepack_path=settings.rulepack_path))
     configure_chinese_font(qt_application_lifetime)
     widget = MainWindow(service=single); widget.batch_service_factory = batch.service_factory
-    widget.show(); qt_application_lifetime.processEvents(); widget._open_plans()
+    widget.show(); qt_application_lifetime.processEvents(); wait_for_refresh(widget, qt_application_lifetime); widget._open_plans()
     yield widget, setup, qt_application_lifetime
     widget._begin_exit()
     deadline = time.monotonic() + 15
@@ -48,6 +55,20 @@ def authorize(window):
         assert widget.plan_targets.cellWidget(row, 4).echoMode() == QLineEdit.Password
     widget.plan_consent.setChecked(True); widget.plan_authorize_button.click()
     assert all(not widget.plan_targets.cellWidget(r, 4).text() for r in range(widget.plan_targets.rowCount()))
+
+
+def stop_checker_before_fake_clock(widget, app):
+    """A stopped GUI timer does not stop the new persistent checker."""
+    from vstacklens.desktop.plan_runtime import PlanRuntimeWorker
+    worker = widget.plan_tick_worker
+    if worker is None:
+        return
+    assert isinstance(worker, PlanRuntimeWorker)
+    worker.request_cancel()
+    deadline = time.monotonic() + 5
+    while widget.plan_tick_worker is worker and time.monotonic() < deadline:
+        app.processEvents(); time.sleep(.01)
+    assert widget.plan_tick_worker is None
 
 
 def test_actual_plan_editor_requires_explicit_separate_session_grant(window):
@@ -119,6 +140,7 @@ def test_qt_planned_execution_preserves_single_form_scope_and_waits_for_exit(win
     widget, (_, _, settings, ids, credentials, controls), app = window
     sid = create_plan(window); authorize(window)
     widget._plan_timer.stop()
+    stop_checker_before_fake_clock(widget, app)
     from test_stage4_scheduled_inspection import Clock
     clock = Clock(); manager = widget._plan_manager
     manager.clock = clock.now; manager.monotonic = clock.monotonic
@@ -128,6 +150,8 @@ def test_qt_planned_execution_preserves_single_form_scope_and_waits_for_exit(win
     widget.vcenter_input.setText("single-form-preserved"); widget._environment_id = ids[1]
     controls["behaviors"]["192.0.2.10"] = "block"
     clock.advance(2); widget._plan_timer_tick()
+    from vstacklens.desktop.plan_runtime import PlanRuntimeWorker
+    assert isinstance(widget.plan_tick_worker, PlanRuntimeWorker)
     deadline = time.monotonic() + 12
     while not controls["started"].is_set() and time.monotonic() < deadline:
         app.processEvents(); time.sleep(.01)
@@ -146,7 +170,8 @@ def test_qt_planned_execution_preserves_single_form_scope_and_waits_for_exit(win
 
 def test_exit_before_queued_callback_cleans_unstarted_plan_without_collection(window):
     widget, (_, _, settings, ids, credentials, controls), app = window
-    widget._plan_timer.stop(); manager = widget._plan_manager
+    widget._plan_timer.stop(); stop_checker_before_fake_clock(widget, app)
+    manager = widget._plan_manager
     from test_stage4_scheduled_inspection import Clock
     clock = Clock(); manager.clock = clock.now; manager.monotonic = clock.monotonic
     manager._last_wall, manager._last_mono = clock.now(), clock.monotonic()
@@ -154,18 +179,76 @@ def test_exit_before_queued_callback_cleans_unstarted_plan_without_collection(wi
     manager.authorize(plan["schedule_id"], credentials, consent=True); manager.tick(); clock.advance(2)
     trigger = manager.tick(); assert trigger
     widget._begin_exit(); widget._plan_triggered(trigger); app.processEvents()
+    deadline = time.monotonic()+5
+    while not widget._exit_ready and time.monotonic()<deadline:
+        app.processEvents(); time.sleep(.01)
     assert widget._exit_ready and widget.plan_worker is None and not controls["calls"]
     assert not manager.batch._credentials and not manager._grants
 
 
 def test_125_percent_equivalent_editor_has_visible_credential_row_and_consent(window):
-    widget, _, app = window
-    widget.resize(1093,614); create_plan(window); app.processEvents()
-    assert widget.plan_targets.viewport().height() >= widget.plan_targets.rowHeight(0)
-    assert widget.plan_targets.columnViewportPosition(4) + widget.plan_targets.columnWidth(4) <= widget.plan_targets.viewport().width() + 3
-    assert widget.plan_consent.isVisible() and widget.plan_authorize_button.isVisible()
-    assert not widget.plan_authorize_button.isEnabled()
-    assert not widget.plan_targets.wordWrap()
+    from PySide6.QtCore import QRect
+    from PySide6.QtWidgets import QPushButton
+
+    widget, (_, _, _, ids, credentials, controls), app = window
+    widget.resize(1093, 614)
+    app.processEvents()
+    page = widget.inspection_pages.currentWidget()
+    new = next(b for b in page.findChildren(QPushButton) if b.isVisible() and b.text() == "新建计划")
+    new.click()
+    widget.plan_name.setText("笔记本授权核对")
+    widget.plan_name.editingFinished.emit()
+    key = ids[0]
+    index = widget._nov_plan_env.findData(key)
+    assert index >= 0
+    widget._nov_plan_env.setCurrentIndex(index)
+    widget._nov_plan_env.activated.emit(index)
+    app.processEvents()
+    sid = widget._edit_plan_id
+    assert sid and not widget.plan_consent.isChecked()
+    assert sid not in widget._plan_manager._grants
+    assert not controls["calls"]
+
+    # The save is synchronous, but its visible list/readiness snapshot is not.
+    # Wait for that real response before scrolling: its waiting-for-consent
+    # banner reduces the viewport height and can otherwise move under the check.
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline:
+        app.processEvents()
+        if (widget._nov_plan_waiting.isVisible()
+                and widget._selected_plan_id() == sid
+                and any(plan["schedule_id"] == sid for plan in widget._plans)):
+            break
+        time.sleep(.01)
+    assert widget._nov_plan_waiting.isVisible()
+    assert widget._selected_plan_id() == sid
+    assert any(plan["schedule_id"] == sid for plan in widget._plans)
+    from test_desktop_theme_switch import settle_qt
+    settle_qt(app)
+
+    scroll = widget._nov_plan_scroll
+    for control in (widget._nov_plan_user, widget._nov_plan_password):
+        scroll.ensureWidgetVisible(control)
+        app.processEvents()
+        rect = QRect(control.mapTo(scroll.viewport(), control.rect().topLeft()), control.size())
+        assert control.isVisible() and scroll.viewport().rect().contains(rect), (
+            rect.getRect(), scroll.viewport().rect().getRect(), control.isVisible(),
+        )
+    assert widget._nov_plan_user.text() == credentials[key].username
+    assert widget._nov_plan_password.echoMode() == QLineEdit.Password
+    QTest.keyClicks(widget._nov_plan_password, credentials[key].password)
+    assert sid not in widget._plan_manager._grants and not controls["calls"]
+
+    authorize = widget._nov_authorize_button
+    scroll.ensureWidgetVisible(authorize, 0, 2)
+    app.processEvents()
+    rect = QRect(authorize.mapTo(scroll.viewport(), authorize.rect().topLeft()), authorize.size())
+    assert authorize.isVisible() and authorize.isEnabled() and scroll.viewport().rect().contains(rect)
+    QTest.mouseClick(authorize, Qt.LeftButton)
+    app.processEvents()
+    assert sid in widget._plan_manager._grants
+    assert not widget._nov_plan_password.text() and not widget.plan_consent.isChecked()
+    assert not controls["calls"]
 
 
 def test_unreadable_close_setting_falls_back_to_explicit_choice(window, monkeypatch):

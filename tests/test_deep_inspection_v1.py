@@ -9,7 +9,6 @@ from types import SimpleNamespace as NS
 from zipfile import ZipFile
 
 import pytest
-from docx import Document
 from pydantic import ValidationError
 
 from vstacklens.deep.analyzer import BUILTIN_DEEP_RULES, DeepAnalyzer
@@ -110,7 +109,7 @@ def test_vcenter_workbook_loader_uses_primary_row_not_same_endpoint_readonly_row
     assert "synthetic-readonly-secret" not in repr(connection)
 
 
-def test_vcenter_service_redacts_workbook_credentials_before_writing_outputs(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_vcenter_service_writes_account_names_without_workbook_passwords(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     from vstacklens.deep import service as service_module
 
     primary_user = "synthetic-primary-user"
@@ -142,14 +141,16 @@ def test_vcenter_service_redacts_workbook_credentials_before_writing_outputs(mon
     )
 
     output_files = [path for path in tmp_path.rglob("*") if path.is_file()]
-    sensitive_values = (primary_user, primary_password, host_user, host_password)
+    sensitive_values = (primary_password, host_password)
     leaks = [path.relative_to(tmp_path).as_posix() for path in output_files if any(secret.encode("utf-8") in path.read_bytes() for secret in sensitive_values)]
     assert run.html_path.exists()
     assert run.diagnostic_path.exists()
     assert leaks == []
+    saved = next(tmp_path.rglob("*.dataset.json")).read_text(encoding="utf-8")
+    assert primary_user in saved and host_user in saved
 
 
-def test_deep_redaction_masks_username_inside_upn_and_domain_account_tokens() -> None:
+def test_deep_redaction_keeps_accounts_and_removes_authentication_material() -> None:
     from vstacklens.deep.redaction import redact_dataset_credentials
 
     dataset = DeepDataset.from_json(FIXTURE)
@@ -160,20 +161,37 @@ def test_deep_redaction_masks_username_inside_upn_and_domain_account_tokens() ->
             "username=root-service-account",
             "authentication failed for root-session-id",
             "unrelated=administrator",
+            "password=fixture-known-password",
+            "Authorization: Basic dGVzdDphdXRo",
+            "token=fixture-other-token",
+            "https://fixture-url-user:fixture-url-password@example.invalid/host",
         ]
     }
+    dataset.records[0].metadata.update(username="root", api_key="fixture-structured-key")
 
-    redacted = redact_dataset_credentials(dataset, usernames=["root"], passwords=[])
+    redacted = redact_dataset_credentials(dataset, usernames=["root"], passwords=["fixture-known-password"])
     payload = json.loads(redacted.model_dump_json())
     lines = payload["records"][0]["value"]["lines"]
 
-    assert "root@management.example" not in lines[0]
-    assert r"LAB\root" not in lines[1]
-    assert "[REDACTED]@management.example" in lines[0]
-    assert r"LAB\[REDACTED]" in lines[1]
-    assert lines[2] == "username=[REDACTED]"
-    assert lines[3] == "authentication failed for [REDACTED]-session-id"
-    assert "administrator" in lines[4]
+    assert lines[:5] == dataset.records[0].value["lines"][:5]
+    assert "fixture-known-password" not in lines[5] and "dGVzdDphdXRo" not in lines[6]
+    assert "fixture-other-token" not in lines[7]
+    assert lines[8] == "https://example.invalid/host"
+    assert payload["records"][0]["metadata"]["username"] == "root"
+    assert "api_key" not in payload["records"][0]["metadata"]
+
+
+def test_short_password_redaction_does_not_change_policy_schema():
+    from vstacklens.deep.policies import default_threshold_registry
+    from vstacklens.deep.provenance import policy_snapshot
+    from vstacklens.deep.redaction import redact_dataset_credentials
+
+    dataset = DeepDataset.from_json(FIXTURE)
+    dataset.manifest.analysis_policy = policy_snapshot(BUILTIN_DEEP_RULES, default_threshold_registry())
+    dataset.records[0].metadata["example"] = "login p failed for application-host"
+    sanitized = redact_dataset_credentials(dataset, passwords=["p"])
+    assert sanitized.manifest.analysis_policy == dataset.manifest.analysis_policy
+    assert sanitized.records[0].metadata["example"] == "login [已隐藏] failed for application-host"
 
 
 def test_workbook_host_credentials_map_to_unique_vcenter_hosts() -> None:
@@ -260,6 +278,7 @@ def test_event_history_cap_does_not_suppress_complete_current_risk_passes() -> N
 def test_historical_extension_rules_accept_task_and_event_records() -> None:
     dataset = DeepDataset.from_json(FIXTURE)
     now = "2026-09-21T03:12:00Z"
+    dataset.manifest.impact["collection_end_utc"] = now
     entity = DeepEntity(type="ClusterComputeResource", stable_id="cluster-historical-fixture", display_ref="cluster-fixture")
     for rule_id, kind in (
         ("TASK-DEEP-001", "task"),
@@ -291,11 +310,11 @@ def test_historical_extension_rules_accept_task_and_event_records() -> None:
     assert all(statuses[rule_id] == DeepResultStatus.FINDING for rule_id in ("TASK-DEEP-001", "CL-DEEP-002", "CL-DEEP-003", "STO-DEEP-002", "NET-DEEP-002"))
 
 
-def test_task_history_requires_repeated_failure_or_time_cluster() -> None:
+def test_task_history_requires_repeated_failure_of_the_same_operation_and_object() -> None:
     collector = PyVmomiDeepCollector("vcenter.example", "readonly", "not-a-real-password")
     base = datetime(2026, 9, 23, 1, 0, tzinfo=UTC)
     tasks = [
-        NS(info=NS(state="error", name="RelocateVM_Task", entityName=f"vm-{index}", completeTime=base + timedelta(minutes=index)))
+        NS(info=NS(state="error", name="RelocateVM_Task", entityName="vm-0", completeTime=base + timedelta(minutes=index)))
         for index in range(3)
     ]
     record = collector._task_history_records(
@@ -305,7 +324,7 @@ def test_task_history_requires_repeated_failure_or_time_cluster() -> None:
     )[0]
     assert record.finding is True
     assert record.value["failed_count"] == 3
-    assert record.value["repeated_task_types"] == [{"task_name": "RelocateVM_Task", "count": 3, "entities": ["vm-0", "vm-1", "vm-2"]}]
+    assert record.value["repeated_task_types"] == [{"task_name": "RelocateVM_Task", "count": 3, "entities": ["vm-0"]}]
     assert record.value["time_clusters"][0]["count"] == 3
 
     isolated = collector._task_history_records(
@@ -419,13 +438,17 @@ def test_duplicate_link_down_events_are_not_reported_as_a_link_flap() -> None:
         NS(key=1001, createdTime=base, fullFormattedMessage="Physical NIC vmnic0 linkstate down", entity=NS(name="esx-01", _moId="host-1")),
         NS(key=1002, createdTime=base, fullFormattedMessage="Physical NIC vmnic0 linkstate down", entity=NS(name="esx-01", _moId="host-1")),
     ]
-    records = collector._history_records(events, hosts, [], [], "ds-link-down-duplicate", "2026-09-26T01:01:00Z")
+    end = "2026-09-26T01:01:00Z"
+    event_meta = {"window_start": "2026-08-27T01:01:00Z", "window_end": end}
+    records = collector._history_records(events, hosts, [], [], "ds-link-down-duplicate", end, event_meta)
     flap_record = next(item for item in records if item.metadata["rule_id"] == "NET-DEEP-001")
     assert flap_record.value == 2
     assert flap_record.finding is False
 
     dataset = DeepDataset.from_json(FIXTURE)
-    dataset.manifest = dataset.manifest.model_copy(update={"dataset_id": "ds-link-down-duplicate", "scope": {"hosts": 1, "vms": 0, "clusters": 0, "datastores": 0}})
+    dataset.manifest = dataset.manifest.model_copy(update={
+        "dataset_id": "ds-link-down-duplicate", "created_at_utc": end, "scope": {"hosts": 1, "vms": 0, "clusters": 0, "datastores": 0},
+    })
     dataset.records = records
     rules = tuple(rule for rule in BUILTIN_DEEP_RULES if rule.rule_id in {"NET-DEEP-001", "NET-DEEP-002"})
     analysis = DeepAnalyzer().analyze(dataset, rules=rules)
@@ -448,9 +471,13 @@ def test_repeated_alternating_link_state_changes_meet_the_flap_threshold() -> No
         )
         for index, state in enumerate(states)
     ]
-    records = collector._history_records(events, hosts, [], [], "ds-link-flap", "2026-09-26T01:01:00Z")
+    end = "2026-09-26T01:01:00Z"
+    event_meta = {"window_start": "2026-08-27T01:01:00Z", "window_end": end}
+    records = collector._history_records(events, hosts, [], [], "ds-link-flap", end, event_meta)
     dataset = DeepDataset.from_json(FIXTURE)
-    dataset.manifest = dataset.manifest.model_copy(update={"dataset_id": "ds-link-flap", "scope": {"hosts": 1, "vms": 0, "clusters": 0, "datastores": 0}})
+    dataset.manifest = dataset.manifest.model_copy(update={
+        "dataset_id": "ds-link-flap", "created_at_utc": end, "scope": {"hosts": 1, "vms": 0, "clusters": 0, "datastores": 0},
+    })
     dataset.records = records
     rule = next(item for item in BUILTIN_DEEP_RULES if item.rule_id == "NET-DEEP-001")
     analysis = DeepAnalyzer().analyze(dataset, rules=(rule,))
@@ -533,7 +560,7 @@ def test_event_history_query_uses_separate_configured_window() -> None:
     captured: dict[str, Any] = {}
 
     class EventCollector:
-        def ReadNext(self, _count):
+        def ReadPrevious(self, _count):
             return []
 
         def DestroyCollector(self):
@@ -591,11 +618,17 @@ def test_hardware_sensor_requires_complete_sensor_coverage() -> None:
     assert collector._hardware_sensor_capability(unavailable).status == CapabilityStatus.UNAVAILABLE
 
 
-def test_bundled_vcg_index_is_integrity_checked_fresh_and_maps_supported_esxi_updates() -> None:
+def test_bundled_vcg_index_is_integrity_checked_fresh_and_maps_supported_esxi_updates(monkeypatch: pytest.MonkeyPatch) -> None:
+    from datetime import datetime, timezone
+    import vstacklens.deep.hardware_compatibility as hardware
+    from vstacklens.hcl.freshness import assess_freshness
+    fixed_now = datetime(2026, 9, 22, tzinfo=timezone.utc)
+    monkeypatch.setattr(hardware, 'assess_freshness', lambda updated: assess_freshness(updated, now=fixed_now))
     index = load_bundled_vcg_index()
     try:
         assert len(index.checksum_sha256) == 64
         assert index.freshness.status == "FRESH"
+        assert index.freshness.updated_at <= fixed_now and 0 < index.freshness.age_days <= 60
         assert esxi_version_to_hcl_release("7.0.3", index.supported_releases) == "ESXi 7.0 U3"
         assert esxi_version_to_hcl_release("8.0.3", index.supported_releases) == "ESXi 8.0 U3"
         assert esxi_version_to_hcl_release("9.0.1", index.supported_releases) is None
@@ -981,24 +1014,19 @@ def test_enhanced_rule_is_gated_without_fake_pass() -> None:
 def test_enhanced_performance_analyzer_requires_samples_then_finds() -> None:
     dataset = DeepDataset.from_json(FIXTURE)
     dataset.capability.capabilities.append(Capability(id="enhanced.perf.cpu", name="CPU Enhanced", status=CapabilityStatus.AVAILABLE, profile="enhanced"))
-    for index, value in enumerate((6.0, 7.0, 6.5, 7.5, 6.2, 6.8), 1):
-        dataset.records.append(
-            DatasetRecord(
-                record_id=f"cpu-enhanced-{index}",
-                dataset_id=dataset.dataset_id,
-                kind="perf",
-                entity=DeepEntity(type="HostSystem", stable_id="host-enhanced", display_ref="host-enhanced"),
-                collected_at_utc=f"2026-09-2{index}T03:12:00Z",
-                source=DeepSource(api="fixture.QueryPerf", collector="fixture", collected_at_utc="2026-09-21T03:12:00Z"),
-                selector={"family": "enhanced.perf.cpu", "counter": "cpu.ready"},
-                window=DeepWindow(start=f"2026-09-2{index}T03:00:00Z", end=f"2026-09-2{index}T03:12:00Z", interval_sec=300, sample_count=2, expected_sample_count=2, completeness=1.0),
-                interval_sec=300,
-                value={"first": value - 1, "last": value, "max": value},
-                unit="percent",
-                raw_pointer=f"perf/enhanced/cpu#{index}",
-                metadata={"enhanced": True, "family": "enhanced.perf.cpu"},
-            )
+    dataset.records.append(
+        DatasetRecord(
+            record_id="vm-ready-series", dataset_id=dataset.dataset_id, kind="perf",
+            entity=DeepEntity(type="VirtualMachine", stable_id="synthetic-ready-vm"),
+            collected_at_utc="2026-09-21T03:30:00Z", source=DeepSource(api="fixture.QueryPerf"),
+            selector={"family": "enhanced.perf.cpu", "counter": "cpu.ready"},
+            window=DeepWindow(start="2026-09-21T03:00:00Z", end="2026-09-21T03:30:00Z",
+                              interval_sec=300, sample_count=6, expected_sample_count=6),
+            value={"max": 15.0}, unit="percent", raw_pointer="perf/enhanced/cpu#vm-ready-series",
+            metadata={"enhanced": True, "vcpu_count": 2,
+                      "sample_values": [12.0, 14.0, 13.0, 15.0, 12.4, 13.6]},
         )
+    )
     result = DeepAnalyzer().analyze(dataset)
     enhanced = next(item for item in result.rule_results if item.rule_id == "ENHANCED-CPU-001")
     assert enhanced.status == DeepResultStatus.FINDING
@@ -1045,7 +1073,7 @@ def test_enhanced_cpu_ready_uses_samples_and_requires_sustained_breach() -> None
             value={"max": 6.0},
             unit="percent",
             raw_pointer="perf/enhanced/cpu#1",
-            metadata={"enhanced": True, "family": "enhanced.perf.cpu", "sample_values": [6.0, 6.0, 6.0, 6.0, 6.0, 4.0]},
+            metadata={"enhanced": True, "vcpu_count": 1, "family": "enhanced.perf.cpu", "sample_values": [6.0, 6.0, 6.0, 6.0, 6.0, 4.0]},
         )
     ]
     dataset.capability.capabilities.append(Capability(id="enhanced.perf.cpu", name="CPU Enhanced", status=CapabilityStatus.AVAILABLE, profile="enhanced"))
@@ -1062,7 +1090,7 @@ def test_enhanced_cpu_ready_uses_samples_and_requires_sustained_breach() -> None
             value={"max": 99.0},
             unit="percent",
             raw_pointer="perf/enhanced/cpu#2",
-            metadata={"enhanced": True, "family": "enhanced.perf.cpu", "sample_values": [99.0] * 6},
+            metadata={"enhanced": True, "vcpu_count": 1, "family": "enhanced.perf.cpu", "sample_values": [99.0] * 6},
         )
     )
     dataset.records.append(
@@ -1078,7 +1106,7 @@ def test_enhanced_cpu_ready_uses_samples_and_requires_sustained_breach() -> None
             value={"max": 4.0},
             unit="percent",
             raw_pointer="perf/enhanced/cpu#3",
-            metadata={"enhanced": True, "family": "enhanced.perf.cpu", "sample_values": [4.0] * 6},
+            metadata={"enhanced": True, "vcpu_count": 1, "family": "enhanced.perf.cpu", "sample_values": [4.0] * 6},
         )
     )
     dataset.records.extend(
@@ -1437,7 +1465,7 @@ def test_capacity_history_emits_per_datastore_trend_evidence(tmp_path: Path) -> 
     analysis = DeepAnalyzer().analyze(current, rules=(rule,))
     assert analysis.rule_results[0].status == DeepResultStatus.FINDING
     assert [item.scope.scope_id for item in analysis.findings] == ["ds-a"]
-    assert "约 18 天" in analysis.findings[0].fact
+    assert "约 13 天" in analysis.findings[0].fact
 
 
 def test_vm_count_and_thin_provision_history_trends(tmp_path: Path) -> None:
@@ -1497,17 +1525,19 @@ def test_trend_report_labels_unverified_findings_separately_from_resolved() -> N
     assert "未核实不计作已解决" in html
 
 
-def test_cluster_evc_resource_pool_summary_only_flags_inconsistent_evc() -> None:
+def test_evc_compares_members_inside_each_cluster() -> None:
     collector = PyVmomiDeepCollector("vcenter.example", "readonly", "not-a-real-password")
+    def host(name, mode):
+        return NS(name=name, summary=NS(currentEVCModeKey=mode))
+
     clusters = [
-        NS(name="cluster-a", summary=NS(currentEVCModeKey="intel-broadwell"), configurationEx=NS(dasConfig=None, drsConfig=None), resourcePool=NS(resourcePool=[NS(name="rp-a")])),
-        NS(name="cluster-b", summary=NS(currentEVCModeKey="intel-skylake"), configurationEx=NS(dasConfig=None, drsConfig=None), resourcePool=NS(resourcePool=[])),
+        NS(name="cluster-a", summary=NS(currentEVCModeKey="intel-broadwell"), host=[host("host-a", "intel-broadwell")]),
+        NS(name="cluster-b", summary=NS(currentEVCModeKey="intel-skylake"), host=[host("host-b", "intel-skylake"), host("host-c", "intel-broadwell")]),
     ]
     records = collector._cluster_hidden_risk_records(clusters, "ds-evc", "2026-09-23T01:00:00Z")
-    record = next(item for item in records if item.metadata["rule_id"] == "CL-DEEP-008")
-    assert record.finding is True
-    assert record.value["evc_modes"] == ["intel-broadwell", "intel-skylake"]
-    assert record.value["resource_pool_counts"] == [1, 0]
+    first, second = (item for item in records if item.metadata["rule_id"] == "CL-DEEP-008")
+    assert not first.finding and second.finding
+    assert second.value["evc_modes"] == ["intel-broadwell", "intel-skylake"]
 
 
 def test_cluster_host_drift_compares_ntp_dns_and_syslog_state_without_serializing_targets() -> None:
@@ -1814,7 +1844,7 @@ def test_storage_policy_rule_reports_confirmed_noncompliance_and_out_of_date_wit
     assert next(item for item in vm_records if item.entity.display_ref == "vm-2").metadata["not_applicable"] is True
     assert result.status == DeepResultStatus.FINDING
     assert "STO-DEEP-006" == analysis.findings[0].rule_id
-    assert {entity.display_ref for entity in analysis.findings[0].entities} == {"vm-1", "vm-3"}
+    assert {entity.display_ref for item in analysis.findings for entity in item.entities} == {"vm-1", "vm-3"}
     assert "其他范围仍有未取得状态" in result.reason
 
 
@@ -2051,7 +2081,9 @@ def test_storage_path_risk_includes_shared_lun_redundancy_and_excludes_local_dis
             ),
         ),
     )
-    records = collector._storage_hidden_risk_records([host], [], "ds-path-redundancy", "2026-09-28T01:00:00Z")
+    shared_vmfs = NS(summary=NS(multipleHostAccess=True),
+                     info=NS(vmfs=NS(extent=[NS(diskName="naa-redundant"), NS(diskName="naa-single")])))
+    records = collector._storage_hidden_risk_records([host], [shared_vmfs], "ds-path-redundancy", "2026-09-28T01:00:00Z")
     record = next(item for item in records if item.metadata.get("rule_id") == "STO-DEEP-003")
     dataset = DeepDataset.from_json(FIXTURE)
     dataset.manifest = dataset.manifest.model_copy(update={"dataset_id": "ds-path-redundancy"})
@@ -2149,10 +2181,10 @@ def test_ha_default_heartbeat_selection_and_isolation_do_not_create_false_findin
     assert record.value["heartbeat_selection_mode"] == "automatic"
     assert record.value["effective_isolation_response"] == "powerOff"
     assert record.value["isolation_response_source"] == "vSphere_default"
-    assert result.status == DeepResultStatus.PASS
+    assert result.status == DeepResultStatus.INSUFFICIENT_DATA
 
 
-def test_ha_explicit_no_heartbeat_or_no_isolation_is_flagged() -> None:
+def test_ha_explicit_low_heartbeat_is_flagged_without_treating_no_action_as_shutdown() -> None:
     collector = PyVmomiDeepCollector("vc", "u", "p")
     cluster = NS(
         name="cluster-user-heartbeat",
@@ -2180,7 +2212,7 @@ def test_ha_explicit_no_heartbeat_or_no_isolation_is_flagged() -> None:
     )
     assert record.finding is True
     assert "user_selected_heartbeat_datastores_below_two" in record.value["risk_reasons"]
-    assert "isolation_response_none" in record.value["risk_reasons"]
+    assert "isolation_response_power_off" not in record.value["risk_reasons"]
 
 
 def test_ha_missing_candidate_policy_does_not_return_pass() -> None:
@@ -2323,7 +2355,7 @@ def test_diagnostic_manager_file_budget_stops_browse_calls() -> None:
         def BrowseDiagnosticLog(self, host=None, key="", start=0, lines=0):
             calls.append((key, start))
             if start == 0:
-                return NS(lineStart=1, lineEnd=1, lineText=[f"2026-09-24T00:00:00Z {key} event"])
+                return NS(lineStart=1, lineEnd=1, lineText=[f"2026-09-24T00:00:00Z warning {key} event"])
             return NS(lineStart=2, lineEnd=1, lineText=[])
 
     records, attempts, fallback = collector._read_diagnostic_log_scope(
@@ -2382,7 +2414,7 @@ def test_diagnostic_manager_window_reads_recent_tail_and_preserves_unknown_times
         f"{(datetime(2026, 9, 19, 23, 0, tzinfo=UTC) + timedelta(seconds=index)).isoformat().replace('+00:00', 'Z')} hostd old-{index}"
         for index in range(2850)
     ] + [
-        f"{(datetime(2026, 9, 26, 0, 0, tzinfo=UTC) + timedelta(seconds=index)).isoformat().replace('+00:00', 'Z')} hostd recent-{index}"
+        f"{(datetime(2026, 9, 26, 0, 0, tzinfo=UTC) + timedelta(seconds=index)).isoformat().replace('+00:00', 'Z')} warning hostd recent-{index}"
         for index in range(150)
     ]
     all_lines[2874] = "hostd timestamp unavailable sample"
@@ -2462,7 +2494,7 @@ def test_diagnostic_manager_reads_all_log_pages_and_retains_source_line_ranges()
     descriptor = NS(key="hostd", fileName="/var/log/hostd.log", creator="hostd", info=NS(label="Host Agent", summary=""))
     base = datetime(2026, 9, 26, 0, 0, tzinfo=UTC)
     all_lines = [
-        f"{(base + timedelta(seconds=index)).isoformat().replace('+00:00', 'Z')} hostd event-{index}"
+        f"{(base + timedelta(seconds=index)).isoformat().replace('+00:00', 'Z')} warning hostd event-{index}"
         for index in range(450)
     ]
     starts: list[int] = []
@@ -2518,7 +2550,7 @@ def test_diagnostic_manager_pagination_stops_at_existing_file_byte_limit() -> No
     entity = DeepEntity(type="HostSystem", stable_id="host-1", display_ref="esx-log")
     descriptor = NS(key="hostd", fileName="/var/log/hostd.log", creator="hostd", info=NS(label="Host Agent", summary=""))
     starts: list[int] = []
-    long_line = "2026-09-26T00:00:00Z " + ("x" * 2000)
+    long_line = "2026-09-26T00:00:00Z warning " + ("x" * 2000)
 
     class Manager:
         def QueryDescriptions(self, host=None):
@@ -2715,7 +2747,7 @@ def test_direct_esxi_log_fallback_succeeds_after_vcenter_diagnostics_denial(monk
     collector = PyVmomiDeepCollector("vc.example", "readonly", "vcenter-password", host_log_credentials=credentials)
     collector._collection_started_at = time.perf_counter()
 
-    records, collection = collector._collect_historical_logs(content, [host, host_two], "ds-direct-esxi-log", "2026-09-26T00:01:00Z", DeepCollectionPolicy(max_log_files=2), [])
+    records, collection = collector._collect_historical_logs_legacy(content, [host, host_two], "ds-direct-esxi-log", "2026-09-26T00:01:00Z", DeepCollectionPolicy(max_log_files=2), [])
 
     direct_log = next(record for record in records if record.metadata.get("log_category") == "vmkernel" and record.metadata.get("log_status") == "ok")
     assert direct_log.entity.stable_id == "host-uuid-1"
@@ -2729,7 +2761,7 @@ def test_direct_esxi_log_fallback_succeeds_after_vcenter_diagnostics_denial(monk
     assert collection["missing_privilege_ids"] == ["Global.Diagnostics"]
     assert any(item.get("source") == "vim.DiagnosticManager.DirectESXi" and item.get("status") == "partial" for item in collection["attempts"])
     assert any(item.get("source") == "vim.DiagnosticManager.DirectESXi" and item.get("scope") == "direct_esxi:host-uuid-2" and item.get("status") == "file_limit_reached" and item.get("connection_status") == "not_attempted" for item in collection["attempts"])
-    assert sum(1 for record in records if record.entity.stable_id == "host-uuid-2" and record.metadata.get("log_status") == "file_limit_reached") == 7
+    assert sum(1 for record in records if record.entity.stable_id == "host-uuid-2" and record.metadata.get("log_status") == "file_limit_reached") == 8
     assert calls == {"connect": 1, "disconnect": 1, "query": 1, "browse": 4}
     descriptor_attempt = next(item for item in collection["attempts"] if item.get("source") == "vim.DiagnosticManager.DirectESXi.QueryDescriptions")
     assert descriptor_attempt["descriptor_category_counts"] == {"vmkernel": 1, "ha": 1}
@@ -2802,7 +2834,7 @@ def test_diagnostic_manager_resource_guard_stops_before_next_browse() -> None:
             calls.append(key)
             if start != 0:
                 return NS(lineStart=start + 1, lineEnd=start, lineText=[])
-            return NS(lineStart=1, lineEnd=1, lineText=[f"2026-09-24T00:00:00Z {key} sample"])
+            return NS(lineStart=1, lineEnd=1, lineText=[f"2026-09-24T00:00:00Z warning {key} sample"])
 
     records, attempts, fallback = collector._read_diagnostic_log_scope(
         Manager(), host, entity, ("vmkernel", "hostd", "vpxa"), "ds-log-resource", "2026-09-24T00:01:00Z",
@@ -2852,7 +2884,7 @@ def test_historical_log_collection_falls_back_from_api_permission(monkeypatch: p
     collector = PyVmomiDeepCollector("vc", "u", "p")
     collector._collection_started_at = time.perf_counter()
     host = NS(name="esx-log", _moId="host-1")
-    records, collection = collector._collect_historical_logs(NS(diagnosticManager=Manager()), [host], "ds-fallback", "2026-09-24T00:01:00Z", DeepCollectionPolicy(), [])
+    records, collection = collector._collect_historical_logs_legacy(NS(diagnosticManager=Manager()), [host], "ds-fallback", "2026-09-24T00:01:00Z", DeepCollectionPolicy(), [])
     assert collection["status"] == "partial"
     assert any(attempt["source"] == "PowerCLI.Get-Log" and attempt.get("fallback_from") == "vim.DiagnosticManager" for attempt in collection["attempts"])
     assert any(record.metadata["log_category"] == "vmkernel" and record.metadata["log_status"] == "ok" for record in records)
@@ -2874,7 +2906,7 @@ def test_historical_log_fallback_records_powercli_not_attempted_when_byte_budget
     collector = PyVmomiDeepCollector("vc", "user", "synthetic-secret")
     collector._collection_started_at = time.perf_counter()
 
-    records, collection = collector._collect_historical_logs(
+    records, collection = collector._collect_historical_logs_legacy(
         NS(diagnosticManager=NoDescriptors()),
         [],
         "ds-fallback-budget-not-attempted",
@@ -2904,7 +2936,7 @@ def test_recent_log_window_does_not_call_powercli_without_a_time_seek(monkeypatc
     monkeypatch.setattr(powercli_backend, "PowerCliBackend", UnexpectedPowerCLI)
     collector = PyVmomiDeepCollector("vc", "user", "password")
     collector._collection_started_at = time.perf_counter()
-    records, collection = collector._collect_historical_logs(
+    records, collection = collector._collect_historical_logs_legacy(
         NS(diagnosticManager=NoDescriptors()),
         [],
         "ds-log-window-powercli-skip",
@@ -2940,7 +2972,7 @@ def test_historical_log_guard_prevents_starting_powercli_fallback(monkeypatch: p
     collector = PyVmomiDeepCollector("vc", "u", "p")
     collector._collection_started_at = time.perf_counter()
     host = NS(name="esx-log", _moId="host-1")
-    records, collection = collector._collect_historical_logs(
+    records, collection = collector._collect_historical_logs_legacy(
         NS(diagnosticManager=Manager()),
         [host],
         "ds-log-resource-stop",
@@ -2951,7 +2983,7 @@ def test_historical_log_guard_prevents_starting_powercli_fallback(monkeypatch: p
     )
 
     stopped = [record for record in records if record.metadata["log_status"] == "memory_limit_exceeded"]
-    assert len(stopped) == 8
+    assert len(stopped) == 9
     assert all(record.source.api == "DeepCollectionPolicy.resource_guard" for record in stopped)
     assert collection["file_read_attempt_count"] == 0
     assert collection["successful_count"] == 0
@@ -2999,7 +3031,7 @@ def test_historical_log_fallback_obeys_global_file_cap_and_host_specific_keys(mo
     collector = PyVmomiDeepCollector("vc", "u", "p")
     collector._collection_started_at = time.perf_counter()
     hosts = [NS(name="esx-2", _moId="host-2"), NS(name="esx-1", _moId="host-1")]
-    records, collection = collector._collect_historical_logs(
+    records, collection = collector._collect_historical_logs_legacy(
         NS(diagnosticManager=Manager()),
         hosts,
         "ds-log-cap",
@@ -3012,8 +3044,8 @@ def test_historical_log_fallback_obeys_global_file_cap_and_host_specific_keys(mo
     assert kwargs["log_keys_by_host"] == {"host-1": ["vmkernel"]}
     assert kwargs["vcenter_log_keys"] == ["vpxd"]
     assert collection["file_read_attempt_count"] == 2
-    assert collection["budget_limited_count"] == 13
-    assert sum(record.metadata["log_status"] == "file_limit_reached" for record in records) == 13
+    assert collection["budget_limited_count"] == 15
+    assert sum(record.metadata["log_status"] == "file_limit_reached" for record in records) == 15
 
 
 def test_historical_log_fallback_isolates_vcenter_and_per_host_failures(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -3056,7 +3088,7 @@ def test_historical_log_fallback_isolates_vcenter_and_per_host_failures(monkeypa
     collector = PyVmomiDeepCollector("vc", "u", "p")
     collector._collection_started_at = time.perf_counter()
     hosts = [NS(name="esx-fail", _moId="host-fail"), NS(name="esx-ok", _moId="host-ok")]
-    records, collection = collector._collect_historical_logs(
+    records, collection = collector._collect_historical_logs_legacy(
         NS(diagnosticManager=Manager()),
         hosts,
         "ds-log-scope-isolation",
@@ -3564,13 +3596,14 @@ def test_certificate_collection_guard_stops_before_next_host() -> None:
 
 
 def test_certificate_collection_covers_vcenter_hosts_and_expired_certificates() -> None:
-    soon = datetime.now(UTC) + timedelta(days=30)
-    expired = datetime.now(UTC) - timedelta(days=2)
+    captured = datetime(2026, 9, 28, 1, tzinfo=UTC)
+    soon = captured + timedelta(days=30)
+    expired = captured - timedelta(days=2)
     collector = PyVmomiDeepCollector("vc", "u", "p")
     collector._probe_host_tls_not_after = lambda endpoint, **_kwargs: soon if endpoint == "vc" else None
     hosts = [NS(name="esx-expired", _moId="host-expired", config=NS(certificateInfo=NS(notAfter=expired)))]
 
-    records = collector._certificate_records(hosts, "ds-certificate-lifecycle", "2026-09-28T01:00:00Z")
+    records = collector._certificate_records(hosts, "ds-certificate-lifecycle", captured.isoformat())
 
     by_entity = {record.entity.type: record for record in records}
     assert set(by_entity) == {"vCenter", "HostSystem"}
@@ -3665,6 +3698,8 @@ def test_resource_guard_stops_later_core_phases_and_degraded_analysis_has_no_pas
     )
     service_instance = NS(RetrieveContent=lambda: content)
 
+    pressure = {"high": False}
+
     class Monitor:
         def __init__(self, *_args, **_kwargs):
             self.samples = 0
@@ -3674,8 +3709,11 @@ def test_resource_guard_stops_later_core_phases_and_degraded_analysis_has_no_pas
 
         def latest_sample(self):
             self.samples += 1
-            rss = 1024 if self.samples == 1 else 20 * 1024 * 1024
+            rss = 20 * 1024 * 1024 if pressure["high"] else 1024
             return {"status": "ok", "rss_bytes": rss, "cpu_percent_of_machine": 1.0}
+
+        def refresh_rss(self):
+            pass
 
         def stop(self):
             return {"status": "ok", "sample_count": self.samples}
@@ -3688,6 +3726,10 @@ def test_resource_guard_stops_later_core_phases_and_degraded_analysis_has_no_pas
     collector._resource_snapshot = lambda include_network=True: dict(resource_sample)
     collector._view = lambda _content, _kind: []
     snapshot_calls = []
+    def certificate_step(*_args, **_kwargs):
+        pressure["high"] = True
+        return []
+    collector._certificate_records = certificate_step
     collector._snapshot_records = lambda *_args: snapshot_calls.append(True) or []
 
     dataset = collector.collect(policy=DeepCollectionPolicy(resource_memory_limit_mb=10))
@@ -3714,6 +3756,10 @@ def test_resource_monitor_starts_before_vcenter_connect_and_connection_failure_r
 
         def start(self):
             calls.append("monitor_start")
+        def refresh_rss(self):
+            pass
+        def latest_sample(self):
+            return {"status": "unavailable"}
 
         def stop(self):
             calls.append("monitor_stop")
@@ -3738,7 +3784,7 @@ def test_resource_monitor_starts_before_vcenter_connect_and_connection_failure_r
     log_collection = next(item for item in dataset.collection_log if item["action"] == "logs.history")
     assert log_collection["status"] == "unavailable"
     categories = {item["category"]: item for item in log_collection["category_results"]}
-    assert len(categories) == 8
+    assert len(categories) == 9
     assert categories["vpxd"]["status"] == "timeout"
     assert all(categories[name]["reason"] == "host_inventory_unavailable" for name in ("vmkernel", "hostd", "vpxa", "vobd", "syslog", "vsan"))
     log_record = next(record for record in dataset.records if record.kind == "log")
@@ -3803,6 +3849,11 @@ def test_retrieve_content_timeout_returns_unavailable_dataset_and_disconnects(mo
 
         def start(self):
             calls.append("monitor_start")
+
+        def refresh_rss(self):
+            pass
+        def latest_sample(self):
+            return {"status": "unavailable"}
 
         def stop(self):
             if not stopped["value"]:
@@ -3907,9 +3958,12 @@ def test_event_collection_cancellation_marks_partial_window_without_false_pass()
         return calls["count"] >= 3
 
     class EventCollector:
-        def ReadNext(self, _count):
-            event = NS(createdTime=datetime(2026, 9, 24, 0, 0, tzinfo=UTC), fullFormattedMessage="Physical NIC vmnic0 linkstate is down")
-            return [event] * _count
+        def ReadPrevious(self, _count):
+            return [
+                NS(key=index, createdTime=datetime(2026, 9, 24, 0, 0, tzinfo=UTC),
+                   fullFormattedMessage="Physical NIC vmnic0 linkstate is down")
+                for index in range(_count)
+            ]
 
         def DestroyCollector(self):
             calls["destroyed"] = True
@@ -3936,9 +3990,13 @@ def test_event_collection_resource_guard_stops_between_batches_and_marks_degrade
         return "budget_exceeded" if state["guard_calls"] >= 3 else None
 
     class EventCollector:
-        def ReadNext(self, count):
+        def ReadPrevious(self, count):
             state["read_calls"] += 1
-            return [NS(createdTime=datetime(2026, 9, 24, 0, 0, tzinfo=UTC), fullFormattedMessage="event") for _ in range(count)]
+            return [
+                NS(key=index, createdTime=datetime(2026, 9, 24, 0, 0, tzinfo=UTC),
+                   fullFormattedMessage="event")
+                for index in range(count)
+            ]
 
         def DestroyCollector(self):
             state["destroyed"] = True
@@ -3996,7 +4054,7 @@ def test_customer_visible_finding_requires_verification_guidance() -> None:
 
 def test_empty_connection_failure_reports_explain_no_analysis_without_false_pass(tmp_path: Path) -> None:
     from vstacklens.deep.contracts import DeepReport
-    from vstacklens.deep.report import DeepHtmlReportBuilder, DeepWordReportBuilder
+    from vstacklens.deep.report import DeepHtmlReportBuilder
 
     dataset = DeepDataset.from_json(FIXTURE)
     dataset.records = []
@@ -4004,18 +4062,15 @@ def test_empty_connection_failure_reports_explain_no_analysis_without_false_pass
     dataset.collection_log = [{"action": "connection", "status": "timeout"}]
     report = DeepReport(analysis_scope=[], pass_summary=[], findings=[])
     html_path = DeepHtmlReportBuilder().render(report, tmp_path / "failure.html", dataset)
-    docx_path = DeepWordReportBuilder().render(report, tmp_path / "failure.docx", dataset)
     html = html_path.read_text(encoding="utf-8")
-    docx = Document(docx_path)
-    word_text = "\n".join([p.text for p in docx.paragraphs] + [c.text for table in docx.tables for row in table.rows for c in row.cells])
+    view = json.loads((html_path.parent / 'data/report_view.json').read_text('utf-8'))
 
-    for text in (html, word_text):
-        assert "本次未能连接 vCenter 并取得环境清单" in text
-        assert "本报告不表示环境正常" in text
-        assert "timeout" not in text.casefold()
-        assert "UNAVAILABLE" not in text
-    assert "无可展示的通过项聚合" in word_text
-    assert "Evidence 附录" not in word_text
+    for text in (html,):
+        assert '本次连接 vCenter 失败，未形成巡检结论' in text
+        assert view['summary']['data_state'] == 'unavailable'
+        assert '未发现需要处理' not in view['summary']['conclusion']
+        assert 'timeout' not in str(view['summary']).casefold()
+        assert 'UNAVAILABLE' not in str(view['environment'])
 
 
 @pytest.mark.parametrize(
@@ -4032,7 +4087,7 @@ def test_customer_report_discloses_log_coverage_without_claiming_normal(
     expected_phrase: str,
 ) -> None:
     from vstacklens.deep.contracts import DeepReport
-    from vstacklens.deep.report import DeepHtmlReportBuilder, DeepWordReportBuilder
+    from vstacklens.deep.report import DeepHtmlReportBuilder
 
     dataset = DeepDataset.from_json(FIXTURE)
     dataset.collection_log = [
@@ -4047,12 +4102,9 @@ def test_customer_report_discloses_log_coverage_without_claiming_normal(
     ]
     report = DeepReport(analysis_scope=[], pass_summary=[], findings=[])
     html_path = DeepHtmlReportBuilder().render(report, tmp_path / f"logs-{log_status}.html", dataset)
-    docx_path = DeepWordReportBuilder().render(report, tmp_path / f"logs-{log_status}.docx", dataset)
     html = html_path.read_text(encoding="utf-8")
-    word = Document(docx_path)
-    word_text = "\n".join([paragraph.text for paragraph in word.paragraphs] + [cell.text for table in word.tables for row in table.rows for cell in row.cells])
 
-    for rendered in (html, word_text):
+    for rendered in (html,):
         assert expected_phrase in rendered
         assert "部分来源读取权限受限" in rendered
         assert "本次未形成日志与事件/任务/性能的可验证关联" in rendered
@@ -4173,7 +4225,7 @@ def test_customer_report_log_coverage_shows_actual_retained_time_ranges_and_page
 
 def test_customer_reports_show_matched_log_event_task_and_performance_pointers(tmp_path: Path) -> None:
     from vstacklens.deep.contracts import DeepReport
-    from vstacklens.deep.report import DeepHtmlReportBuilder, DeepWordReportBuilder
+    from vstacklens.deep.report import DeepHtmlReportBuilder
 
     dataset = DeepDataset.from_json(FIXTURE)
     dataset.collection_log = [{"action": "logs.history", "status": "ok", "category_count": 1, "successful_count": 1}]
@@ -4266,24 +4318,12 @@ def test_customer_reports_show_matched_log_event_task_and_performance_pointers(t
     dataset.records = [log, task, perf]
     report = DeepReport(analysis_scope=[], pass_summary=[], findings=[])
     html_path = DeepHtmlReportBuilder().render(report, tmp_path / "correlated.html", dataset)
-    docx_path = DeepWordReportBuilder().render(report, tmp_path / "correlated.docx", dataset)
     html = html_path.read_text(encoding="utf-8")
-    word_doc = Document(docx_path)
-    word = "\n".join([paragraph.text for paragraph in word_doc.paragraphs] + [cell.text for table in word_doc.tables for row in table.rows for cell in row.cells])
-
-    for rendered in (html, word):
-        assert "日志时间关联（共现不代表因果）" in rendered
-        assert "vim.event.HostFailedEvent" in rendered
-        assert "Event Key 487709" in rendered
-        assert "日志 2026-09-24T23:59:36Z（源日志第 3621 行），摘要 vmnic4 link down" in rendered
-        assert "vmnic4 down" in rendered
-        assert "events/event.ndjson#NET-DEEP-001/host-1" in rendered
-        assert "parent:r4/events/event.ndjson#event-key-487709" in rendered
-        assert "TaskManager.recentTask" in rendered
-        assert "PerformanceManager.QueryPerf" in rendered
-        assert "logs/log.ndjson#host-1/ha/direct-esxi" in rendered
-        assert "events/task.ndjson#task-1" in rendered
-        assert "perf/perf.ndjson#cpu-ready" in rendered
+    view = json.loads((html_path.parent / 'data/report_view.json').read_text('utf-8'))
+    assert not view['chains'] and not view['timeline']['events']
+    assert view['summary']['data_state'] == 'unavailable'
+    assert dataset.records == [log, task, perf]  # Unassessed inputs remain in the Dataset, not an invented chain.
+    for rendered in (html,):
         assert "PRIVATE LOG BODY" not in rendered
         assert "PRIVATE EVENT MESSAGE" not in rendered
         assert "PRIVATE TASK SUMMARY" not in rendered
@@ -4298,25 +4338,18 @@ def test_threshold_policy_requires_source_metadata() -> None:
 def test_deep_service_emits_customer_report_and_internal_diagnostic(tmp_path: Path) -> None:
     report_dir = tmp_path / "deep-report"
     docx_path = tmp_path / "deep-report.docx"
-    result = DeepInspectionService().analyze_dataset(FIXTURE, report_dir, docx_out=docx_path)
+    result = DeepInspectionService().analyze_dataset(FIXTURE, report_dir)
 
     assert result.html_path.exists()
-    assert result.docx_path == docx_path
-    assert docx_path.exists()
+    assert result.docx_path is None
+    assert not docx_path.exists()
     assert result.diagnostic_path.exists()
     assert (tmp_path / "deep-history.db").exists()
     html = result.html_path.read_text(encoding="utf-8")
-    assert "L0 摘要" in html
-    assert "本次已完成分析范围" in html
-    assert "趋势" in html
-    assert "verification_guidance" not in html
-    assert "NOT_EVALUATED" not in html
-    assert "TrendAnalyzer" in html
+    assert '发现清单' in html and '巡检范围与资料' in html
+    assert result.pdf_path.is_file() and not result.pdf_error
+    assert result.report_view['statistics']['handle'] + result.report_view['statistics']['trend'] == len(result.report_view['findings'])
 
-    text = "\n".join(paragraph.text for paragraph in Document(docx_path).paragraphs)
-    assert "人工复核指引" in text
-    assert "Evidence 附录" in text
-    assert "NOT_EVALUATED" not in text
 
     diagnostic = json.loads(result.diagnostic_path.read_text(encoding="utf-8"))
     assert {item["status"] for item in diagnostic["rule_results"]} >= {"FINDING", "PASS"}
@@ -4324,7 +4357,7 @@ def test_deep_service_emits_customer_report_and_internal_diagnostic(tmp_path: Pa
 
 def test_customer_reports_summarize_event_evidence_and_keep_full_dataset_pointer(tmp_path: Path) -> None:
     from vstacklens.deep.contracts import DeepReport, DeepSource, DeepWindow
-    from vstacklens.deep.report import DeepHtmlReportBuilder, DeepWordReportBuilder, _evidence_summary_lines
+    from vstacklens.deep.report import DeepHtmlReportBuilder, _evidence_summary_lines
 
     dataset = DeepDataset.from_json(FIXTURE)
     entity = DeepEntity(type="HostSystem", stable_id="host-1", display_ref="esx-1")
@@ -4391,6 +4424,7 @@ def test_customer_reports_summarize_event_evidence_and_keep_full_dataset_pointer
     assert all(not line.startswith("{") for line in config_lines)
     finding = DeepFinding(
         finding_id="f:event-summary",
+        display_priority='P3',
         rule_id="HIST-DEEP-001",
         rule_version="1.0.0",
         title="历史链路事件",
@@ -4405,30 +4439,18 @@ def test_customer_reports_summarize_event_evidence_and_keep_full_dataset_pointer
     )
     report = DeepReport(findings=[finding])
     html_path = DeepHtmlReportBuilder().render(report, tmp_path / "event-summary.html", dataset)
-    docx_path = DeepWordReportBuilder().render(report, tmp_path / "event-summary.docx", dataset)
     html_text = html_path.read_text(encoding="utf-8")
     payload_text = (html_path.parent / "deep_report_payload.json").read_text(encoding="utf-8")
-    event_doc = Document(docx_path)
-    docx_text = "\n".join(paragraph.text for paragraph in event_doc.paragraphs)
-    evidence_index = next(index for index, paragraph in enumerate(event_doc.paragraphs) if paragraph.text.startswith("Evidence Ref"))
-
-    for rendered in (html_text, docx_text):
-        assert "五条历史事件命中该规则" in rendered
-        assert "sample-event-1" in rendered
-        assert "sample-event-3" in rendered
-        assert "其余 2 条样本保留在 Dataset 原始证据中" in rendered
-        assert "events/event.ndjson#host-1/HIST-DEEP-001" in rendered
-        assert "sample-event-4" not in rendered
-        assert "private-moid-1" not in rendered
-        assert "resolved_entities" not in rendered
-    assert event_doc.paragraphs[evidence_index].paragraph_format.keep_with_next
-    assert event_doc.paragraphs[evidence_index + 1].text.startswith("来源：")
-    assert event_doc.paragraphs[evidence_index + 1].paragraph_format.keep_with_next
+    view = json.loads((html_path.parent / 'data/report_view.json').read_text('utf-8'))
+    projected = view['findings'][0]['evidence'][0]
+    assert ['记录摘要', '五条历史事件命中该规则。'] in projected['blocks'][0]['rows']
+    assert len(projected['blocks'][1]['rows']) == 3
+    assert '其余 2 条见原始数据包' in projected['blocks'][2]['text']
+    assert projected['raw_pointer'] == 'events/event.ndjson#host-1/HIST-DEEP-001'
+    assert projected['ref'] == evidence.ref
+    assert 'sample-event-4' not in html_text and 'private-moid-1' not in html_text
     assert "sample-event-4" not in payload_text
     assert "private-moid-1" not in payload_text
-    assert event_doc.paragraphs[evidence_index].paragraph_format.keep_with_next
-    assert event_doc.paragraphs[evidence_index + 1].text.startswith("来源：")
-    assert event_doc.paragraphs[evidence_index + 1].paragraph_format.keep_with_next
 
     many_evidence = [
         evidence.model_copy(
@@ -4442,20 +4464,14 @@ def test_customer_reports_summarize_event_evidence_and_keep_full_dataset_pointer
     many_finding = finding.model_copy(update={"finding_id": "f:event-summary-many", "evidence": many_evidence})
     many_report = DeepReport(findings=[many_finding])
     many_html_path = DeepHtmlReportBuilder().render(many_report, tmp_path / "event-summary-many.html", dataset)
-    many_docx_path = DeepWordReportBuilder().render(many_report, tmp_path / "event-summary-many.docx", dataset)
     many_html = many_html_path.read_text(encoding="utf-8")
-    many_tables = Document(many_docx_path).tables
 
-    assert 'class="evidence-table"' in many_html
-    assert "esx-11" in many_html
-    assert "ev:event/host-11/sample" in many_html
-    evidence_table = next(table for table in many_tables if len(table.rows) == 13)
-    assert evidence_table.rows[0].cells[0].text == "对象"
-    assert evidence_table.rows[-1].cells[0].text == "esx-11"
+    many_view = json.loads((many_html_path.parent / 'data/report_view.json').read_text('utf-8'))
+    assert len(many_view['findings'][0]['evidence']) == 12
+    assert 'esx-11' in many_html and 'ev:event/host-11/sample' in many_html
 
     uplink_finding = finding.model_copy(update={"finding_id": "f:uplink-table", "rule_id": "NET-DEEP-003", "evidence": many_evidence[:5]})
     uplink_report = DeepReport(findings=[uplink_finding])
     uplink_html_path = DeepHtmlReportBuilder().render(uplink_report, tmp_path / "uplink-table.html", dataset)
-    uplink_docx_path = DeepWordReportBuilder().render(uplink_report, tmp_path / "uplink-table.docx", dataset)
-    assert 'class="evidence-table"' in uplink_html_path.read_text(encoding="utf-8")
-    assert any(len(table.rows) == 6 for table in Document(uplink_docx_path).tables)
+    uplink_view = json.loads((uplink_html_path.parent / 'data/report_view.json').read_text('utf-8'))
+    assert len(uplink_view['findings'][0]['evidence']) == 5

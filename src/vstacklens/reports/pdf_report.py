@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from vstacklens.reports.license_evidence import license_summary
+from vstacklens.reports.license_evidence import license_table
 
 import json
 import hashlib
@@ -66,6 +66,9 @@ class PdfReportEngine:
             raise RuntimeError(f"PDF 模板不存在：{template}")
         typst = self._typst_binary()
         payload = self._build_payload(report, report_context or {})
+        from vstacklens.application.report_names import is_report_name
+        payload['document_title'] = report.report_info.report_title
+        payload['named_report'] = is_report_name(report.report_info.report_title)
         work_parent = self._compilation_parent(output_path, typst)
         output_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -77,6 +80,7 @@ class PdfReportEngine:
             staged_template = root / "inspection-report.typ"
             staged_pdf = root / "inspection-report.pdf"
             shutil.copy2(template, staged_template)
+            shutil.copy2(package_resource_path('reports', 'templates', 'report-style.typ'), root / 'report-style.typ')
             (root / "scope_level_donut.svg").write_text(
                 self._scope_level_donut_svg(payload["scope"]),
                 encoding="utf-8",
@@ -109,6 +113,7 @@ class PdfReportEngine:
                 errors="replace",
                 timeout=180,
                 check=False,
+                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
             )
             if result.returncode != 0 or not staged_pdf.is_file():
                 diagnostic = (result.stderr or result.stdout or "Typst 未生成 PDF。").strip()
@@ -154,6 +159,8 @@ class PdfReportEngine:
                 # POSIX rename replaces a competing file; link publishes
                 # atomically with no overwrite and the stage is then removed.
                 os.link(candidate, output_path)
+            from vstacklens.application.artifact_safety import relocate_scan_receipts
+            relocate_scan_receipts(candidate, output_path)
 
     def _scope_level_donut_svg(self, scope: dict[str, Any]) -> str:
         size = 220
@@ -228,7 +235,9 @@ class PdfReportEngine:
                 return candidate
         raise RuntimeError("未找到登记的 Typst 编译器；请使用 packaging/stage_typst_runtime.ps1 准备离线运行时。")
 
-    def _build_payload(self, report: ReportData, report_context: dict[str, Any], *, _allow_connection_diagnostic: bool = False) -> dict[str, Any]:
+    def _build_payload(
+        self, report: ReportData, report_context: dict[str, Any], *, _allow_connection_diagnostic: bool = False
+    ) -> dict[str, Any]:
         from vstacklens.reports.customer_view import customer_labels
         from vstacklens.products.reporting import legacy_assessment_reports, has_legacy_sections
         assessments = legacy_assessment_reports(report)
@@ -240,17 +249,19 @@ class PdfReportEngine:
                 payload["vcenter_target_name"] = metadata["target_name"]
                 payload["vcenter_target_id"] = metadata["target_id"]
                 legacy_payloads.append(payload)
-            return {"wording": customer_labels(), "has_vcenter": True, "legacy_reports": legacy_payloads, "product_report": view,
+            return {"wording": customer_labels(), "has_vcenter": True,
+                    "legacy_reports": legacy_payloads, "product_report": view,
                     "customer_name": view["customer"], "report_date": view["generated_at"][:10],
                     "capture_date": view["generated_at"][:10], "scope": {}}
         if report.product_modules and not has_legacy_sections(report):
             view = self._pdf_product_view(report)
-            return {"wording": customer_labels(), "has_vcenter": False, "product_report": view, "customer_name": view["customer"],
+            return {"wording": customer_labels(), "has_vcenter": False,
+                    "product_report": view, "customer_name": view["customer"],
                     "report_date": view["generated_at"][:10], "capture_date": view["generated_at"][:10],
                     "scope": {}}
         from vstacklens.reports.customer_view import get_customer_problem_view, customer_display_facts
         shared_problems = get_customer_problem_view(report, report_context)
-        display_facts = customer_display_facts(report)
+        display_facts = customer_display_facts(report, report_context)
         caliber = shared_problems.caliber
         inventory = report.asset_inventory or {}
         details = inventory.get("details") or {}
@@ -347,15 +358,21 @@ class PdfReportEngine:
                 accumulate_host_usage("cpu", host_key, cpu)
                 accumulate_host_usage("memory", host_key, memory_mb)
             if state == "powered_on" and not props.get("is_system_vm") and cpu is not None:
-                top_cpu.append({"name": name, "host": vm_entry["host"], "value": cpu, "display": f"{cpu / 1000:,.2f} GHz"})
+                top_cpu.append({
+                    "name": name, "host": vm_entry["host"], "value": cpu, "display": f"{cpu / 1000:,.2f} GHz",
+                })
             if state == "powered_on" and not props.get("is_system_vm") and memory_mb is not None:
                 memory_gb = memory_mb / 1024
-                top_memory.append({"name": name, "host": vm_entry["host"], "value": memory_mb, "display": capacity_text(memory_gb)})
+                top_memory.append({
+                    "name": name, "host": vm_entry["host"], "value": memory_mb, "display": capacity_text(memory_gb),
+                })
             disk_gb = self._number(vm.get("diskGb"))
             if has_host:
                 accumulate_host_usage("capacity", host_key, disk_gb)
             if disk_gb is not None:
-                top_capacity.append({"name": name, "host": vm_entry["host"], "value": disk_gb, "display": capacity_text(disk_gb)})
+                top_capacity.append({
+                    "name": name, "host": vm_entry["host"], "value": disk_gb, "display": capacity_text(disk_gb),
+                })
             vcpu_count = self._number(props.get("vcpu_count"))
             if has_host:
                 accumulate_host_usage("vcpu", host_key, vcpu_count)
@@ -453,7 +470,9 @@ class PdfReportEngine:
                 health = "需关注"
             else:
                 health = "数据未采集"
-            connection = self._connection_state(host.get("connectionState"), host.get("maintenanceMode"), name in maintenance_names)
+            connection = self._connection_state(
+                host.get("connectionState"), host.get("maintenanceMode"), name in maintenance_names
+            )
             hosts.append({
                 "cluster": cluster_name,
                 "name": name,
@@ -494,7 +513,10 @@ class PdfReportEngine:
             usage = self._number(item.get("usagePct"))
             datastores.append({
                 "name": str(item.get("name") or "未命名数据存储"),
-                "type": "vSAN" if str(item.get("type") or "").casefold() == "vsan" else self._safe_customer_text(item.get("type")),
+                "type": (
+                    "vSAN" if str(item.get("type") or "").casefold() == "vsan"
+                    else self._safe_customer_text(item.get("type"))
+                ),
                 "clusters": list(item.get("clusters") or []),
                 "usage": usage,
                 "usage_text": self._percent_text(usage),
@@ -530,9 +552,13 @@ class PdfReportEngine:
         capacity = vsan.get("capacity") or {}
         vdisk_details = [item for item in (vsan.get("disk_details") or []) if isinstance(item, dict)]
         physical_disks = vsan.get("physical_disks")
-        disk_count = len(vdisk_details) if vdisk_details else (len(physical_disks) if isinstance(physical_disks, list) else None)
+        disk_count = (
+            len(vdisk_details) if vdisk_details else (len(physical_disks) if isinstance(physical_disks, list) else None)
+        )
         healthy_tokens = {"normal", "healthy", "green", "ok", "passed", "正常"}
-        unhealthy_tokens = {"red", "yellow", "warning", "error", "failed", "degraded", "offline", "absent", "unhealthy", "异常", "故障"}
+        unhealthy_tokens = {
+            "red", "yellow", "warning", "error", "failed", "degraded", "offline", "absent", "unhealthy", "异常", "故障",
+        }
         known_disk_states = [
             str(item.get("health") or "").strip().casefold()
             for item in vdisk_details
@@ -543,14 +569,18 @@ class PdfReportEngine:
         resync_objects = self._number(vsan.get("resync_object_count"))
         resync_bytes = self._number(vsan.get("resync_bytes"))
         no_resync = resync_objects == 0 and resync_bytes == 0
-        has_vsan = str(vsan.get("status") or "") != "not_applicable" and bool(vsan.get("clusters") or vsan.get("disk_details") or vsan.get("capacity", {}).get("total_gb"))
+        has_vsan = str(vsan.get("status") or "") != "not_applicable" and bool(
+            vsan.get("clusters") or vsan.get("disk_details") or vsan.get("capacity", {}).get("total_gb")
+        )
         disk_rows = [{
             "host": str(item.get("host") or ""), "group": str(item.get("disk_group") or ""),
             "role": str(item.get("role") or ""), "device": str(item.get("device") or ""),
             "health": self._disk_health_label(str(item.get("health") or "")),
             "disk_count": 1, "normal_summary": False,
         } for item in vdisk_details]
-        disk_rows.sort(key=lambda item: (item["host"].casefold(),item["group"].casefold(),item["role"].casefold(),item["device"].casefold()))
+        disk_rows.sort(key=lambda item: (
+            item["host"].casefold(), item["group"].casefold(), item["role"].casefold(), item["device"].casefold()
+        ))
         cluster_views = []
         cluster_details = []
         vm_summary_by_cluster = {str(item.get("cluster") or ""): item for item in cluster_vm_summary}
@@ -577,11 +607,16 @@ class PdfReportEngine:
                 "powered_off": int(vm_summary.get("powered_off", 0)),
                 "suspended": int(vm_summary.get("suspended", 0)),
                 "ha": "已启用" if props.get("ha_enabled") is True else "未启用" if props.get("ha_enabled") is False else "",
-                "drs": "已启用" if props.get("drs_enabled") is True else "未启用" if props.get("drs_enabled") is False else "",
+                "drs": (
+                    "已启用" if props.get("drs_enabled") is True else "未启用" if props.get("drs_enabled") is False else ""
+                ),
             })
             heartbeat_count = self._number(props.get("ha_heartbeat_datastore_count"))
             heartbeat_names = self._safe_list_text(props.get("heartbeat_datastore_names"))
-            heartbeat_summary = "" if heartbeat_count is None else f"{int(heartbeat_count)} 个" + (f"：{heartbeat_names}" if heartbeat_names else "")
+            heartbeat_summary = (
+                "" if heartbeat_count is None
+                else f"{int(heartbeat_count)} 个" + (f"：{heartbeat_names}" if heartbeat_names else "")
+            )
             cluster_details.append({
                 "name": name,
                 "kind": "vSAN" if name in vsan_cluster_names else "普通",
@@ -677,16 +712,7 @@ class PdfReportEngine:
                 known_host_certs.append(entry)
         certificate_hosts.sort(key=lambda item: (item["cluster"].casefold(), item["host"].casefold()))
         vcenter_count = int(bool(vcenter_days is not None or vcenter_direct_expiry or vcenter_cert_evidence))
-        licenses = [
-            f"{self._text(item.get('object_name'))} [{self._text(item.get('object_key'))}]："
-            + license_summary(self._properties(item), True, str(item.get("object_key") or ""))
-            for item in hosts_raw
-        ]
-        for item in self._records(details, "vCenter"):
-            licenses.append(
-                f"vCenter {self._text(item.get('object_name'))} [{self._text(item.get('object_key'))}]："
-                + license_summary(self._properties(item), False, str(item.get("object_key") or ""))
-            )
+        licenses = license_table(display_facts['licenses'])
 
         host_details = []
         for host in hosts:
@@ -694,7 +720,9 @@ class PdfReportEngine:
             pnic_rows = [item for item in (props.get("physical_nic_details") or []) if isinstance(item, dict)]
             vmk_rows = [item for item in (props.get("vmkernel_adapters") or []) if isinstance(item, dict)]
             security_rows = [item for item in (props.get("portgroup_security_issues") or []) if isinstance(item, dict)]
-            hardware_rows = [item for item in (props.get("host_hardware_health_issues") or []) if isinstance(item, dict)]
+            hardware_rows = [
+                item for item in (props.get("host_hardware_health_issues") or []) if isinstance(item, dict)
+            ]
             hardware_issue_labels = [
                 self._safe_customer_text(item.get("name") or item.get("description") or item.get("status") or "硬件状态异常")
                 for item in hardware_rows
@@ -724,7 +752,10 @@ class PdfReportEngine:
                     round(self._number(props.get("host_memory_allocation_ratio")) * 100, 1)
                     if self._number(props.get("host_memory_allocation_ratio")) is not None else None
                 ),
-                "overcommit": props.get("host_resource_overcommit") if isinstance(props.get("host_resource_overcommit"), bool) else None,
+                "overcommit": (
+                    props.get("host_resource_overcommit")
+                    if isinstance(props.get("host_resource_overcommit"), bool) else None
+                ),
                 "hardware_issue_count": self._number(props.get("host_hardware_health_issue_count")),
                 "hardware_red_count": self._number(props.get("host_hardware_health_red_count")),
                 "hardware_issues": hardware_rows,
@@ -748,9 +779,13 @@ class PdfReportEngine:
                 "portgroup_security_labels": [item for item in portgroup_issue_labels if item],
                 "portgroup_security_summary": "；".join(item for item in portgroup_issue_labels if item),
                 "vmotion_vmk_count": self._number(props.get("vmotion_vmk_count")),
-                "vsan_vmk_adapters": [item for item in (props.get("vsan_vmk_adapters") or []) if isinstance(item, dict)],
+                "vsan_vmk_adapters": [
+                    item for item in (props.get("vsan_vmk_adapters") or []) if isinstance(item, dict)
+                ],
             })
-        hardware_issue_column = bool(host_details) and all(item.get("hardware_issue_count") is not None for item in host_details)
+        hardware_issue_column = bool(host_details) and all(
+            item.get("hardware_issue_count") is not None for item in host_details
+        )
         power_policy_column = bool(host_details) and all(bool(item.get("power_policy")) for item in host_details)
         for host in host_details:
             props = hosts_by_name.get(host["name"], {})
@@ -791,12 +826,12 @@ class PdfReportEngine:
                 "effort": self._effort_label(first.get("remediation_effort")),
                 "verification": self._verification_label(first.get("verification_method")),
                 "rule_id": item["category_id"], "objects": entry.category["affected_objects"],
-                "evidence_rows": [{"name": self._break_long_tokens(obj["name"]), "level": obj["level"],
-                                   "scope": self._break_long_tokens(obj["location"]), "basis": self._break_long_tokens(obj["basis"]),
+                "evidence_rows": [{"name": obj["name"], "level": obj["level"],
+                                   "scope": obj["location"],
+                                   "basis": obj["basis"],
                                    "object_key": obj["object_key"]} for obj in item["objects"]],
                 "basis": [obj["basis"] for obj in item["objects"]],
-                "technical": {"headers":item["technical"]["headers"],
-                              "rows":[[self._break_long_tokens(cell) for cell in row] for row in item["technical"]["rows"]]} if item["technical"] else None,
+                "technical": item["technical"],
             })
         risk_counts = {level: sum(item["level"] == level for item in problems) for level in ("P1", "P2", "P3")}
         all_plan_counts = {level: sum(item["level"] == level for item in problems) for level in ("P1", "P2", "P3")}
@@ -822,7 +857,9 @@ class PdfReportEngine:
             {"title": item["title"], "level": item["level"], "objects": item["count"]}
             for item in problems
         ]
-        category_rows.sort(key=lambda item: (-item["objects"], {"P1": 0, "P2": 1, "P3": 2, "P4": 3}.get(item["level"], 9), item["title"].casefold()))
+        category_rows.sort(key=lambda item: (
+            -item["objects"], {"P1": 0, "P2": 1, "P3": 2, "P4": 3}.get(item["level"], 9), item["title"].casefold()
+        ))
         max_issue_category_objects = max((item["objects"] for item in category_rows), default=1)
 
         rule_source = report_context.get("rule_checklist") or (
@@ -846,7 +883,9 @@ class PdfReportEngine:
             scope_rows.append({"name": row["label"], "total": row["total"], "passed": row["passed"],
                                "problems": row["failed"], "highest_level": highest,
                                "pass_rate": round(row["passed"] * 100 / row["total"], 1) if row["total"] else 0,
-                               "pass_rate_text": percent_text(row["passed"] * 100 / row["total"] if row["total"] else 0)})
+                               "pass_rate_text": percent_text(
+                                   row["passed"] * 100 / row["total"] if row["total"] else 0
+                               )})
         scope_total_checks = statistics["total"]
         scope_passed_checks = statistics["passed"]
         scope_problem_checks = statistics["failed"]
@@ -858,7 +897,8 @@ class PdfReportEngine:
                                "share_pct": round(failed_level_counts[level] * 100 / scope_problem_checks, 1)
                                if scope_problem_checks else 0.0,
                                "share_pct_text": percent_text(failed_level_counts[level] * 100 / scope_problem_checks
-                                                              if scope_problem_checks else 0)} for level in ("P1", "P2", "P3")]
+                                                              if scope_problem_checks else 0)}
+                               for level in ("P1", "P2", "P3")]
         top_failed_checks = [{"name": row["name"], "scope": row["scope"], "level": row["highest_level"],
                               "failed": row["failed"]} for row in statistics["top_failed_checks"]]
         scope_summary_text = statistics["text"]
@@ -872,11 +912,14 @@ class PdfReportEngine:
             if self._excluded_report_item(item, excluded_rule_ids):
                 continue
             rid = str(item.get("rule_id") or "未记录")
-            name = self._safe_customer_text(item.get("rule_name") or item.get("title")) or rid
+            from vstacklens.reports.customer_names import customer_issue_name
+            name = customer_issue_name(rid, item.get("rule_name") or item.get("title"))
             evidence = item.get("evidence") if isinstance(item.get("evidence"), dict) else {}
             api_path = self._safe_customer_text(item.get("api_path") or evidence.get("api_path"))
             data_quality = self._safe_customer_text(item.get("data_quality") or evidence.get("data_quality"))
-            reason = self._safe_customer_text(item.get("reason") or item.get("unavailable_reason") or item.get("message"))
+            reason = self._safe_customer_text(
+                item.get("reason") or item.get("unavailable_reason") or item.get("message")
+            )
             if api_path and data_quality:
                 reason = f"未返回字段 {api_path}（{data_quality}）"
             elif api_path and not reason:
@@ -909,7 +952,10 @@ class PdfReportEngine:
                 "name": self._safe_customer_text(row.get("rule_name") or row.get("title")) or "未命名规则",
                 "object_type": self._safe_customer_text(row.get("object_type")) or "对象",
                 "count": int(row.get("count", row.get("c", 0)) or 0),
-                "reason": self._safe_customer_text(row.get("reason") or row.get("reason_zh")) or applicability_reasons.get(str(row.get("rule_id") or ""), "不满足该项适用条件"),
+                "reason": (
+                    self._safe_customer_text(row.get("reason") or row.get("reason_zh"))
+                    or applicability_reasons.get(str(row.get("rule_id") or ""), "不满足该项适用条件")
+                ),
             })
         unavailable_total = sum(item["count"] for item in unavailable_rows)
         not_applicable_total = sum(item["count"] for item in not_applicable_rows)
@@ -943,7 +989,9 @@ class PdfReportEngine:
                     "actual_speed": self._speed_text(nic.get("actual_speed_mb")),
                     "configured_speed": self._speed_text(nic.get("configured_speed_mb")),
                     "assessment": status,
-                    "assessment_basis": "主机级 pnic_down_count" if status == "链路中断" and link_state == "down" else "链路状态/速率明细",
+                    "assessment_basis": (
+                        "主机级 pnic_down_count" if status == "链路中断" and link_state == "down" else "链路状态/速率明细"
+                    ),
                 })
             for vmk in host["vmkernel_adapters"]:
                 row = self._vmkernel_row(host["name"], vmk)
@@ -974,7 +1022,10 @@ class PdfReportEngine:
                 link_state = str(nic.get("link_state") or "").casefold()
                 if link_state == "down" or assessment == "down" or "link_down" in issue_codes:
                     current_state = "链路断开"
-                elif assessment in {"degraded", "speed_mismatch", "speed_zero", "speed_below_1gbps"} or issue_codes.intersection({"speed_mismatch", "speed_zero", "speed_below_1gbps"}):
+                elif (
+                    assessment in {"degraded", "speed_mismatch", "speed_zero", "speed_below_1gbps"}
+                    or issue_codes.intersection({"speed_mismatch", "speed_zero", "speed_below_1gbps"})
+                ):
                     current_state = self._pnic_state_label(assessment, issue_codes)
                 else:
                     continue
@@ -1005,9 +1056,15 @@ class PdfReportEngine:
             "pnic_detail_count": len(all_pnics),
             "pnic_anomalies": pnic_anomalies,
             "pnic_anomaly_count": len(pnic_anomalies),
-            "pnic_details_are_partial": any(not host["pnic_rows"] and hosts_by_name.get(host["name"], {}).get("link_speed_detail") for host in host_details),
+            "pnic_details_are_partial": any(
+                not host["pnic_rows"] and hosts_by_name.get(host["name"], {}).get("link_speed_detail")
+                for host in host_details
+            ),
             "host_uplink_summary": [
-                {"host": host["name"], "down": int(host.get("pnic_down_count") or 0), "degraded": int(host.get("pnic_degraded_count") or 0)}
+                {
+                    "host": host["name"], "down": int(host.get("pnic_down_count") or 0),
+                    "degraded": int(host.get("pnic_degraded_count") or 0),
+                }
                 for host in host_details
             ],
         }
@@ -1021,17 +1078,24 @@ class PdfReportEngine:
             if not host_name or not group_name or raw_health not in healthy_tokens | unhealthy_tokens:
                 continue
             key = (host_name, group_name)
-            group = disk_group_map.setdefault(key, {"host": key[0], "name": key[1], "cache": 0, "capacity": 0, "healthy": 0, "disks": []})
+            group = disk_group_map.setdefault(
+                key, {"host": key[0], "name": key[1], "cache": 0, "capacity": 0, "healthy": 0, "disks": []}
+            )
             role = role_name.casefold()
             group["cache"] += int("cache" in role or "缓存" in role)
             group["capacity"] += int("capacity" in role or "容量" in role)
             group["healthy"] += int(raw_health in healthy_tokens)
             group["disks"].append(disk)
-        disk_groups = sorted(disk_group_map.values(), key=lambda item: (item["host"].casefold(), item["name"].casefold()))
+        disk_groups = sorted(
+            disk_group_map.values(), key=lambda item: (item["host"].casefold(), item["name"].casefold())
+        )
         for group in disk_groups:
             group["health_known"] = any(item.get("key") == "disks" for item in display_facts["vsan"]["items"])
         policy_summary = vsan.get("storage_policy_summary") or {}
-        policy_status = str(policy_summary.get("status") or policy_summary.get("api_status") or "unknown") if isinstance(policy_summary, dict) else "unknown"
+        policy_status = (
+            str(policy_summary.get("status") or policy_summary.get("api_status") or "unknown")
+            if isinstance(policy_summary, dict) else "unknown"
+        )
         policy_vm_counts = {"collected": 0, "api_error": 0, "other": 0}
         for vm_row in vms_raw:
             vm_props = self._properties(vm_row)
@@ -1045,19 +1109,26 @@ class PdfReportEngine:
         highest_datastore = max(datastore_usage_rows, key=lambda item: item["usage"], default=None)
         host_property_rows = [hosts_by_name.get(item["name"], {}) for item in host_details]
         # Maintenance is a display state; it must not erase a recorded connection.
-        connected_host_count = sum(str(item.get("connection_state") or "").casefold() == "connected" for item in host_property_rows)
+        connected_host_count = sum(
+            str(item.get("connection_state") or "").casefold() == "connected" for item in host_property_rows
+        )
         hardware_issue_total = sum(
             int(item["hardware_issue_count"] or 0)
             for item in host_details
             if item.get("hardware_issue_count") is not None
         )
         overcommit_host_count = sum(item.get("overcommit") is True for item in host_details)
-        vmotion_host_total = sum((item.get("vmotion_vmk_count") or 0) > 0 for item in host_details if item.get("vmotion_vmk_count") is not None)
+        vmotion_host_total = sum(
+            (item.get("vmotion_vmk_count") or 0) > 0
+            for item in host_details if item.get("vmotion_vmk_count") is not None
+        )
         security = {
             "ssh_running": sum(item.get("ssh_running") is True for item in host_property_rows),
             "shell_running": sum(item.get("esxi_shell_running") is True for item in host_property_rows),
             "ntp_configured": sum((self._number(item.get("ntp_server_count")) or 0) > 0 for item in host_property_rows),
-            "firewall_blocked": sum(item.get("firewall_default_incoming_blocked") is True for item in host_property_rows),
+            "firewall_blocked": sum(
+                item.get("firewall_default_incoming_blocked") is True for item in host_property_rows
+            ),
             "lockdown_enabled": sum(
                 str(item.get("lockdown_mode") or "").casefold() not in {"", "disabled", "lockdowndisabled", "未启用"}
                 for item in host_property_rows
@@ -1090,13 +1161,15 @@ class PdfReportEngine:
                 appendix_iso_vms.append({
                     "name": name,
                     "host": host_name,
-                    "iso_paths": self._break_long_tokens("、".join(str(item) for item in iso_paths if str(item).strip())),
+                    "iso_paths": "、".join(str(item) for item in iso_paths if str(item).strip()),
                 })
             state = self._power_state(vm.get("powerState") or props.get("power_state"))
             is_template = props.get("is_template")
             is_system_vm = props.get("is_system_vm")
             committed_bytes = self._number(props.get("storage_committed_bytes"))
-            committed_gb = round(committed_bytes / (1024**3), 1) if committed_bytes is not None and committed_bytes >= 0 else None
+            committed_gb = (
+                round(committed_bytes / (1024**3), 1) if committed_bytes is not None and committed_bytes >= 0 else None
+            )
             off_days = self._number(props.get("powered_off_days"))
             if state == "powered_off" and is_template is False and is_system_vm is False:
                 appendix_powered_off_vms.append({
@@ -1104,7 +1177,9 @@ class PdfReportEngine:
                     "host": host_name,
                     "datastores": "、".join(str(item) for item in datastore_names if str(item).strip()),
                     "committed_gb": committed_gb,
-                    "committed_display_value": committed_bytes / (1024**3) if committed_bytes is not None and committed_bytes >= 0 else None,
+                    "committed_display_value": (
+                        committed_bytes / (1024**3) if committed_bytes is not None and committed_bytes >= 0 else None
+                    ),
                     "off_days": off_days,
                 })
             if self._has_snapshot(props):
@@ -1125,8 +1200,8 @@ class PdfReportEngine:
                     "host": host_name,
                     "age_days": self._number(props.get("snapshot_age_days_max")),
                     "chain_depth": self._number(props.get("snapshot_chain_depth")),
-                    "snapshot_names": self._break_long_tokens("\n".join(snapshot_names)),
-                    "snapshot_created": self._break_long_tokens("\n".join(snapshot_created)),
+                    "snapshot_names": "\n".join(snapshot_names),
+                    "snapshot_created": "\n".join(snapshot_created),
                 })
             if saved_object_key({"object_type": "VirtualMachine", **vm}) in local_problem_keys:
                 appendix_local_datastore_vms.append({
@@ -1134,19 +1209,29 @@ class PdfReportEngine:
                     "host": host_name,
                     "datastores": "、".join(str(item) for item in local_names if str(item).strip()),
                     "committed_gb": committed_gb,
-                    "committed_display_value": committed_bytes / (1024**3) if committed_bytes is not None and committed_bytes >= 0 else None,
+                    "committed_display_value": (
+                        committed_bytes / (1024**3) if committed_bytes is not None and committed_bytes >= 0 else None
+                    ),
                 })
         for rows in (appendix_iso_vms, appendix_powered_off_vms, appendix_snapshot_vms, appendix_local_datastore_vms):
             rows.sort(key=lambda item: str(item.get("name") or "").casefold())
         appendix = {
             "iso_vms": appendix_iso_vms,
             "powered_off_vms": appendix_powered_off_vms,
-            "powered_off_days_column": bool(appendix_powered_off_vms) and all(item["off_days"] is not None for item in appendix_powered_off_vms),
-            "powered_off_capacity_column": bool(appendix_powered_off_vms) and all(item["committed_gb"] is not None for item in appendix_powered_off_vms),
+            "powered_off_days_column": bool(appendix_powered_off_vms) and all(
+                item["off_days"] is not None for item in appendix_powered_off_vms
+            ),
+            "powered_off_capacity_column": bool(appendix_powered_off_vms) and all(
+                item["committed_gb"] is not None for item in appendix_powered_off_vms
+            ),
             "snapshot_vms": appendix_snapshot_vms,
-            "snapshot_age_column": bool(appendix_snapshot_vms) and all(item["age_days"] is not None for item in appendix_snapshot_vms),
+            "snapshot_age_column": bool(appendix_snapshot_vms) and all(
+                item["age_days"] is not None for item in appendix_snapshot_vms
+            ),
             "local_datastore_vms": appendix_local_datastore_vms,
-            "local_datastore_capacity_column": bool(appendix_local_datastore_vms) and all(item["committed_gb"] is not None for item in appendix_local_datastore_vms),
+            "local_datastore_capacity_column": bool(appendix_local_datastore_vms) and all(
+                item["committed_gb"] is not None for item in appendix_local_datastore_vms
+            ),
         }
         optimization_object_count = sum(int(item.get("count") or 0) for item in optimizations)
 
@@ -1167,7 +1252,10 @@ class PdfReportEngine:
             "problem_checks": scope_problem_checks,
             "level_distribution": level_distribution,
             "top_failed_checks": top_failed_checks,
-            "all_passed": scope_problem_checks == 0 and scope_total_checks > 0 and not (unavailable_total or context_statuses.get("unavailable") or context_statuses.get("error")),
+            "all_passed": (
+                scope_problem_checks == 0 and scope_total_checks > 0
+                and not (unavailable_total or context_statuses.get("unavailable") or context_statuses.get("error"))
+            ),
             "no_results": scope_total_checks == 0,
             "summary_text": scope_summary_text,
             "rule_checklist": rule_checklist,
@@ -1176,7 +1264,7 @@ class PdfReportEngine:
             "wording": customer_labels(),
             "customer_statistics": statistics,
             "display_facts": display_facts,
-            "customer_name": report.customer_info.customer_name or "未指定客户",
+            "customer_name": report.customer_info.customer_name,
             "run_id": report.report_info.run_id,
             "report_date": capture_date,
             "capture_date": capture_date,
@@ -1187,7 +1275,11 @@ class PdfReportEngine:
             "optimization_count": optimization_count,
             "risk_counts": risk_counts,
             "health_conclusion": caliber["health"]["label"],
-            "customer_caliber": {"version": caliber["version"], "counts": caliber["counts"], "affected_counts": caliber["affected_counts"], "affected_total": caliber["affected_total"], "health": caliber["health"]},
+            "customer_caliber": {
+                "version": caliber["version"], "counts": caliber["counts"],
+                "affected_counts": caliber["affected_counts"],
+                "affected_total": caliber["affected_total"], "health": caliber["health"],
+            },
             "affected_counts": affected_counts,
             "issue_object_count": issue_object_count,
             "optimization_object_count": optimization_object_count,
@@ -1196,11 +1288,16 @@ class PdfReportEngine:
             "hardware_issue_column": hardware_issue_column,
             "power_policy_column": power_policy_column,
             "overcommit_host_count": overcommit_host_count,
-            "overcommit_display": str(overcommit_host_count) + "/" + str(len(host_details)) if host_details and all(x.get("overcommit") is not None for x in host_details) else "",
+            "overcommit_display": (
+                str(overcommit_host_count) + "/" + str(len(host_details))
+                if host_details and all(x.get("overcommit") is not None for x in host_details) else ""
+            ),
             "vmotion_host_total": vmotion_host_total,
             "security": security,
             "datastore_usage_known": len(datastore_usage_rows),
-            "highest_datastore_usage": self._percent_text(highest_datastore.get("usage") if highest_datastore else None),
+            "highest_datastore_usage": self._percent_text(
+                highest_datastore.get("usage") if highest_datastore else None
+            ),
             "highest_datastore_pct": self._number(highest_datastore.get("usage")) if highest_datastore else 0,
             "highest_host_memory_name": highest_host_memory["name"] if highest_host_memory else "",
             "highest_host_memory_pct": highest_host_memory["memory_pct"] if highest_host_memory else None,
@@ -1264,7 +1361,7 @@ class PdfReportEngine:
                 "vcenter_count": vcenter_count,
                 "hosts": certificate_hosts,
                 "known_host_count": len(known_host_certs),
-                "licenses": licenses,
+                "license_table": licenses,
                 "summary": self._certificate_summary(vcenter_count, vcenter_days, known_host_certs, len(hosts)),
             },
             "vsan": {
@@ -1274,7 +1371,10 @@ class PdfReportEngine:
                     vsan.get("object_count"), vsan.get("vmdk_count"),
                 )),
                 "clusters": list(vsan.get("clusters") or []),
-                "vmkernel_interfaces": [f"{adapter.get('host_name') or adapter.get('host')} / {adapter.get('device')}" for adapter in (vsan.get("network") or {}).get("vmkernels", [])],
+                "vmkernel_interfaces": [
+                    f"{adapter.get('host_name') or adapter.get('host')} / {adapter.get('device')}"
+                    for adapter in (vsan.get("network") or {}).get("vmkernels", [])
+                ],
                 "total_gb": self._number(capacity.get("total_gb")),
                 "total_display": capacity_text(capacity.get("total_gb")),
                 "used_gb": self._number(capacity.get("used_gb")),
@@ -1298,7 +1398,9 @@ class PdfReportEngine:
                 "planned_resync_count": self._number(vsan.get("planned_resync_count")),
                 "storage_policy_summary": policy_summary,
                 "storage_policy_status": policy_status,
-                "storage_policy_failure": policy_status in {"api_error", "unavailable", "permission_denied", "unsupported"},
+                "storage_policy_failure": policy_status in {
+                    "api_error", "unavailable", "permission_denied", "unsupported",
+                },
                 "storage_policy_vm_counts": policy_vm_counts,
                 "health_issue_count": self._number(vsan.get("health_issue_count")),
                 "disk_issue_count": self._number(vsan.get("disk_issue_count")),
@@ -1306,7 +1408,9 @@ class PdfReportEngine:
                 "used_percent_text": self._percent_text(capacity.get("used_percent")),
                 "resync_objects_text": "0" if no_resync else self._number_text(resync_objects),
                 "resync_bytes_text": self._bytes_text(0 if no_resync else resync_bytes),
-                "resync_eta_text": f"{vsan['resync_eta_seconds']} 秒" if vsan.get("resync_eta_seconds") is not None else "",
+                "resync_eta_text": (
+                    f"{vsan['resync_eta_seconds']} 秒" if vsan.get("resync_eta_seconds") is not None else ""
+                ),
                 "planned_resync_text": "0" if no_resync else "",
                 "resync_summary_text": (
                     "当前无待重同步对象或数据" if no_resync else
@@ -1350,11 +1454,13 @@ class PdfReportEngine:
                     "expiry_display": f"{expiry}（剩余 {int(days)} 天）" if expiry and days is not None else expiry,
                     "remaining_days": days, "date_source": entry.get("date_source", ""),
                     "derived": entry.get("derived", False), "expiry_known": bool(expiry),
-                    "status": self._certificate_status(days),
-                    "attention": days is not None and 0 < days <= 90,
-                    "expired": days is not None and days <= 0}
+                    "status": entry.get('status','资料不足'), 'risk_level':entry.get('risk_level',''),
+                    "attention": entry.get('status')=='即将过期',
+                    "expired": entry.get('status')=='已过期'}
         payload["certificates"]["vcenter"] = certificate_display(display_facts["certificates"].get("vcenter"))
-        payload["certificates"]["hosts"] = [certificate_display(entry) for entry in display_facts["certificates"]["hosts"]]
+        payload["certificates"]["hosts"] = [
+            certificate_display(entry) for entry in display_facts["certificates"]["hosts"]
+        ]
         payload["certificates"]["summary"] = ""
         payload["problem_count"] = display_facts["counts"]["problem_count"]
         payload["issue_object_count"] = display_facts["counts"]["affected_total"]
@@ -1362,9 +1468,15 @@ class PdfReportEngine:
         network["error_count"] = display_facts["network"].get("error_count")
         self._customer_display_fields(payload, hosts_by_name, host_memory_total_mb if host_memory_values else None)
         payload["narratives"] = build_pdf_narratives(payload)
-        vmk_complete = bool(host_property_rows) and all(isinstance(x.get("vmkernel_adapters"), list) for x in host_property_rows)
-        network["vmkernel_display"] = str(network["vmkernel_count"]) if vmk_complete or network["vmkernel_count"] else ""
-        network["pnic_anomaly_display"] = str(network["pnic_anomaly_count"]) + " 条" if network["pnic_anomaly_count"] is not None else ""
+        vmk_complete = bool(host_property_rows) and all(
+            isinstance(x.get("vmkernel_adapters"), list) for x in host_property_rows
+        )
+        network["vmkernel_display"] = (
+            str(network["vmkernel_count"]) if vmk_complete or network["vmkernel_count"] else ""
+        )
+        network["pnic_anomaly_display"] = (
+            str(network["pnic_anomaly_count"]) + " 条" if network["pnic_anomaly_count"] is not None else ""
+        )
         payload["narratives"]["network"] = display_facts["network"]["summary"]
         payload["narratives"]["network_security"] = payload["narratives"]["network"] + payload["narratives"]["security"]
         from vstacklens.reports.presentation import delivery_overview
@@ -1530,42 +1642,19 @@ class PdfReportEngine:
                          else "（本字段已在前段列完）" for items in parts]
                 if fragment:
                     cells[0] += f"\n（同一告警续段 {fragment + 1}）"
-                result.append([re.sub(r"\S{17,}", lambda match: "\u200b".join(match.group(0)[i:i + 16]
-                               for i in range(0, len(match.group(0)), 16)), value) for value in cells])
+                result.append(cells)
         return result
-
-    @staticmethod
-    def _break_long_tokens(value: str) -> str:
-        # Presentation-only break opportunities; every original character stays.
-        # The source ReportData and stored object evidence remain byte-for-byte.
-        return re.sub(r"\S{28,}", lambda match: "\u200b".join(match.group(0)[i:i + 24]
-                                                               for i in range(0, len(match.group(0)), 24)), str(value))
 
     def _pdf_product_view(self, report: ReportData) -> dict[str, Any]:
         from vstacklens.products.reporting import product_report_view
         view = product_report_view(report)
-        def cell(value, weight=1, total=1):
-            # This template is A4 landscape with 10 mm side margins and 5 pt
-            # cell insets. Bound an unbreakable piece by the actual column,
-            # using a full-width 10.5 pt glyph as the conservative estimate.
-            # Existing vCenter/ISO presentation and public evidence are not
-            # changed. Only this derived product PDF view receives soft breaks.
-            column_points = (297 - 20) * 72 / 25.4 * weight / total - 10
-            size = max(4, min(24, int(column_points / 10.5)))
-            return re.sub(r"\S{" + str(size + 1) + r",}",
-                          lambda match: "\u200b".join(match.group(0)[i:i + size]
-                              for i in range(0, len(match.group(0)), size)), str(value))
-        for target in view.get("targets") or []:
-            for field, weight in (("name", 1), ("address", 1), ("limits", 2)):
-                if target.get(field):
-                    target[field] = cell(target[field], weight, 4)
-        view["navigation"] = [cell(item) for item in view.get("navigation") or []]
         for section in view["sections"]:
-            section["name"] = cell(section["name"])
-            for alert in section["native_alerts"]:
-                alert["time"] = self._break_long_tokens(alert["time"])
             body = section.get("body") or {}
             for table in body.get("tables") or []:
+                if table.get('role') in {'graded_objects', 'native_alerts'} and len(table.get('rows') or []) > 5:
+                    table['rows'] = table['rows'][:5]
+                    table['title'] += (f"（已读{table['object_total']}条，列示5条，其余见HTML与Word）" if table.get('role') == 'native_alerts'
+                                       else f"（列示5个对象，完整{table['object_total']}个见HTML与Word）")
                 weights = table.get("weights") or [1] * len(table["columns"])
                 total = sum(weights)
                 rows = []
@@ -1579,11 +1668,8 @@ class PdfReportEngine:
                                   for items in parts]
                         if fragment:
                             values[0] += f"\n（同一对象续段 {fragment + 1}）"
-                        rows.append([cell(value, weights[i], total) for i, value in enumerate(values)])
+                        rows.append(values)
                 table["rows"] = rows
-            for field in ("empty_business_text", "conclusion"):
-                if body.get(field):
-                    body[field] = self._break_long_tokens(str(body[field]))
         return view
 
     @staticmethod
@@ -1600,7 +1686,7 @@ class PdfReportEngine:
         while value:
             units, boundary = 0, 0
             for index, char in enumerate(value):
-                units += line_units if char == "\n" else 0 if char == "\u200b" else 1 if ord(char) < 128 else 2
+                units += line_units if char == "\n" else 1 if ord(char) < 128 else 2
                 if units > budget:
                     cut = boundary if boundary > index // 2 else index
                     parts.append(value[:cut])

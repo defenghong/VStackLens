@@ -1,5 +1,5 @@
 {
   "fixture": "inventory_fail.json",
-  "result_count": 85,
-  "snapshot_sha256": "97462aba0f5ec1f8df3cec07354b8812926f7e8c4dc517428ce99232e1682488"
+  "result_count": 89,
+  "snapshot_sha256": "a7b8e28a226c54d9c47b6db5b906ca72750e1f7c0082b4793325b2a5c5c75793"
 }

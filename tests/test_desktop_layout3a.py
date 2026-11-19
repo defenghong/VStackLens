@@ -7,6 +7,7 @@ from vstacklens.application import DesktopInspectionConfig, InspectionService
 from vstacklens.application.inspection_runner import InspectionRunner, MockRunRequest
 from vstacklens.desktop.app import MainWindow
 from vstacklens.desktop.presentation import local_time, ui_text, object_name
+from qt_refresh_utils import wait_for_refresh
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -30,18 +31,18 @@ def window_for(tmp_path):
     app = QApplication.instance() or QApplication(["3a-test", "-platform", "offscreen"])
     service = InspectionService(config_path=tmp_path / "config.json")
     service.save_config(DesktopInspectionConfig(db_path=tmp_path / "data.db", report_output_dir=tmp_path / "reports", rulepack_path=ROOT / "rulepacks/builtin-vsphere-v1"))
-    window = MainWindow(service=service); window.show(); app.processEvents()
+    window = MainWindow(service=service); window.show(); app.processEvents(); wait_for_refresh(window, app)
     return app, window
 
 def test_home_without_records_has_one_action_and_no_empty_tables(tmp_path):
     app, window = window_for(tmp_path)
     try:
-        assert window.dashboard_stack.currentIndex() == 0
+        assert window.home_page.empty.isVisible()
         buttons = [b for b in window.pages.currentWidget().findChildren(QPushButton) if b.isVisible()]
-        assert [b.text() for b in buttons] == ["开始标准巡检"]
-        assert not window.dashboard_reports_table.isVisible()
-        assert not window.trend_fold.isVisible()
-        assert window.current_object_label.text() == "尚无巡检记录"
+        assert {b.text() for b in buttons} == {"开始第一次巡检","登记环境"}
+        assert window.home_page.identity.isHidden()
+        assert window.home_page.kpis.isHidden()
+        assert window.home_page.sections.isHidden()
         for i in range(window.nav.count()):
             if not window.nav.item(i).data(Qt.UserRole): assert not window.nav.item(i).flags() & Qt.ItemIsSelectable
     finally: window.close()
@@ -49,28 +50,42 @@ def test_home_without_records_has_one_action_and_no_empty_tables(tmp_path):
 def test_nonreported_link_opens_risk_center_with_filter(tmp_path):
     app, window = window_for(tmp_path)
     try:
-        result = InspectionRunner().run_mock(MockRunRequest(db_path=tmp_path / "data.db", report_dir=tmp_path / "reports", rulepack_path=ROOT / "rulepacks/builtin-vsphere-v1", fixture_path=ROOT / "tests/fixtures/inventory_fail.json"))
-        window._refresh_all_data(); app.processEvents()
+        report_dir = tmp_path / "reports"
+        result = InspectionRunner().run_mock(MockRunRequest(db_path=tmp_path / "data.db", report_dir=report_dir,
+            docx_out=report_dir / "report.docx", pdf_out=report_dir / "report.pdf",
+            rulepack_path=ROOT / "rulepacks/builtin-vsphere-v1", fixture_path=ROOT / "tests/fixtures/inventory_fail.json"))
+        window._refresh_all_data(); wait_for_refresh(window, app)
         completed = window.service._complete_result(tmp_path / "data.db", result.run_id, tmp_path / "reports", None)
         window._inspection_completed(completed)
-        assert window.start_button.text() == "重新巡检"
-        assert window.start_button.objectName() == "outlineButton"
-        assert window.view_standard_report_button.objectName() == "primaryButton"
-        assert window.standard_summary.layout.itemAt(0).widget().text() == "结果摘要"
-        assert "31 类问题" in window.scope_label.text()
-        assert "完成时间：" in window.scope_hint.text()
-        assert result.run_id not in window.dashboard_scope_label.text()
-        assert window.dashboard_scope_label.toolTip() == result.run_id
-        assert window.dashboard_non_reported.text().endswith("›")
-        assert window.dashboard_non_reported.isEnabled()
-        window.dashboard_non_reported.click(); app.processEvents()
+        wait_for_refresh(window, app)
+        assert window._nov_standard_states.currentIndex() == 2
+        assert window._nov_report_buttons["PDF"].isEnabled()
+        assert window._nov_report_buttons["PDF"].objectName() == "primaryButton"
+        # This fixture has no entity-bound license assignment or expiry proof.
+        # Preserve the current unknown result instead of treating old scalar
+        # days as confirmed authorization findings.
+        from vstacklens.db.connection import connect
+        with connect(tmp_path / "data.db") as conn:
+            license_rows = conn.execute("SELECT rule_id,object_key,result_status,risk_level FROM rule_results "
+                "WHERE run_id=? AND rule_id IN ('VSL-VC-006','VSL-HOST-023')", (result.run_id,)).fetchall()
+        assert {(row["rule_id"], row["object_key"], row["result_status"]) for row in license_rows} == {
+            ("VSL-VC-006", "vc-1", "unavailable"),
+            ("VSL-HOST-023", "host-1", "unavailable"),
+            ("VSL-HOST-023", "host-2", "not_applicable"),
+        }
+        assert all(row["risk_level"] is None for row in license_rows)
+        # NET-004 is now P3 under the shared VMkernel consistency grading table.
+        assert window._overview.customer_caliber["problem_count"] == 31
+        window.go_to_module("risk_center")
+        window.risk_non_reported.setChecked(True); app.processEvents()
         assert window.nav.currentItem().data(Qt.UserRole) == "risk_center"
         assert window.risk_non_reported.isChecked()
         assert len([x for x in window._risk_groups if not x[2]]) == 31
         assert any(x[2] == "P4" for x in window._risk_groups)
         assert window._overview.run_id == result.run_id
         window.go_to_module("log_analysis")
-        assert window.current_object_label.text() == "本次无需连接 vCenter"
+        assert window.log_bundle_input.isVisible()
+        assert not window.vcenter_input.isVisible()
     finally: window.close()
 
 def test_latest_failed_task_does_not_replace_valid_desktop_scope_or_trend(tmp_path):

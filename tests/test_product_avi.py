@@ -202,7 +202,7 @@ def test_authentication_failure_stops_reads_and_does_not_claim_empty_or_healthy(
     assert not result["valid_data"] and fake.closed
 
 
-@pytest.mark.parametrize("kind,status", [("permission", "permission_denied"), ("unsupported", "unsupported"), ("timeout", "collection_failed"), ("rate_limit", "collection_failed")])
+@pytest.mark.parametrize("kind,status", [("permission", "permission_denied"), ("unsupported", "insufficient_data"), ("timeout", "collection_failed"), ("rate_limit", "collection_failed")])
 def test_one_failed_interface_does_not_cancel_independent_collections(kind, status):
     result, fake = run(failures={"alerts": CollectionError(kind, "offline", http_status=403 if kind == "permission" else None)})
     assert check(result, "AVI-A4")["status"] == status
@@ -219,14 +219,16 @@ def test_partial_empty_inventory_is_not_not_deployed_or_normal():
     assert check(result, "AVI-C4")["status"] == "not_deployed"
 
 
-def test_native_alarm_severity_and_state_are_retained_without_p_grade():
+def test_native_alarm_severity_and_state_are_retained_with_saved_grade():
     data = basic_data()
     data["alerts"] = [{"uuid": "alert-1", "obj_uuid": "node-1", "obj_name": "node", "level": "MEDIUM", "state": "ALERT_STATE_ON", "timestamp": 1700000000,
                        "summary": "native issue", "events": [{"request_data": KEY}]}]
     result, _ = run(data)
     assert check(result, "AVI-A4")["status"] == "attention"
     assert result["native_alerts"][0]["level"] == "MEDIUM"
-    assert "P2" not in json.dumps(result)
+    finding, = check(result, 'AVI-A4')['risk_assessment']['findings']
+    assert finding["level"] == "P3" and finding["evidence"]["level"] == "MEDIUM"
+    assert KEY not in json.dumps(result)
 
 
 def test_certificate_expired_expiring_and_unknown_are_not_arbitrary_thresholds():
@@ -286,13 +288,14 @@ def test_health_monitor_configuration_counts_and_raw_request_are_not_probe_resul
     assert KEY not in json.dumps(result)
 
 
-def test_strict_safe_projection_hides_password_sessions_keys_certificates_and_paths():
+def test_projection_hides_credentials_and_preserves_customer_paths():
     data = business_data()
     data["alerts"] = [{"uuid": "alert-1", "level": "MEDIUM", "state": "ALERT_STATE_ON", "summary": PRIVATE + SESSION + " C:\\Users\\private\\token.txt"}]
     result, _ = run(data)
     serialized = json.dumps(result, ensure_ascii=False)
-    for secret in (PRIVATE, SESSION, KEY, "OFFLINE_CERTIFICATE_PAYLOAD", "BEGIN CERTIFICATE", "C:\\Users"):
+    for secret in (PRIVATE, SESSION, KEY, "OFFLINE_CERTIFICATE_PAYLOAD", "BEGIN CERTIFICATE"):
         assert secret not in serialized
+    assert r'C:\\Users\\private\\token.txt' in serialized
     assert "certificate" in serialized and "not_after" in serialized
     assert result["transport_security"]["peer_identity_verified"] is False
 
@@ -314,9 +317,9 @@ def test_metrics_are_bounded_have_units_and_do_not_pad_duplicate_or_out_of_windo
 
     def metrics(query, _params):
         start = datetime.fromisoformat(query["start"])
-        points = [{"timestamp": (start + timedelta(minutes=i)).isoformat(), "value": i} for i in range(12)]
+        points = [{"timestamp": (start + timedelta(seconds=query["step"] * i)).isoformat(), "value": i} for i in range(2)]
         points += [points[0], {"timestamp": "2000-01-01T00:00:00Z", "value": 20}, {"timestamp": start.isoformat(), "value": float("nan")}]
-        return {"start": query["start"], "stop": query["stop"], "step": 60,
+        return {"start": query["start"], "stop": query["stop"], "step": query["step"],
                 "series": [{"header": {"name": "l4_client.avg_bandwidth"}, "data": points}]}
 
     data["vs_metrics"] = metrics
@@ -325,10 +328,10 @@ def test_metrics_are_bounded_have_units_and_do_not_pad_duplicate_or_out_of_windo
     metric = item["values"]["metrics"][0]
     assert item["status"] == "insufficient_data"
     assert metric["unit"] == "BITS_PER_SECOND"
-    assert metric["returned_sample_count"] == 12 and metric["missing_samples"] == 3
+    assert metric["returned_sample_count"] == 2 and metric["missing_samples"] == 1
     assert metric["rejected_samples"] == 3 and metric["complete"] is False
     call = next(c for c in fake.calls if c[1] == "vs_metrics")
-    assert call[3]["limit"] == 15 and call[3]["step"] == 60 and call[3]["pad_missing_data"] == "false"
+    assert call[3]["limit"] == 3 and call[3]["step"] == 300 and call[3]["pad_missing_data"] == "false"
     assert (datetime.fromisoformat(call[3]["stop"]) - datetime.fromisoformat(call[3]["start"])).total_seconds() == 900
     json.dumps(result, allow_nan=False)
 
@@ -353,13 +356,16 @@ def test_cancellation_always_closes_session_and_retains_uncollected_matrix():
     assert not result["valid_data"]
 
 
-def test_version_mismatch_does_not_interpret_other_version_fields():
+def test_new_version_continues_independent_verified_interface_reads():
     data = basic_data()
     data["version"] = {"Version": "32.1.4"}
     result, fake = run(data)
-    assert check(result, "AVI-A1")["status"] == "unsupported"
-    assert not any(c[1] == "ses" for c in fake.calls)
-    assert all(c["status"] not in {"normal", "not_deployed"} for c in result["checks"])
+    assert result["version"] == "32.1.4"
+    assert check(result, "AVI-A1")["status"] == "insufficient_data"  # no build in the fixture
+    assert check(result, "AVI-C2")["status"] == "not_deployed"
+    assert check(result, "AVI-A3")["status"] == "insufficient_data"
+    assert any(c[1] == "ses" for c in fake.calls)
+    assert all(c[0] == "GET" or c[1] in {"/login", "/logout"} for c in fake.calls)
 
 
 def test_selected_tenant_is_explicit_and_other_visible_tenants_not_implicitly_checked():
@@ -415,7 +421,9 @@ def test_constructor_tls_failure_is_safe_structured_failed_module():
     result = collect_avi(target(), credential, transport_factory=denied)
     assert result["collection_state"] == "failed"
     assert result["errors"][0]["kind"] == "tls"
-    assert len(result["checks"]) == len(_avi.management_check_matrix())
+    assert {c["check_id"] for c in result["checks"]} == (
+        {row["id"] for row in _avi.management_check_matrix()} | {"AVI-A6-LOCAL", "AVI-C2", "AVI-C4", "AVI-C5", "AVI-C6"})
+    assert all(c["status"] == "collection_failed" and not c["sources"] for c in result["checks"])
     assert not result["valid_data"]
 
 
@@ -585,7 +593,7 @@ def test_observed_cluster_service_states_are_projected_without_claiming_critical
 
 def test_metadata_only_metric_reply_is_current_window_evidence_not_unsupported():
     data = basic_data()
-    data["controller_metrics"] = lambda query, params: {"metric_id": query["metric_id"], "start": query["start"], "stop": query["stop"], "step": 60, "limit": 15, "entity_uuid": params["uuid"], "metric_entity": "CONTROLLER_METRICS_ENTITY"}
+    data["controller_metrics"] = lambda query, params: {"metric_id": query["metric_id"], "start": query["start"], "stop": query["stop"], "step": query["step"], "limit": 15, "entity_uuid": params["uuid"], "metric_entity": "CONTROLLER_METRICS_ENTITY"}
     result, _ = run(data)
     item = check(result, "AVI-A3")
     assert item["values"]["metrics"] == [] and item["status"] == "insufficient_data"
@@ -658,3 +666,4 @@ def test_management_gaps_keep_not_implemented_distinct_from_actual_permission_de
     assert gaps["AVI-A7"]["source_status"] == "confirmed_sources_do_not_supply_result_fields"
     result, _ = run(failures={"license_status": CollectionError("permission", "offline denied", http_status=403)})
     assert check(result, "AVI-A6")["values"]["management_evidence_gap"]["classification"] == "permission_denied"
+

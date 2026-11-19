@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 import re
-from collections import Counter
-from dataclasses import dataclass
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from math import isfinite
 from typing import Any
@@ -33,7 +33,7 @@ from vstacklens.deep.contracts import (
 
 CATEGORY_LABELS = {
     DeepCategory.CURRENT_RISK: "当前隐患",
-    DeepCategory.HISTORICAL_HEALTH: "历史健康",
+    DeepCategory.HISTORICAL_HEALTH: "历史异常",
     DeepCategory.TREND: "趋势",
 }
 
@@ -71,13 +71,12 @@ BUILTIN_DEEP_RULES: tuple[DeepRuleDefinition, ...] = (
         category=DeepCategory.CURRENT_RISK,
         dimension_key="license_state",
         record_kind="config",
-        threshold_id="TH-LIFECYCLE-EXPIRY-WINDOW",
+        threshold_id="TH-LICENSE-EXPIRY-WINDOW",
         analysis_kind="license_state",
-        requires=["lifecycle.license"],
-        verification_guidance="在 vCenter 的管理许可页面核对许可证类型、已用/总容量和有效期，并与客户购买及续期记录确认。",
+        verification_guidance="在 vCenter 的管理许可页面按对象核对许可证分配、评估状态和有效期，并与购买及续期记录确认。",
         disconfirming_conditions=["许可证由集中授权平台统一管理且本次快照未包含其状态"],
-        diagnosis_boundary="本次仅依据 vCenter 可读取的许可证数量、评估状态、到期日和已用/总容量；不读取或输出许可证密钥，也不判断采购合同或外部授权平台状态。许可证读取失败、空结果或字段不全不会判为正常。",
-        display_priority="P3",
+        diagnosis_boundary="按对象读取实际分配的许可证。只保存非密钥字段，库存条目不代表实际分配，主机没有到期证据时保留资料不足。",
+        display_priority="P2",
     ),
     DeepRuleDefinition(
         rule_id="LIFE-DEEP-002",
@@ -89,7 +88,7 @@ BUILTIN_DEEP_RULES: tuple[DeepRuleDefinition, ...] = (
         verification_guidance="在集群主机清单中核对 ESXi 版本和 Build，确认差异是否由滚动升级窗口或兼容性要求造成。",
         disconfirming_conditions=["差异来自已批准的滚动升级窗口", "集群包含明确隔离的硬件代际或兼容性边界"],
         diagnosis_boundary="VMware 侧主机版本/Build 不一致；本次未执行升级兼容性校验，也不替代 HCL/固件驱动验证。",
-        display_priority="P2",
+        display_priority="P3",
     ),
     DeepRuleDefinition(
         rule_id="CL-DEEP-001",
@@ -102,7 +101,7 @@ BUILTIN_DEEP_RULES: tuple[DeepRuleDefinition, ...] = (
         verification_guidance="在集群内逐台主机核对 NTP、DNS 和已配置的 Syslog 目标状态；MTU、VLAN、Teaming、上联和 Datastore 可见性分别查看网络及存储证据。",
         disconfirming_conditions=["差异由明确的网络分区或维护窗口设计导致", "集群并非同一业务配置边界"],
         diagnosis_boundary="VMware 侧只读属性显示同一集群内 NTP、DNS 或 Syslog 配置状态不一致；Syslog 目标内容不会写入此证据。本次未获取外部交换机和运维变更记录。",
-        display_priority="P2",
+        display_priority="P3",
     ),
     DeepRuleDefinition(
         rule_id="VM-DEEP-002",
@@ -113,7 +112,7 @@ BUILTIN_DEEP_RULES: tuple[DeepRuleDefinition, ...] = (
         verification_guidance="在 vSphere Client 中核对虚拟机连接状态、所在主机、Datastore 和最近任务，确认是否为暂时维护或真实孤立/不可访问。",
         disconfirming_conditions=["虚拟机处于计划内维护或迁移窗口", "对象已计划退役但尚未从清单移除"],
         diagnosis_boundary="VMware 侧当前连接状态显示孤立或不可访问；本次未获取业务系统可用性和存储阵列侧日志。",
-        display_priority="P1",
+        display_priority="P2",
     ),
     DeepRuleDefinition(
         rule_id="VM-DEEP-003",
@@ -128,14 +127,14 @@ BUILTIN_DEEP_RULES: tuple[DeepRuleDefinition, ...] = (
     ),
     DeepRuleDefinition(
         rule_id="VM-DEEP-004",
-        title="虚拟硬件版本漂移",
+        title="虚拟硬件版本低于适用基线",
         category=DeepCategory.CURRENT_RISK,
         dimension_key="vm_hardware_version_drift",
         record_kind="config",
         verification_guidance="在同一集群或业务范围内核对虚拟硬件版本，确认低版本虚拟机是否受兼容性、驱动或迁移策略约束。",
         disconfirming_conditions=["低版本由厂商设备或旧客户机兼容性要求保留", "升级计划已明确排期"],
-        diagnosis_boundary="VMware 侧清单显示虚拟硬件版本与环境主流版本不同；本次未判断业务应用兼容性。",
-        display_priority="P3",
+        diagnosis_boundary="仅与当前主机默认配置版本或环境明确规定的最低版本比较，不按版本数量投票。低于基线不代表业务不兼容，也不建议未经应用核对直接升级。",
+        display_priority="P4",
     ),
     DeepRuleDefinition(
         rule_id="VM-DEEP-006",
@@ -157,8 +156,8 @@ BUILTIN_DEEP_RULES: tuple[DeepRuleDefinition, ...] = (
         record_kind="config",
         verification_guidance="在虚拟机资源设置中核对 CPU/内存 Limit、Reservation 和 Shares，确认限制是否有明确业务或治理依据。",
         disconfirming_conditions=["Limit 或自定义 Shares 由应用性能隔离策略明确设置", "对象属于厂商设备或已登记资源治理例外"],
-        diagnosis_boundary="VMware 侧配置显示显式资源 Limit 或自定义 Shares；Reservation 数值作为复核证据记录，本规则不单凭 Reservation 非零判定异常。",
-        display_priority="P2",
+        diagnosis_boundary="显式资源限制和自定义份额需复核；每个虚拟 CPU 预留达到 2,000 MHz 或内存预留达到配置容量的 50% 时提示预留过高。",
+        display_priority="P3",
     ),
     DeepRuleDefinition(
         rule_id="VM-DEEP-007",
@@ -166,7 +165,7 @@ BUILTIN_DEEP_RULES: tuple[DeepRuleDefinition, ...] = (
         category=DeepCategory.CURRENT_RISK,
         dimension_key="guest_os_config_mismatch",
         record_kind="config",
-        verification_guidance="在 vSphere Client 中核对虚拟机配置的 Guest OS 类型，并在客户机内确认实际操作系统及 VMware Tools 上报状态。",
+        verification_guidance="在 vSphere Client 中核对虚拟机配置的操作系统类型，再确认客户机实际运行的系统及客户机工具的状态上报情况。",
         disconfirming_conditions=["Guest OS 在采集期间刚发生升级或重装", "客户机 Tools 清单尚未刷新"],
         diagnosis_boundary="VMware 配置与运行中客户机通过 Tools 报告的名称不一致；本次未判断 Guest OS 版本是否仍受 ESXi 目标版本支持。",
         display_priority="P2",
@@ -195,7 +194,7 @@ BUILTIN_DEEP_RULES: tuple[DeepRuleDefinition, ...] = (
         verification_guidance="在集群 HA 配置中核对 Admission Control、心跳 Datastore 数量和隔离响应，并结合业务故障切换要求复核。",
         disconfirming_conditions=["集群为测试环境且 HA 明确关闭", "Admission Control 由外部变更流程管理"],
         diagnosis_boundary="VMware 侧集群配置显示 HA 风险项；本次未执行故障切换测试，也未改变 HA 配置。",
-        display_priority="P1",
+        display_priority="P2",
     ),
     DeepRuleDefinition(
         rule_id="CL-DEEP-005",
@@ -206,7 +205,7 @@ BUILTIN_DEEP_RULES: tuple[DeepRuleDefinition, ...] = (
         verification_guidance="在集群 DRS 配置中核对自动化级别、启用状态和已禁用规则，确认是否与资源调度策略一致。",
         disconfirming_conditions=["DRS 关闭或规则禁用有明确变更单", "集群业务要求人工调度"],
         diagnosis_boundary="VMware 侧集群配置显示 DRS 风险项；本次未执行迁移或资源压力测试。",
-        display_priority="P2",
+        display_priority="P3",
     ),
     DeepRuleDefinition(
         rule_id="STO-DEEP-003",
@@ -218,19 +217,19 @@ BUILTIN_DEEP_RULES: tuple[DeepRuleDefinition, ...] = (
         verification_guidance="在主机存储设备和多路径视图中核对异常路径、LUN、HBA 和目标端口，并与 SAN/阵列状态交叉确认。",
         disconfirming_conditions=["异常路径属于已退役设备", "维护窗口内路径暂时下线"],
         diagnosis_boundary="VMware 侧当前多路径状态显示异常路径或共享块设备仅有一条可用路径；本次未获取阵列和 SAN Fabric 侧状态。",
-        display_priority="P1",
+        display_priority="P2",
     ),
     DeepRuleDefinition(
         rule_id="CL-DEEP-008",
-        title="EVC 与 Resource Pool 一致性",
+        title="集群 EVC 配置需复核",
         category=DeepCategory.CURRENT_RISK,
-        scope_type=ScopeType.AGGREGATE,
+        scope_type=ScopeType.CLUSTER,
         dimension_key="evc_resource_pool_consistency",
         record_kind="config",
         verification_guidance="在各集群 Summary/EVC 配置和 Resource Pool 树中核对 EVC 模式、资源池数量、Reservation/Limit 与业务资源治理策略。",
         disconfirming_conditions=["集群属于不同业务代际且 EVC 差异已登记", "资源池差异由明确的资源隔离策略导致"],
         diagnosis_boundary="本次只读取 vCenter 集群配置和资源池摘要；未执行 EVC 变更、资源池重配置或业务压测。",
-        display_priority="P2",
+        display_priority="P3",
     ),
     DeepRuleDefinition(
         rule_id="CL-DEEP-009",
@@ -258,7 +257,7 @@ BUILTIN_DEEP_RULES: tuple[DeepRuleDefinition, ...] = (
         verification_guidance="在 vSphere Client 中核对 Datastore 总容量、已用空间、快照和 Thin Provision 分配，并结合扩容计划复核。",
         disconfirming_conditions=["近期已完成扩容但 vCenter 尚未刷新", "使用率由可清理的临时数据造成"],
         diagnosis_boundary="VMware 侧 Datastore 容量达到注册阈值；本次未获取阵列容量池和业务增长计划。",
-        display_priority="P2",
+        display_priority="P3",
     ),
     DeepRuleDefinition(
         rule_id="NET-DEEP-003",
@@ -269,11 +268,11 @@ BUILTIN_DEEP_RULES: tuple[DeepRuleDefinition, ...] = (
         verification_guidance="在主机 vSwitch/vDS 和物理交换机端口中核对承载业务的上联数量、绑定关系和故障切换策略。",
         disconfirming_conditions=["该主机或网络仅设计单上联", "单上联已登记风险接受和维护计划"],
         diagnosis_boundary="VMware 侧网络配置显示业务上联冗余不足；本次未获取交换机端口和物理链路状态。",
-        display_priority="P2",
+        display_priority="P3",
     ),
     DeepRuleDefinition(
         rule_id="NET-DEEP-004",
-        title="网络 MTU VLAN 或 Teaming 配置漂移",
+        title="网络 MTU、VLAN 或网卡绑定配置不一致",
         category=DeepCategory.CURRENT_RISK,
         dimension_key="network_configuration_drift",
         scope_type=ScopeType.ENVIRONMENT,
@@ -282,6 +281,15 @@ BUILTIN_DEEP_RULES: tuple[DeepRuleDefinition, ...] = (
         disconfirming_conditions=["不同网络平面采用不同 MTU/VLAN 设计", "差异属于已批准的网络分区方案"],
         diagnosis_boundary="VMware 侧网络配置出现跨主机差异；本次未获取交换机端口配置作为最终依据。",
         display_priority="P2",
+    ),
+    DeepRuleDefinition(
+        rule_id="NET-DEEP-005",
+        title="物理上联链路断开",
+        category=DeepCategory.CURRENT_RISK,
+        dimension_key="current_uplink_link_down",
+        verification_guidance="在 vSphere Client 核对该主机的物理网卡和同一交换机的其余上联，检查对应交换机端口、网线和光模块。",
+        diagnosis_boundary="依据采集时物理网卡状态与同主机交换机上联清单，不把未加入上联的网卡算作链路风险。",
+        display_priority="P3",
     ),
     DeepRuleDefinition(
         rule_id="STO-DEEP-005",
@@ -293,8 +301,8 @@ BUILTIN_DEEP_RULES: tuple[DeepRuleDefinition, ...] = (
         threshold_id="TH-THIN-PROVISION-RATIO",
         verification_guidance="核对 Datastore 物理容量、VM 虚拟磁盘容量、Thin 状态、快照和实际增长计划，确认超配是否受控。",
         disconfirming_conditions=["客户有明确 Thin Provision 容量治理和告警机制", "虚拟容量包含已计划迁移或即将回收的数据"],
-        diagnosis_boundary="VMware 侧清单计算出虚拟容量与物理容量的比例；本次未获取阵列侧精简配置和回收策略。",
-        display_priority="P2",
+        diagnosis_boundary="按数据存储已用与未提交空间之和除以总容量计算；本次未获取阵列侧精简配置和回收策略。",
+        display_priority="P3",
     ),
     DeepRuleDefinition(
         rule_id="STO-DEEP-006",
@@ -330,7 +338,7 @@ BUILTIN_DEEP_RULES: tuple[DeepRuleDefinition, ...] = (
     ),
     DeepRuleDefinition(
         rule_id="HARD-DEEP-001",
-        title="主机硬件 Sensor 异常",
+        title="主机硬件传感器异常",
         category=DeepCategory.CURRENT_RISK,
         profile="enhanced",
         dimension_key="host_hardware_sensor_issue",
@@ -339,11 +347,11 @@ BUILTIN_DEEP_RULES: tuple[DeepRuleDefinition, ...] = (
         verification_guidance="在 vSphere Host Hardware Status 或服务器带外管理界面核对异常 Sensor、部件状态和告警时间。",
         disconfirming_conditions=["Sensor 告警已经在带外管理界面恢复且 vCenter 状态未刷新", "该传感器属于退役或未承载业务的硬件组件"],
         diagnosis_boundary="VMware 侧硬件 Sensor 报告红色或黄色状态；本次未读取 iDRAC/iLO 或执行硬件诊断。",
-        display_priority="P1",
+        display_priority="P3",
     ),
     DeepRuleDefinition(
         rule_id="HARD-DEEP-003",
-        title="主机硬件驱动或固件缺少目标版本认证",
+        title="主机硬件驱动或固件兼容性需复核",
         category=DeepCategory.CURRENT_RISK,
         profile="enhanced",
         scope_type=ScopeType.AGGREGATE,
@@ -356,7 +364,7 @@ BUILTIN_DEEP_RULES: tuple[DeepRuleDefinition, ...] = (
         diagnosis_boundary="仅按随软件打包且校验通过的本地 VCG 基线匹配；不下载外部目录、不执行 ESXCLI 或硬件测试。未命中、标识模糊、版本无法映射或数据过旧时不判兼容，也不判不兼容。",
         impact="high",
         urgency="planned",
-        display_priority="P1",
+        display_priority="P2",
     ),
     DeepRuleDefinition(
         rule_id="NET-DEEP-001",
@@ -374,18 +382,18 @@ BUILTIN_DEEP_RULES: tuple[DeepRuleDefinition, ...] = (
     ),
     DeepRuleDefinition(
         rule_id="STO-DEEP-001",
-        title="APD / PDL 历史事件",
+        title="存储连接或 APD/PDL 异常历史",
         category=DeepCategory.HISTORICAL_HEALTH,
         dimension_key="apd_pdl_history",
         record_kind="event",
-        verification_guidance="在 vCenter 事件中核对 APD/PDL 事件时间、受影响 Datastore 和主机，并与阵列及 SAN Fabric 同时段记录核对。",
+        verification_guidance="在 vCenter 事件和主机日志中核对 NFS 断开/恢复、APD/PDL 时间及对象，并与阵列和存储网络同窗口记录交叉复核。",
         disconfirming_conditions=["事件来自已退役或测试 Datastore", "事件发生在计划内存储维护窗口"],
         diagnosis_boundary="VMware 侧事件显示路径或设备访问异常；本次未获取阵列控制器和 SAN Fabric 证据。",
         display_priority="P1",
     ),
     DeepRuleDefinition(
         rule_id="COMPUTE-DEEP-001",
-        title="vMotion 失败模式",
+        title="虚拟机迁移失败",
         category=DeepCategory.HISTORICAL_HEALTH,
         dimension_key="vmotion_failure_pattern",
         record_kind="task",
@@ -407,7 +415,7 @@ BUILTIN_DEEP_RULES: tuple[DeepRuleDefinition, ...] = (
     ),
     DeepRuleDefinition(
         rule_id="TASK-DEEP-001",
-        title="重复失败任务模式",
+        title="任务反复失败",
         category=DeepCategory.HISTORICAL_HEALTH,
         dimension_key="failed_task_pattern",
         record_kind="task",
@@ -429,7 +437,7 @@ BUILTIN_DEEP_RULES: tuple[DeepRuleDefinition, ...] = (
     ),
     DeepRuleDefinition(
         rule_id="CL-DEEP-003",
-        title="DRS 异常历史",
+        title="DRS 调度异常",
         category=DeepCategory.HISTORICAL_HEALTH,
         dimension_key="drs_history",
         record_kind="event",
@@ -451,7 +459,7 @@ BUILTIN_DEEP_RULES: tuple[DeepRuleDefinition, ...] = (
     ),
     DeepRuleDefinition(
         rule_id="CL-DEEP-007",
-        title="Alarm 状态变化历史",
+        title="告警触发记录",
         category=DeepCategory.HISTORICAL_HEALTH,
         dimension_key="alarm_status_history",
         record_kind="event",
@@ -459,6 +467,36 @@ BUILTIN_DEEP_RULES: tuple[DeepRuleDefinition, ...] = (
         disconfirming_conditions=["告警来自测试规则或已停用对象", "状态变化发生在已知维护窗口"],
         diagnosis_boundary="VMware 侧事件显示 Alarm 状态变化；本次未获取外部监控平台和告警通知链路。",
         display_priority="P2",
+    ),
+    DeepRuleDefinition(
+        rule_id="STO-LOG-001",
+        title="存储延迟反复恶化",
+        category=DeepCategory.HISTORICAL_HEALTH,
+        dimension_key="storage_latency_deterioration", record_kind="log_signal",
+        analysis_kind="log_signal",
+        verification_guidance="按主机和存储或设备核对同时间段日志、实际延迟及存储链路状态，必要时读取阵列侧同时间证据。",
+        diagnosis_boundary="只分析已取得日志中的延迟提示及其实际时间范围；次数不代表未采集窗口的总量，也不据此判断当前仍持续。",
+        display_priority="P3", impact="low",
+    ),
+    DeepRuleDefinition(
+        rule_id="NET-LOG-001",
+        title="网卡驱动报错",
+        category=DeepCategory.HISTORICAL_HEALTH,
+        dimension_key="nic_driver_errors", record_kind="log_signal", analysis_kind="log_signal",
+        verification_guidance="只读核对该主机网卡驱动、固件、链路状态及同窗口交换机端口记录，确认驱动报错是否仍在发生。",
+        diagnosis_boundary="频率按实际取得日志的起止跨度计算，跨度不保证连续覆盖；仅同一网卡同窗口有断链证据时提升等级。",
+        display_priority="P3", impact="low",
+    ),
+    DeepRuleDefinition(
+        rule_id="CL-DEEP-010",
+        title="告警反复触发",
+        category=DeepCategory.HISTORICAL_HEALTH,
+        dimension_key="alarm_state_flapping",
+        record_kind="event",
+        threshold_id="TH-ALARM-STATE-FLIP-COUNT",
+        verification_guidance="在 vCenter 中按对象和告警名称筛选状态变化，核查监控阈值及反复触发的业务原因。",
+        diagnosis_boundary="只统计已取得的同一对象、同一告警状态变化；历史未完整取得时不能给出全窗口总次数。",
+        impact="low", urgency="planned", display_priority="P3",
     ),
     DeepRuleDefinition(
         rule_id="HIST-DEEP-001",
@@ -552,7 +590,7 @@ BUILTIN_DEEP_RULES: tuple[DeepRuleDefinition, ...] = (
     DeepRuleDefinition(
         rule_id="ENHANCED-CPU-001",
         title="CPU Ready 持续偏高",
-        category=DeepCategory.TREND,
+        category=DeepCategory.CURRENT_RISK,
         profile="enhanced",
         confidence_class="STATISTICAL",
         scope_type=ScopeType.ENTITY,
@@ -565,14 +603,14 @@ BUILTIN_DEEP_RULES: tuple[DeepRuleDefinition, ...] = (
         signal_selector={"family": "enhanced.perf.cpu", "counter": "cpu.ready"},
         verification_guidance="在 vSphere 性能图表中按主机或集群核对 CPU Ready 时间窗口、采样粒度和工作负载变化。",
         disconfirming_conditions=["窗口内存在计划内 CPU 超配或批处理", "指标来自短暂迁移或启动尖峰"],
-        diagnosis_boundary="VMware 性能计数器支持 CPU Ready 趋势判断；本次未获取客户机应用线程和业务调度数据。",
+        diagnosis_boundary="按虚拟机虚拟 CPU 数归一化调度等待；仅依据采集窗口，不代表长期趋势，未取得分母时不能判断。",
         display_priority="P2",
         analysis_kind="performance",
     ),
     DeepRuleDefinition(
         rule_id="ENHANCED-CPU-002",
         title="Host CPU Usage 持续偏高",
-        category=DeepCategory.TREND,
+        category=DeepCategory.CURRENT_RISK,
         profile="enhanced",
         confidence_class="STATISTICAL",
         scope_type=ScopeType.ENTITY,
@@ -592,7 +630,7 @@ BUILTIN_DEEP_RULES: tuple[DeepRuleDefinition, ...] = (
     DeepRuleDefinition(
         rule_id="ENHANCED-CPU-003",
         title="CPU Co-stop 持续偏高",
-        category=DeepCategory.TREND,
+        category=DeepCategory.CURRENT_RISK,
         profile="enhanced",
         confidence_class="STATISTICAL",
         scope_type=ScopeType.ENTITY,
@@ -612,7 +650,7 @@ BUILTIN_DEEP_RULES: tuple[DeepRuleDefinition, ...] = (
     DeepRuleDefinition(
         rule_id="ENHANCED-STO-001",
         title="Storage Latency 持续偏高",
-        category=DeepCategory.TREND,
+        category=DeepCategory.CURRENT_RISK,
         profile="enhanced",
         confidence_class="STATISTICAL",
         scope_type=ScopeType.ENTITY,
@@ -631,8 +669,8 @@ BUILTIN_DEEP_RULES: tuple[DeepRuleDefinition, ...] = (
     ),
     DeepRuleDefinition(
         rule_id="ENHANCED-MEM-001",
-        title="Memory Balloon 持续偏高",
-        category=DeepCategory.TREND,
+        title="内存气球回收或交换持续偏高",
+        category=DeepCategory.CURRENT_RISK,
         profile="enhanced",
         confidence_class="STATISTICAL",
         scope_type=ScopeType.ENTITY,
@@ -663,7 +701,7 @@ BUILTIN_DEEP_RULES: tuple[DeepRuleDefinition, ...] = (
         verification_guidance="在 vSphere vSAN Capacity 视图中核对总容量、已用容量、可用容量和 Resync 占用，并结合扩容计划复核。",
         disconfirming_conditions=["近期已完成扩容但统计尚未刷新", "使用率包含可清理的临时数据"],
         diagnosis_boundary="VMware/vSAN 侧容量数据达到注册阈值；本次未获取底层容量池和业务增长计划。",
-        display_priority="P2",
+        display_priority="P3",
     ),
     DeepRuleDefinition(
         rule_id="VSAN-DEEP-002",
@@ -730,7 +768,7 @@ BUILTIN_DEEP_RULES: tuple[DeepRuleDefinition, ...] = (
     ),
     DeepRuleDefinition(
         rule_id="VSAN-DEEP-005",
-        title="vSAN Congestion 异常",
+        title="vSAN 拥塞",
         category=DeepCategory.CURRENT_RISK,
         profile="enhanced",
         dimension_key="vsan_congestion",
@@ -738,10 +776,10 @@ BUILTIN_DEEP_RULES: tuple[DeepRuleDefinition, ...] = (
         threshold_id="TH-VSAN-CONGESTION-HIGH",
         record_kind="vsan_perf",
         signal_selector={"metric": "vsan.congestion"},
-        verification_guidance="在 vSAN Performance Service 中核对 Congestion、磁盘组延迟、IOPS、Resync 和同窗口工作负载。",
+        verification_guidance="在 vSAN 性能服务中核对拥塞、磁盘组延迟、读写次数、重新同步和同窗口工作负载。",
         disconfirming_conditions=["样本来自计划内压测或短时迁移", "Congestion 只在单个短时采样点出现"],
         diagnosis_boundary="vSAN Performance Service 样本显示 Congestion；本次未执行性能服务配置或工作负载调整。",
-        display_priority="P1",
+        display_priority="P3",
     ),
     DeepRuleDefinition(
         rule_id="VSAN-DEEP-006",
@@ -768,6 +806,13 @@ class DeepAnalysisResult:
     diagnostic: DeepDiagnosticRecord
     rule_results: list[DeepRuleResult]
     findings: list[DeepFinding]
+    supplemental_records: list[DatasetRecord] = field(default_factory=list)
+
+
+from vstacklens.deep.standard_overlap import mark_findings, mark_rule
+from vstacklens.deep.customer_text import localize_rule
+
+BUILTIN_DEEP_RULES = tuple(localize_rule(mark_rule(rule)) for rule in BUILTIN_DEEP_RULES)
 
 
 class TrendAnalyzer:
@@ -826,6 +871,18 @@ class TrendAnalyzer:
         records: list[DatasetRecord],
         now: str,
     ) -> tuple[DeepRuleResult, DeepFinding | None]:
+        by_inspection: dict[str, DatasetRecord] = {}
+        for record in records:
+            previous = by_inspection.get(record.dataset_id)
+            if previous is None or record.window.end > previous.window.end:
+                by_inspection[record.dataset_id] = record
+        if len(by_inspection) < rule.minimum_evidence:
+            return self._insufficient(
+                rule,
+                f"资料不足：需要至少 {rule.minimum_evidence} 次独立巡检，实际只有 {len(by_inspection)} 次。",
+                now,
+            ), None
+        records = sorted(by_inspection.values(), key=lambda item: item.window.end)
         if len(records) < rule.minimum_evidence:
             return self._insufficient(rule, "趋势样本不足", now), None
         completeness_threshold = thresholds.minimum_completeness().value
@@ -952,7 +1009,8 @@ class TrendAnalyzer:
 
     @staticmethod
     def _unit_label(unit: str) -> str:
-        return {"percent_per_day": "%/day", "count_per_day": " 个/天", "ratio_per_day": " ratio/day"}.get(unit, f" {unit}" if unit else "")
+        units = {"percent": "%", "percent_per_day": "%/天", "count_per_day": " 个/天", "ratio_per_day": " 倍/天"}
+        return units.get(unit, f" {unit}" if unit else "")
 
     def _forecast_sentence(self, rule: DeepRuleDefinition, thresholds: ThresholdRegistry, *, current_value: float, slope: float) -> str:
         if not rule.forecast_threshold_id or slope <= 0:
@@ -985,15 +1043,17 @@ class PerformanceAnalyzer:
                 for record in dataset.records
                 if record.kind == rule.record_kind
                 and record.metadata.get("enhanced") is True
-                and all(record.selector.get(key) == value for key, value in rule.signal_selector.items())
+                and record.metadata.get("analysis_eligible", True)
+                and self._matches_metric(record, rule)
             ],
             key=lambda item: item.window.end,
         )
         if not records:
             return self._insufficient(rule, "enhanced performance records are unavailable", now), []
-        groups: dict[str, list[DatasetRecord]] = {}
+        groups: dict[tuple[str, str], list[DatasetRecord]] = {}
         for record in records:
-            groups.setdefault(record.entity.stable_id, []).append(record)
+            counter = str(record.selector.get("counter") or "")
+            groups.setdefault((record.entity.stable_id, counter), []).append(record)
         findings: list[DeepFinding] = []
         statuses: list[DeepResultStatus] = []
         refs: list[str] = []
@@ -1006,6 +1066,8 @@ class PerformanceAnalyzer:
                 reasons.append(result.reason)
             if finding:
                 findings.append(finding)
+        if rule.rule_id == "ENHANCED-MEM-001":
+            findings = self._merge_memory_findings(findings)
         if any(status == DeepResultStatus.FINDING for status in statuses):
             status = DeepResultStatus.FINDING
         elif any(status == DeepResultStatus.INSUFFICIENT_DATA for status in statuses):
@@ -1024,30 +1086,101 @@ class PerformanceAnalyzer:
             evaluated_at_utc=now,
         ), findings
 
+    @staticmethod
+    def _matches_metric(record, rule):
+        selector = rule.signal_selector
+        if rule.rule_id == "ENHANCED-MEM-001":
+            return record.selector.get("family") == selector.get("family") and record.selector.get("counter") in {"mem.vmmemctl", "mem.swapped"}
+        if rule.rule_id == "ENHANCED-CPU-002" and record.entity.type == "VirtualMachine":
+            return False
+        return all(record.selector.get(key) == value for key, value in selector.items())
+
+    @staticmethod
+    def _merge_memory_findings(findings):
+        by_id = {}
+        for finding in findings:
+            if previous := by_id.get(finding.finding_id):
+                previous.fact += finding.fact
+                previous.evidence.extend(finding.evidence)
+            else:
+                by_id[finding.finding_id] = finding
+        return list(by_id.values())
+
     def _analyze_entity(
-        self,
-        dataset: DeepDataset,
-        rule: DeepRuleDefinition,
-        thresholds: ThresholdRegistry,
-        records: list[DatasetRecord],
-        now: str,
+        self, dataset: DeepDataset, rule: DeepRuleDefinition,
+        thresholds: ThresholdRegistry, records: list[DatasetRecord], now: str,
     ) -> tuple[DeepRuleResult, DeepFinding | None]:
-        completeness_threshold = thresholds.minimum_completeness().value
-        total_samples = sum(int(record.window.sample_count or 0) for record in records)
-        if not records or total_samples < rule.minimum_evidence or any(record.window.completeness < completeness_threshold for record in records):
-            return self._insufficient(rule, "enhanced performance samples do not satisfy the configured minimum", now), None
+        from vstacklens.deep.performance import sustained_breach
+
+        minimum = thresholds.minimum_completeness().value
+        if any(record.metadata.get("metric_usable") is False for record in records):
+            return self._insufficient(rule, "资料不足：CPU 调度等待缺少有效的虚拟 CPU 分母。", now), None
+        sample_count = sum(int(record.window.sample_count or 0) for record in records)
+        if sample_count < rule.minimum_evidence or any(record.window.completeness < minimum for record in records):
+            return self._insufficient(rule, "资料不足：性能样本数量或完整度未达到判断要求。", now), None
         threshold = thresholds.get(rule.threshold_id or "")
         values = [value for record in records for value in self._sample_values(record)]
-        if not values:
-            return DeepRuleResult(rule_id=rule.rule_id, rule_version=rule.rule_version, category=rule.category, profile=rule.profile, status=DeepResultStatus.INSUFFICIENT_DATA, reason="enhanced performance values are unavailable", evaluated_at_utc=now), None
-        breach_count = sum(1 for value in values if self._compare(value, threshold.comparator, threshold.value))
-        triggered = breach_count >= rule.minimum_evidence
+        if len(values) < rule.minimum_evidence:
+            return self._insufficient(rule, "资料不足：没有可计算的性能数值。", now), None
+        breach_count = sum(self._compare(value, threshold.comparator, threshold.value) for value in values)
+        ready = rule.rule_id == "ENHANCED-CPU-001"
+        storage_latency = rule.rule_id == "ENHANCED-STO-001"
+        host_cpu = rule.rule_id == "ENHANCED-CPU-002"
+        memory = rule.rule_id == "ENHANCED-MEM-001"
+        continuous = ready or storage_latency or host_cpu or memory
+        sustained = max((sustained_breach(record, self._sample_values(record), threshold.value) for record in records), default=0)
+        triggered = (sustained if continuous else breach_count) >= rule.minimum_evidence
         evidence = [evidence_ref(record) for record in records]
-        scope = FindingScope(scope_type=rule.scope_type, scope_id=records[-1].entity.stable_id, dimension_key=rule.dimension_key, member_ids=[records[-1].entity.stable_id])
-        result = DeepRuleResult(rule_id=rule.rule_id, rule_version=rule.rule_version, category=rule.category, profile=rule.profile, status=DeepResultStatus.FINDING if triggered else DeepResultStatus.PASS, finding_ids=[finding_id(rule.rule_id, scope)] if triggered else [], evidence_refs=[item.ref for item in evidence], evaluated_at_utc=now)
+        scope = FindingScope(
+            scope_type=rule.scope_type, scope_id=records[-1].entity.stable_id,
+            dimension_key=rule.dimension_key, member_ids=[records[-1].entity.stable_id],
+        )
+        result = DeepRuleResult(
+            rule_id=rule.rule_id, rule_version=rule.rule_version, category=rule.category,
+            profile=rule.profile, status=DeepResultStatus.FINDING if triggered else DeepResultStatus.PASS,
+            finding_ids=[finding_id(rule.rule_id, scope)] if triggered else [],
+            evidence_refs=[item.ref for item in evidence], evaluated_at_utc=now,
+        )
         if not triggered:
             return result, None
-        finding = DeepFinding(finding_id=finding_id(rule.rule_id, scope), rule_id=rule.rule_id, rule_version=rule.rule_version, title=rule.title, category=rule.category, confidence_class=rule.confidence_class, scope=scope, display_priority=rule.display_priority, impact=rule.impact, urgency=rule.urgency, fact=f"Enhanced 性能样本最大值达到 {max(values):.2f}{self._unit_label(threshold.unit)}，其中 {breach_count}/{len(values)} 个样本达到阈值。", finding=f"Enhanced 性能数据支持持续异常趋势判断，需要结合工作负载和下游设备复核。", entities=[records[-1].entity], evidence=evidence, evidence_sufficiency="SUFFICIENT", threshold=threshold, disconfirming_conditions=rule.disconfirming_conditions, verification_guidance=rule.verification_guidance, diagnosis_boundary=rule.diagnosis_boundary, lifecycle={"status": "OPEN", "first_seen_dataset": dataset.dataset_id, "last_seen_dataset": dataset.dataset_id, "occurrence_count": 1})
+        critical = {"ENHANCED-CPU-001": 10, "ENHANCED-CPU-002": 90, "ENHANCED-STO-001": 50}.get(rule.rule_id)
+        priority = rule.display_priority
+        if critical is not None:
+            high_count = max((sustained_breach(record, self._sample_values(record), critical) for record in records), default=0) if continuous else (
+                sum(value >= critical for value in values)
+            )
+            priority = "P1" if high_count >= rule.minimum_evidence else "P2"
+        estimated = any(record.metadata.get("estimated") for record in records)
+        prefix = "采集窗口内性能"
+        if ready:
+            prefix = "按运行中虚拟 CPU 总数估算的每虚拟 CPU 等待" if estimated else "每虚拟 CPU 调度等待"
+        elif memory:
+            prefix = "采集窗口内内存交换" if records[0].selector.get("counter") == "mem.swapped" else "采集窗口内内存气球回收"
+        elif host_cpu:
+            prefix = "采集窗口内主机 CPU 使用率"
+        fact = (
+            f"{prefix}最大值达到 {max(values):.2f}{self._unit_label(threshold.unit)}，"
+            f"其中 {breach_count}/{len(values)} 个样本达到阈值。"
+        )
+        if continuous:
+            fact += f"最长连续 {sustained} 个样本达到 {threshold.value:g}{self._unit_label(threshold.unit)}。"
+        boundary = rule.diagnosis_boundary
+        if estimated:
+            boundary += " 本项仅为主机运行中虚拟机虚拟 CPU 总数换算的估算，无法据此定位单台异常虚拟机。"
+        finding = DeepFinding(
+            finding_id=finding_id(rule.rule_id, scope), rule_id=rule.rule_id,
+            rule_version=rule.rule_version, title=rule.title, category=rule.category,
+            confidence_class=rule.confidence_class, scope=scope, display_priority=priority,
+            impact={"P1": "high", "P2": "medium"}.get(priority, "low"), urgency="planned",
+            fact=fact, finding="采集窗口内存在性能偏高，需要结合工作负载和对应设备只读核实。",
+            entities=[records[-1].entity], evidence=evidence, evidence_sufficiency="SUFFICIENT",
+            threshold=threshold, disconfirming_conditions=rule.disconfirming_conditions,
+            verification_guidance=rule.verification_guidance, diagnosis_boundary=boundary,
+            lifecycle={
+                "status": "OPEN", "first_seen_dataset": dataset.dataset_id,
+                "last_seen_dataset": dataset.dataset_id, "occurrence_count": 1,
+            },
+        )
         return result, finding
 
     @staticmethod
@@ -1081,7 +1214,8 @@ class PerformanceAnalyzer:
         if isinstance(value, dict):
             value = value.get("max", value.get("last"))
         try:
-            return float(value)
+            parsed = float(value)
+            return parsed if isfinite(parsed) else None
         except (TypeError, ValueError):
             return None
 
@@ -1158,14 +1292,144 @@ class DeepAnalyzer:
         dataset: DeepDataset,
         rules: tuple[DeepRuleDefinition, ...] | None = None,
         thresholds: ThresholdRegistry | None = None,
+        *,
+        use_current_policy: bool = False,
     ) -> DeepAnalysisResult:
         from vstacklens.deep.provenance import choose_policy
 
+        use_knowledge = rules is None
+        if use_current_policy:
+            from vstacklens.deep.policies import default_threshold_registry
+
+            rules = BUILTIN_DEEP_RULES if rules is None else rules
+            thresholds = default_threshold_registry() if thresholds is None else thresholds
         rules, registry, provenance = choose_policy(dataset, rules, thresholds)
-        results: list[DeepRuleResult] = []
-        findings: list[DeepFinding] = []
+        from vstacklens.deep.identity import normalize_host_entities
+
+        dataset = normalize_host_entities(dataset)
+        from vstacklens.deep.system_vms import prepare_guest_os_inputs
+
+        dataset = prepare_guest_os_inputs(dataset)
+        from vstacklens.deep.historical_analysis import (
+            correlation_record, event_observations, prepare_event_inputs, saved_event_samples,
+        )
+        from vstacklens.deep.collection_window import HistoricalExclusions, grading_exclusion, grading_window, instant
+        from vstacklens.deep.event_collection import event_time
+        from vstacklens.deep.log_signals import decode_log_signals
+        from vstacklens.deep.kb_analysis import KnowledgeAnalysis, evaluate_knowledge
+        from vstacklens.deep.performance import normalize_scheduling_inputs
+
+        alarm_threshold = next(
+            (int(item.value) for item in registry.policies if item.id == "TH-ALARM-STATE-FLIP-COUNT"), 20
+        )
+        original_dataset = dataset
+        event_samples = saved_event_samples(dataset)
+        knowledge = evaluate_knowledge(dataset, event_samples) if use_knowledge else KnowledgeAnalysis()
+        window = grading_window(dataset)
+        excluded = HistoricalExclusions()
+        legacy_samples = []
+        for sample in event_samples:
+            stamp = event_time(sample)
+            if reason := grading_exclusion(stamp, window):
+                excluded.add(sample.get("event_type", "event"), reason, stamp, next(iter(sample.get("input_pointers", [])), None))
+            elif id(sample) not in knowledge.excluded_events:
+                legacy_samples.append(sample)
+        kept = []
+        for record in dataset.records:
+            event_derived = record.kind == "task" and record.source.api.startswith("EventManager")
+            if (record.kind in {"event", "log_signal"} or event_derived) and (
+                grading_exclusion(instant(record.window.start), window) or grading_exclusion(instant(record.window.end), window)
+            ):
+                excluded.add(record.kind, "record_window_outside_grading_window", instant(record.window.end), record.raw_pointer)
+            else:
+                kept.append(record)
+        if excluded.groups:
+            dataset = dataset.model_copy(update={
+                "records": kept, "collection_log": [*dataset.collection_log, excluded.diagnostic("analysis.event_history_window", window)],
+            })
+        dataset, supplemental_records = prepare_event_inputs(
+            dataset, alarm_threshold, samples=legacy_samples if event_samples else None, claims_by_rule=knowledge.event_claims,
+        )
+        from vstacklens.deep.task_failures import prepare_task_inputs
+
+        migration_claims = knowledge.event_claims.get("COMPUTE-DEEP-001", ())
+        dataset, task_records, task_diagnostics = prepare_task_inputs(
+            dataset, event_samples=[sample for sample in legacy_samples if id(sample) not in migration_claims],
+        )
+        supplemental_records.extend(task_records)
+        dataset, scheduling_records = normalize_scheduling_inputs(dataset)
+        supplemental_records.extend(scheduling_records)
+        from vstacklens.deep.configuration import normalize_configuration_inputs
+
+        dataset, configuration_records = normalize_configuration_inputs(dataset, registry, rule_ids={rule.rule_id for rule in rules})
+        supplemental_records.extend(configuration_records)
+        from vstacklens.deep.vsan_congestion import normalize_congestion_inputs
+
+        if any(rule.rule_id == "VSAN-DEEP-005" for rule in rules):
+            dataset, congestion_records = normalize_congestion_inputs(dataset, registry)
+            supplemental_records.extend(congestion_records)
+        if dataset is original_dataset:
+            dataset = dataset.model_copy(deep=True)
+        log_records, log_observations = decode_log_signals(
+            original_dataset, claimed=knowledge.excluded_logs, claims_by_rule=knowledge.log_claims, event_samples=legacy_samples,
+        )
+        log_actions = {"analysis.log_latency_exclusions", "analysis.log_history_window", "analysis.legacy_log_overlap"}
+        for entry in original_dataset.collection_log:
+            if entry.get("action") in log_actions and entry not in dataset.collection_log:
+                dataset.collection_log.append(entry)
+        dataset.records.extend(log_records)
+        supplemental_records.extend(log_records)
+        if log_observations:
+            def old_correlation(record):
+                return (
+                    record.metadata.get("analysis_normalized")
+                    and record.metadata.get("rule_id") == "HIST-DEEP-001"
+                )
+            dataset.records = [record for record in dataset.records if not old_correlation(record)]
+            supplemental_records = [record for record in supplemental_records if not old_correlation(record)]
+            combined = correlation_record(
+                dataset, [*event_observations(legacy_samples, knowledge.event_claims), *log_observations]
+            )
+            dataset.records.append(combined)
+            supplemental_records.append(combined)
+        results: list[DeepRuleResult] = list(knowledge.results)
+        findings: list[DeepFinding] = list(knowledge.findings)
+        if knowledge.incident_diagnostics:
+            dataset.collection_log.append(knowledge.incident_diagnostics)
+        if knowledge.diagnostics:
+            dataset.collection_log.append(knowledge.diagnostics)
+            fingerprint = knowledge.diagnostics["pack_fingerprint"]
+            provenance["knowledge_pack_fingerprint"] = fingerprint
+            recorded_pack = next(
+                (item.get("fingerprint") for item in original_dataset.collection_log if item.get("action") == "knowledge.pack"), None,
+            )
+            if recorded_pack and recorded_pack != fingerprint:
+                provenance.update(mode="ENGINE_REINTERPRETATION", resolution_eligible=False)
         for rule in rules:
             result, finding = self._safe_evaluate_rule(dataset, rule, registry)
+            result.object_results, scoped = self._object_evaluations(dataset, rule, registry)
+            independent = len(result.object_results) > 1 or any(
+                row.scope.dimension_key != rule.dimension_key for row in result.object_results
+            )
+            if independent and rule.analysis_kind not in {"network_link_flap", "log_signal", "trend", "performance"}:
+                # Independent records must satisfy the rule on their own object.
+                # Specialized analyzers already use their own object/window scopes.
+                if scoped:
+                    if result.status != DeepResultStatus.FINDING:
+                        result.reason = "部分对象的证据不足，已保留能确认的对象。"
+                    result.status = DeepResultStatus.FINDING
+                    result.finding_ids = [item.finding_id for item in scoped]
+                    result.evidence_refs = list(dict.fromkeys([*result.evidence_refs, *(ref.ref for item in scoped for ref in item.evidence)]))
+                    finding = scoped
+                elif result.status == DeepResultStatus.FINDING:
+                    statuses = {row.status for row in result.object_results}
+                    complete = statuses <= {DeepResultStatus.PASS, DeepResultStatus.NOT_APPLICABLE}
+                    result.status = DeepResultStatus.PASS if complete and DeepResultStatus.PASS in statuses else (
+                        DeepResultStatus.NOT_APPLICABLE if complete else DeepResultStatus.INSUFFICIENT_DATA
+                    )
+                    result.finding_ids = []
+                    result.reason = "逐对象复核后没有对象达到完整的定级条件。"
+                    finding = None
             if result.status == DeepResultStatus.PASS and self._manifest_degradation_affects_rule(dataset, rule):
                 result = result.model_copy(
                     update={
@@ -1173,7 +1437,12 @@ class DeepAnalyzer:
                         "reason": self._manifest_degradation_reason(dataset, rule),
                     }
                 )
-            result.object_results = self._object_evaluations(dataset, rule, registry)
+            if rule.analysis_kind == "performance" and result.status == DeepResultStatus.PASS and any(
+                (dataset.capability.get(identifier).detail or {}).get("missing_object_count", 0)
+                for identifier in rule.requires if dataset.capability.get(identifier)
+            ):
+                result.status = DeepResultStatus.INSUFFICIENT_DATA
+                result.reason = "部分性能对象没有取得有效样本，不能由已读取对象推断整个范围正常。"
             if result.status == DeepResultStatus.PASS and any(item.status in {DeepResultStatus.INSUFFICIENT_DATA, DeepResultStatus.ERROR, DeepResultStatus.NOT_EVALUATED} for item in result.object_results):
                 result.status = DeepResultStatus.INSUFFICIENT_DATA
                 result.reason = "object-level coverage is incomplete; no complete rule pass can be established"
@@ -1182,11 +1451,66 @@ class DeepAnalyzer:
                 findings.extend(finding)
             elif finding:
                 findings.append(finding)
+        from vstacklens.deep.customer_text import customer_finding, localize_findings
+        from vstacklens.deep.finding_groups import customer_groups
+        from vstacklens.deep.historical_presence import classify_findings
+        from vstacklens.deep.storage_findings import merge_storage_latency_findings
+
+        findings, legacy_attention, presence_details = classify_findings(
+            dataset, findings, results, event_samples=event_samples, history_dataset=original_dataset,
+        )
+        attention = [*knowledge.historical_attention, *legacy_attention]
+        if presence_details:
+            dataset.collection_log.append({"action": "analysis.historical_presence", "status": "ok", "objects": presence_details})
+        findings = merge_storage_latency_findings(dataset, findings, results)
+        from vstacklens.deep.vsan_congestion import merge_congestion_findings
+
+        findings = merge_congestion_findings(dataset, findings, results)
+        localize_findings([*findings, *attention])
+        grades = [{
+            "rule_id": item.rule_id, "finding_id": item.finding_id, "scope": item.scope.model_dump(mode="json"),
+            "objects": [entity.display_ref for entity in item.entities], "priority": item.display_priority, "still_present": item.still_present,
+            "evidence": [ref.ref for ref in item.evidence],
+        } for item in [*findings, *attention] if item.category != DeepCategory.TREND]
+        if grades:
+            dataset.collection_log.append({"action": "analysis.object_grades", "status": "ok", "groups": grades})
+        boundaries = [
+            {"finding_id": item.finding_id, "boundary": item.diagnosis_boundary, "disconfirming_conditions": item.disconfirming_conditions}
+            for item in [*findings, *attention] if item.diagnosis_boundary or item.disconfirming_conditions
+        ]
+        if boundaries:
+            dataset.collection_log.append({"action": "analysis.finding_boundaries", "status": "ok", "findings": boundaries})
+        duplicate_summary = mark_findings(findings, rules)
+        mark_findings(attention, rules)
         report = self._build_report(results, findings)
+        report.unidentified_task_failures = task_diagnostics.get("unidentified_count", 0)
+        report.unconfirmed_network_differences = sum(
+            len(row.get("unconfirmed", ())) for row in dataset.collection_log if row.get("action") == "analysis.network_comparison"
+        )
+        visible_attention = [item for item in attention if item.report_visible and item.evidence_sufficiency == "SUFFICIENT"]
+        report.historical_attention = [customer_finding(item) for item in customer_groups(visible_attention)]
+        report.standard_duplicate_summary = duplicate_summary
+        from vstacklens.deep.completeness import build_completeness
+
+        report.data_completeness = build_completeness(original_dataset, rules, analysis_records=dataset.records)
+        from vstacklens.deep.log_periods import log_period_summary
+
+        report.log_collection_periods = [row for row in report.data_completeness
+                                         if "category" in row and row["category"] not in {"vsan", "vpxd"}]
+        report.log_collection_summary = log_period_summary(report.data_completeness)
+        event_stats = next(
+            (item for item in reversed(dataset.collection_log)
+             if item.get("action") == "analysis.event_normalization"), {}
+        )
+        report.environment_statistics = {
+            "normal_drs_migration_count": event_stats.get("normal_drs_migration_count", 0),
+            "basis": "已保存事件范围内的统计，不作为异常发现。",
+        }
         report.analysis_provenance = provenance
-        report.boundary_statement += " " + provenance["boundary"]
+        report.boundary_statement = provenance["boundary"]
         diagnostic = DeepDiagnosticRecord(
             dataset_id=dataset.dataset_id,
+            data_completeness=report.data_completeness,
             created_at_utc=now_utc_iso(),
             capability=dataset.capability,
             rule_results=results,
@@ -1196,7 +1520,10 @@ class DeepAnalyzer:
             integrity=dataset.manifest.integrity,
             analysis_provenance=provenance,
         )
-        return DeepAnalysisResult(report=report, diagnostic=diagnostic, rule_results=results, findings=findings)
+        return DeepAnalysisResult(
+            report=report, diagnostic=diagnostic, rule_results=results, findings=findings,
+            supplemental_records=supplemental_records,
+        )
 
     def _safe_evaluate_rule(self, dataset: DeepDataset, rule: DeepRuleDefinition, thresholds: ThresholdRegistry):
         from vstacklens.collection.diagnostics import exception_details
@@ -1209,16 +1536,21 @@ class DeepAnalyzer:
                                   profile=rule.profile, status=DeepResultStatus.ERROR, reason=details["category"],
                                   failure_details=details, evaluated_at_utc=now_utc_iso()), None
 
-    def _object_evaluations(self, dataset: DeepDataset, rule: DeepRuleDefinition, thresholds: ThresholdRegistry) -> list[DeepObjectEvaluation]:
+    def _object_evaluations(
+        self, dataset: DeepDataset, rule: DeepRuleDefinition, thresholds: ThresholdRegistry,
+    ) -> tuple[list[DeepObjectEvaluation], list[DeepFinding]]:
         from vstacklens.collection.diagnostics import permission_failure
-        grouped: dict[str, list[DatasetRecord]] = {}
+        grouped: dict[tuple[str, str], list[DatasetRecord]] = {}
+        scope_fields = {"TASK-DEEP-001": "task_type", "COMPUTE-DEEP-001": "operation", "CL-DEEP-007": "alarm", "CL-DEEP-010": "alarm"}
+        field = scope_fields.get(rule.rule_id, "")
         for record in dataset.records:
             if record.kind == rule.record_kind and record.metadata.get("rule_id", record.selector.get("rule_id")) == rule.rule_id:
-                grouped.setdefault(record.entity.stable_id, []).append(record)
-        evaluations = []
-        for records in grouped.values():
+                dimension = str(record.selector.get("scope_item") or record.selector.get(field) or "")
+                grouped.setdefault((record.entity.stable_id, dimension), []).append(record)
+        evaluations, findings = [], []
+        for (_, dimension), records in grouped.items():
             subset = dataset.model_copy(update={"records": records})
-            result, _ = self._safe_evaluate_rule(subset, rule, thresholds)
+            result, found = self._safe_evaluate_rule(subset, rule, thresholds)
             status, reason = result.status, result.reason
             if status == DeepResultStatus.PASS and (
                 self._manifest_degradation_affects_rule(dataset, rule)
@@ -1228,8 +1560,16 @@ class DeepAnalyzer:
             failed_capabilities = [dataset.capability.get(item) for item in result.missing_capabilities]
             if any(item and permission_failure(item.detail) for item in failed_capabilities):
                 reason = "permission_denied"
-            evaluations.append(DeepObjectEvaluation(scope=self._scope(rule, records), status=status, reason=reason, evidence_refs=result.evidence_refs))
-        return evaluations
+            scope = self._scope(rule, records)
+            if dimension:
+                scope = scope.model_copy(update={"dimension_key": f"{scope.dimension_key}:{dimension}"})
+            evaluations.append(DeepObjectEvaluation(scope=scope, status=status, reason=reason, evidence_refs=result.evidence_refs))
+            if status == DeepResultStatus.FINDING:
+                for item in found if isinstance(found, list) else [found] if found else []:
+                    if dimension:
+                        item = item.model_copy(update={"scope": scope, "finding_id": finding_id(rule.rule_id, scope)})
+                    findings.append(item)
+        return evaluations, findings
 
     @staticmethod
     def _manifest_degradation_affects_rule(dataset: DeepDataset, rule: DeepRuleDefinition) -> bool:
@@ -1263,6 +1603,13 @@ class DeepAnalyzer:
 
     def _evaluate_rule(self, dataset: DeepDataset, rule: DeepRuleDefinition, thresholds: ThresholdRegistry) -> tuple[DeepRuleResult, DeepFinding | list[DeepFinding] | None]:
         now = now_utc_iso()
+        if rule.rule_id == "VM-DEEP-003":
+            return DeepRuleResult(
+                rule_id=rule.rule_id, rule_version=rule.rule_version, category=rule.category,
+                profile=rule.profile, status=DeepResultStatus.NOT_EVALUATED,
+                reason="按产品口径保留 VMware Tools 采集数据，用于复核，不单独生成发现。",
+                evaluated_at_utc=now,
+            ), None
         if rule.analysis_kind == "storage_policy" and dataset.manifest.scope.get("vms") == 0:
             return DeepRuleResult(
                 rule_id=rule.rule_id,
@@ -1297,6 +1644,15 @@ class DeepAnalyzer:
             ), None
         if rule.analysis_kind == "network_link_flap":
             return self._evaluate_network_link_flap_rule(dataset, rule, thresholds, now)
+        if rule.analysis_kind == "log_signal":
+            from vstacklens.deep.log_signals import analyze_log_rule
+            return analyze_log_rule(dataset, rule)
+        if rule.rule_id in {
+            "TASK-DEEP-001", "NET-DEEP-003", "NET-DEEP-004", "NET-DEEP-005", "HARD-DEEP-001",
+            "CL-DEEP-004", "CL-DEEP-005", "CL-DEEP-008", "VSAN-DEEP-001", "VSAN-DEEP-002", "VSAN-DEEP-004", "VSAN-DEEP-005", "VSAN-DEEP-006",
+            "STO-DEEP-005", "VM-DEEP-005",
+        }:
+            return self._evaluate_partial_signal_rule(dataset, rule, thresholds, now)
         if rule.analysis_kind in {"resource_pool", "storage_policy", "datastore_capacity", "datastore_access", "hardware_compatibility", "guest_os_support", "storage_path", "certificate_expiry", "license_state", "host_config_drift"}:
             return self._evaluate_partial_signal_rule(dataset, rule, thresholds, now)
         if rule.analysis_kind == "trend":
@@ -1433,7 +1789,9 @@ class DeepAnalyzer:
         completeness_floor = thresholds.minimum_completeness().value
         incomplete = False
         unparsed_candidates = False
-        confirmed: list[tuple[DatasetRecord, list[tuple[str, int]]]] = []
+        from vstacklens.deep.contracts import DeepOccurrence
+
+        confirmed = []
         host_sample_keys = {
             (str(sample.get("timestamp") or ""), str(sample.get("event_key") or ""), str(sample.get("message") or ""))
             for record in records
@@ -1472,7 +1830,7 @@ class DeepAnalyzer:
                 incomplete = True
 
             observations: dict[str, dict[tuple[str, str, str], tuple[datetime, str]]] = {}
-            explicit_flap_nics: set[str] = set()
+            explicit_flaps = defaultdict(set)
             for sample in samples:
                 if not isinstance(sample, dict):
                     incomplete = True
@@ -1483,13 +1841,11 @@ class DeepAnalyzer:
                 nic_ids = {match.group(1).casefold() for match in nic_pattern.finditer(message)}
                 state_matches = {match.group(1).casefold() for match in state_pattern.finditer(message)}
                 explicit_flap = bool(explicit_flap_pattern.search(message))
-                if explicit_flap and nic_ids:
-                    explicit_flap_nics.update(nic_ids)
                 if not nic_ids:
                     if any(token in message_lower for token in ("linkstate", "link state", "link down", "link up", "flapping", "vmnic")):
                         unparsed_candidates = True
                     continue
-                if len(nic_ids) != 1 or len(state_matches) != 1:
+                if len(nic_ids) != 1 or (len(state_matches) != 1 and not explicit_flap):
                     unparsed_candidates = True
                     continue
                 if not sample.get("timestamp"):
@@ -1501,44 +1857,40 @@ class DeepAnalyzer:
                     unparsed_candidates = True
                     continue
                 nic = next(iter(nic_ids))
+                if explicit_flap:
+                    explicit_flaps[nic].add(timestamp)
+                if len(state_matches) != 1:
+                    continue
                 state = next(iter(state_matches))
                 normalized_message = " ".join(message_lower.split())
                 observation_key = (timestamp.isoformat(), state, normalized_message)
                 # Different event keys can describe the same object, instant, and state message.
                 observations.setdefault(nic, {}).setdefault(observation_key, (timestamp, state))
 
-            matched_nics: list[tuple[str, int]] = []
-            for nic, keyed_observations in observations.items():
-                if nic in explicit_flap_nics:
-                    matched_nics.append((nic, changes_required))
+            for nic in sorted(set(observations) | set(explicit_flaps)):
+                ordered = sorted(observations.get(nic, {}).values())
+                match = self._link_flap_occurrences(ordered, changes_required, window_seconds)
+                explicit = explicit_flaps.get(nic)
+                if match:
+                    count, first, last = match
+                    if explicit:
+                        first, last = min(first, *explicit), max(last, *explicit)
+                elif explicit:
+                    count, first, last = len(explicit), min(explicit), max(explicit)
+                else:
                     continue
-                ordered = sorted(keyed_observations.values(), key=lambda item: (item[0], item[1]))
-                for start in range(len(ordered)):
-                    first_time, prior_state = ordered[start]
-                    changes = 0
-                    for event_time, state in ordered[start + 1 :]:
-                        if (event_time - first_time).total_seconds() > window_seconds:
-                            break
-                        if state != prior_state:
-                            changes += 1
-                            prior_state = state
-                            if changes >= changes_required:
-                                matched_nics.append((nic, changes))
-                                break
-                    if any(item[0] == nic for item in matched_nics):
-                        break
-            if matched_nics:
-                confirmed.append((record, matched_nics))
+                confirmed.append((record, nic, count, first, last))
 
-        evidence_records = [record for record, _matches in confirmed] if confirmed else records
+        evidence_records = {row[0].record_id: row[0] for row in confirmed}.values() if confirmed else records
         refs = [evidence_ref(record) for record in evidence_records]
         findings: list[DeepFinding] = []
         finding_ids: list[str] = []
-        for record, matches in confirmed:
+        for record, nic, count, first, last in confirmed:
             scope = self._scope(rule, [record])
+            scope = scope.model_copy(update={"dimension_key": f"{scope.dimension_key}:{nic}"})
             identifier = finding_id(rule.rule_id, scope)
             finding_ids.append(identifier)
-            nic_details = ", ".join(f"{nic}（{count} 次状态转换）" for nic, count in matches)
+            nic_details = f"{nic}（{count} 次状态转换或抖动记录）"
             finding_refs = [evidence_ref(record)]
             findings.append(
                 DeepFinding(
@@ -1556,6 +1908,10 @@ class DeepAnalyzer:
                     finding="检测到同一 vmnic 在短时间内反复经历 up/down 状态转换。",
                     entities=[record.entity],
                     evidence=finding_refs,
+                    occurrences=[DeepOccurrence(
+                        entity=record.entity, host=record.entity, object_name=nic,
+                        first_utc=first.isoformat(), last_utc=last.isoformat(), count=count, subobject_id=nic,
+                    )],
                     threshold=thresholds.get(rule.threshold_id or ""),
                     disconfirming_conditions=rule.disconfirming_conditions,
                     verification_guidance=rule.verification_guidance,
@@ -1587,6 +1943,29 @@ class DeepAnalyzer:
         if not findings:
             return result, None
         return result, findings
+
+    @staticmethod
+    def _link_flap_occurrences(ordered, required, window_seconds):
+        transitions = []
+        prior = None
+        for stamp, state in ordered:
+            if state != prior:
+                transitions.append(stamp)
+                prior = state
+        ranges = []
+        start = 0
+        for end, stamp in enumerate(transitions):
+            while (stamp - transitions[start]).total_seconds() > window_seconds:
+                start += 1
+            if end - start < required:
+                continue
+            if ranges and start <= ranges[-1][1]:
+                ranges[-1][1] = end
+            else:
+                ranges.append([start, end])
+        if ranges:
+            return sum(end - start for start, end in ranges), transitions[ranges[0][0]], transitions[ranges[-1][1]]
+        return None
 
     def _evaluate_partial_signal_rule(
         self,
@@ -1654,7 +2033,7 @@ class DeepAnalyzer:
                 *matched,
                 *[record for record in records if record.metadata.get("storage_policy_summary") or record.metadata.get("conflict")],
             ]
-        refs = [evidence_ref(record) for record in evidence_records]
+        refs = [evidence_ref(record, derivation=record.metadata.get("input_pointers")) for record in evidence_records]
         scope = self._scope(rule, matched or records)
         status = DeepResultStatus.FINDING if matched else DeepResultStatus.PASS
         reason = f"已发现明确异常；{rule.title}其他范围仍有未取得状态或证据冲突" if matched and incomplete else ""
@@ -1672,6 +2051,7 @@ class DeepAnalyzer:
         if not matched:
             return result, None
         first = matched[0]
+        priority = min(record.metadata.get("display_priority") or rule.display_priority for record in matched)
         finding = DeepFinding(
             finding_id=finding_id(rule.rule_id, scope),
             rule_id=rule.rule_id,
@@ -1680,7 +2060,7 @@ class DeepAnalyzer:
             category=rule.category,
             confidence_class=rule.confidence_class,
             scope=scope,
-            display_priority=rule.display_priority,
+            display_priority=priority,
             impact=rule.impact,
             urgency=rule.urgency,
             fact=first.summary or rule.title,
@@ -1701,6 +2081,10 @@ class DeepAnalyzer:
         return FindingScope(scope_type=rule.scope_type, scope_id=scope_id, dimension_key=rule.dimension_key, member_ids=ids)
 
     def _build_report(self, results: list[DeepRuleResult], findings: list[DeepFinding]) -> DeepReport:
+        from vstacklens.deep.customer_text import customer_finding
+        from vstacklens.deep.finding_groups import customer_groups
+
+        visible = customer_groups([item for item in findings if item.report_visible and item.evidence_sufficiency == "SUFFICIENT"])
         pass_counter = Counter((item.category.value, item.profile) for item in results if item.status == DeepResultStatus.PASS)
         scopes: list[DeepAnalysisScope] = []
         for category in DeepCategory:
@@ -1712,7 +2096,7 @@ class DeepAnalyzer:
                     category=category,
                     label=CATEGORY_LABELS[category],
                     completed_capabilities=sorted({item.profile for item in completed}),
-                    finding_count=sum(len(item.finding_ids) for item in completed),
+                    finding_count=sum(item.category == category for item in visible),
                     pass_count=sum(item.status == DeepResultStatus.PASS for item in completed),
                 )
             )
@@ -1723,6 +2107,7 @@ class DeepAnalyzer:
         return DeepReport(
             analysis_scope=scopes,
             pass_summary=pass_summary,
-            findings=[item for item in findings if item.report_visible and item.evidence_sufficiency == "SUFFICIENT"],
+            findings=[customer_finding(item) for item in visible],
+            boundary_statement="",
             trend_chain_verified=any(item.category == DeepCategory.TREND and item.confidence_class.value == "STATISTICAL" for item in findings),
         )

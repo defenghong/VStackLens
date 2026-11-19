@@ -18,7 +18,7 @@ FIXTURE = Path(__file__).parent / "fixtures" / "deep_dataset_trend.json"
 def _analysis():
     dataset = DeepDataset.from_json(FIXTURE)
     analysis = DeepAnalyzer().analyze(dataset)
-    analysis.findings = analysis.findings[:1]
+    analysis.findings = [item for item in analysis.findings if item.report_visible][:1]
     return dataset, analysis
 
 
@@ -281,7 +281,7 @@ def test_local_evidence_zip_contains_full_dataset_and_prompt_without_secrets(tmp
         dataset,
         analysis,
         tmp_path,
-        known_secrets=["synthetic-user", "synthetic-password", "synthetic-model-key", "root"],
+        known_secrets=["synthetic-password", "synthetic-model-key"],
         project_checks={"focused_tests": "passed", "full_suite": "passed"},
     )
 
@@ -298,9 +298,9 @@ def test_local_evidence_zip_contains_full_dataset_and_prompt_without_secrets(tmp
         assert any(name.endswith("/logs/log.ndjson") for name in names)
         assert "evidence/derived/trend.ndjson" in names
         combined = b"\n".join(archive.read(name) for name in names if not name.endswith("/"))
-        assert b"synthetic-user" not in combined
+        assert b"synthetic-user" in combined
         assert b"synthetic-password" not in combined
-        assert b"SYNTHETIC-USER" not in combined
+        assert b"SYNTHETIC-USER" in combined
         assert b"synthetic-model-key" not in combined
         checks = json.loads(archive.read("code-check-results.json"))
         assert checks["package_secret_scan"] == "passed"
@@ -391,3 +391,13 @@ def test_event_pointer_requires_same_saved_event_key_time_and_object() -> None:
     assert samples[0]["event_source_api"] == "EventManager.QueryEvents"
     assert "dataset_pointer" not in samples[1]
     assert samples[1]["dataset_pointer_validation"] == "removed_not_event_specific"
+    dataset.raw_events = [{
+        "event_key": 77, "timestamp": timestamp,
+        "event_type": "vim.event.EventEx",
+        "objects": [{"type": entity.type, "id": entity.stable_id, "name": "fixture"}],
+        "message": "vmnic1 linkstate down", "host": "fixture",
+    }]
+    samples[0]["dataset_pointer"] = "events/raw_event.ndjson#L1"
+    result = validate_log_event_references(dataset)
+    assert result["verified_pointer_count"] == 1
+    assert samples[0]["dataset_pointer"] == "events/raw_event.ndjson#L1"

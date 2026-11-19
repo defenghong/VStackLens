@@ -1,0 +1,2531 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>__REPORT_TITLE__</title>
+    <style>
+      :root {
+        --navy: #163b63;
+        --ink: #24364a;
+        --muted: #64748b;
+        --line: #b9c8d6;
+        --soft: #d7e0e9;
+        --surface: #f1f5f9;
+        --p1: #b3261e;
+        --p2: #a15c07;
+        --p3: #3f6688;
+        --chk: #506b84;
+        --ok: #28785a;
+        --nd: #94a3b8;
+        --ex: #cbd5e1;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      [hidden] {
+        display: none !important;
+      }
+      html {
+        scroll-behavior: smooth;
+        -webkit-text-size-adjust: 100%;
+      }
+      body {
+        margin: 0;
+        background: #f4f6f9;
+        color: var(--ink);
+        font:
+          15px/1.65 "Microsoft YaHei",
+          "Segoe UI",
+          sans-serif;
+      }
+      a {
+        color: var(--navy);
+        text-underline-offset: 3px;
+      }
+      .shell {
+        max-width: 1280px;
+        margin: auto;
+        padding: 16px 28px 44px;
+      }
+      .demo {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px 14px;
+        align-items: center;
+        font-size: 13px;
+        color: var(--muted);
+        margin-bottom: 12px;
+      }
+      .demo a {
+        border: 1px dashed var(--line);
+        border-radius: 4px;
+        padding: 2px 10px;
+        text-decoration: none;
+        background: #fff;
+      }
+      .demo a[aria-current="true"] {
+        border-style: solid;
+        border-color: var(--navy);
+        background: var(--navy);
+        color: #fff;
+      }
+      .topbar {
+        display: flex;
+        gap: 20px;
+        justify-content: space-between;
+        align-items: center;
+        padding-bottom: 16px;
+      }
+      .topbar h1 {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        font-size: 27px;
+        line-height: 1.35;
+        color: var(--navy);
+        margin: 0;
+        min-width: 0;
+      }
+      .topbar h1 span:last-child {
+        overflow-wrap: anywhere;
+      }
+      .brand-mark {
+        display: inline-grid;
+        place-items: center;
+        background: var(--navy);
+        color: #fff;
+        width: 36px;
+        height: 36px;
+        border-radius: 7px;
+        font:
+          700 25px/1 "Segoe UI",
+          sans-serif;
+        flex: none;
+      }
+      .meta {
+        color: var(--muted);
+        font-size: 14px;
+        margin: 4px 0 0;
+      }
+      button,
+      select,
+      input {
+        font: inherit;
+        border: 1px solid var(--line);
+        border-radius: 5px;
+        background: #fff;
+        color: var(--ink);
+        padding: 6px 10px;
+        min-height: 38px;
+      }
+      button {
+        cursor: pointer;
+      }
+      .seg-switch {
+        display: inline-flex;
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        overflow: hidden;
+        background: #fff;
+      }
+      .seg-switch button {
+        border: 0;
+        border-radius: 0;
+        min-height: 34px;
+        padding: 4px 14px;
+        font-size: 14px;
+      }
+      .seg-switch button[aria-pressed="true"] {
+        background: var(--navy);
+        color: #fff;
+      }
+      .tag-ex {
+        display: inline-block;
+        font-size: 12px;
+        font-weight: 700;
+        color: #8a4b00;
+        background: #fff3dc;
+        border: 1px solid #e8c990;
+        border-radius: 3px;
+        padding: 0 6px;
+        margin-left: 6px;
+        vertical-align: 2px;
+        white-space: nowrap;
+        line-height: 1.6;
+      }
+      .tag-block {
+        display: inline-block;
+        font-size: 12px;
+        font-weight: 700;
+        color: #fff;
+        background: var(--p1);
+        border-radius: 3px;
+        padding: 0 6px;
+        margin-left: 6px;
+        vertical-align: 2px;
+        white-space: nowrap;
+        line-height: 1.6;
+      }
+      nav.toc {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px 22px;
+        background: #f7fafd;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        padding: 12px 20px;
+        box-shadow: 0 5px 14px #163b630d;
+      }
+      nav.toc a {
+        font-weight: 600;
+        text-decoration: none;
+      }
+      .banner {
+        background: #fff3dc;
+        border: 1px solid #e8c990;
+        color: #6b3d00;
+        border-radius: 6px;
+        padding: 10px 16px;
+        margin: 14px 0 0;
+        font-weight: 600;
+      }
+      .opening {
+        padding: 18px 0 22px;
+      }
+      .cover-grid {
+        display: grid;
+        grid-template-columns: 1.25fr 0.75fr;
+        gap: 20px;
+        align-items: stretch;
+      }
+      .cover-panel {
+        background: var(--navy);
+        color: #fff;
+        border-radius: 8px;
+        padding: 26px 30px;
+      }
+      .cover-kicker {
+        color: #bbd4e9;
+        font-weight: 600;
+        font-size: 14px;
+      }
+      .cover-title {
+        font-size: 28px;
+        line-height: 1.3;
+        font-weight: 700;
+        margin: 10px 0 16px;
+      }
+      .cover-panel dl {
+        display: grid;
+        grid-template-columns: 84px minmax(0, 1fr);
+        gap: 6px 16px;
+        margin: 0;
+        font-size: 14px;
+      }
+      .cover-panel dt {
+        color: #bbd4e9;
+      }
+      .cover-panel dd {
+        margin: 0;
+        font-weight: 600;
+        overflow-wrap: anywhere;
+      }
+      .executive {
+        background: #234c72;
+        border-radius: 6px;
+        padding: 12px 16px;
+        margin-top: 16px;
+      }
+      .executive .lbl {
+        font-weight: 700;
+        color: #bbd4e9;
+        font-size: 14px;
+      }
+      .executive p {
+        margin: 4px 0 0;
+        font-size: 16px;
+        line-height: 1.7;
+      }
+      .cover-kpis {
+        display: grid;
+        gap: 12px;
+        grid-template-rows: repeat(3, 1fr);
+      }
+      .metric {
+        padding: 14px 18px;
+        background: #e9eef3;
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        min-width: 0;
+        border-left: 4px solid var(--k, var(--line));
+      }
+      .metric-label {
+        color: var(--muted);
+        font-size: 14px;
+      }
+      .metric-value {
+        font-size: 28px;
+        font-weight: 700;
+        line-height: 1.3;
+        margin: 2px 0;
+      }
+      .metric-value small {
+        font-size: 16px;
+        font-weight: 600;
+        margin-left: 4px;
+      }
+      .metric-detail {
+        font-size: 14px;
+        color: var(--muted);
+      }
+      .plan {
+        background: #edf3f8;
+        border: 1px solid var(--line);
+        border-radius: 7px;
+        padding: 16px 22px;
+        margin-top: 18px;
+      }
+      .plan h2 {
+        font-size: 19px;
+        color: var(--navy);
+        margin: 0 0 6px;
+      }
+      .plist {
+        list-style: none;
+        margin: 0;
+        padding: 0;
+      }
+      .plist li {
+        display: grid;
+        grid-template-columns: 70px minmax(0, 1fr) 110px 160px;
+        gap: 12px;
+        align-items: baseline;
+        padding: 7px 0;
+        border-bottom: 1px solid var(--soft);
+      }
+      .plist li:last-child {
+        border-bottom: 0;
+      }
+      .plist li.more-row {
+        display: block;
+        color: var(--muted);
+        font-size: 14px;
+      }
+      .p-title {
+        font-weight: 600;
+        text-decoration: none;
+      }
+      .p-title:hover {
+        text-decoration: underline;
+      }
+      .p-eff {
+        color: var(--muted);
+        font-size: 14px;
+      }
+      .workload {
+        border-top: 1px solid var(--line);
+        margin-top: 8px;
+        padding-top: 10px;
+        font-weight: 600;
+      }
+      .badge {
+        display: inline-block;
+        font-weight: 700;
+        border: 1px solid currentColor;
+        border-radius: 4px;
+        padding: 0 7px;
+        white-space: nowrap;
+        font-size: 14px;
+        line-height: 1.6;
+        text-align: center;
+      }
+      .P1 {
+        color: var(--p1);
+      }
+      .P2 {
+        color: var(--p2);
+      }
+      .P3 {
+        color: var(--p3);
+      }
+      .CHK {
+        color: var(--chk);
+      }
+      section.section {
+        background: #fff;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        padding: 16px 24px 22px;
+        margin: 0 0 20px;
+        scroll-margin-top: 12px;
+      }
+      .sec-head {
+        display: flex;
+        align-items: baseline;
+        gap: 12px;
+        flex-wrap: wrap;
+        border-bottom: 1px solid var(--soft);
+        padding-bottom: 10px;
+        margin-bottom: 6px;
+      }
+      .sec-head h2 {
+        font-size: 23px;
+        color: var(--navy);
+        margin: 0;
+      }
+      .section-number {
+        display: inline-block;
+        background: var(--navy);
+        color: #fff;
+        border-radius: 3px;
+        padding: 1px 9px;
+        font-size: 16px;
+        margin-right: 10px;
+        vertical-align: 3px;
+      }
+      .sec-sub {
+        color: var(--muted);
+        font-size: 14px;
+      }
+      .filters {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 10px 16px;
+        align-items: center;
+        background: var(--surface);
+        padding: 10px 14px;
+        margin: 12px 0 4px;
+        border-radius: 6px;
+        font-size: 14px;
+      }
+      .filters label {
+        display: flex;
+        gap: 6px;
+        align-items: center;
+      }
+      .filters .count {
+        margin-left: auto;
+        color: var(--muted);
+      }
+      .empty {
+        color: var(--muted);
+        padding: 12px 0;
+      }
+      .item {
+        background: #fafcfe;
+        border: 1px solid var(--soft);
+        border-left: 4px solid var(--grade);
+        border-radius: 4px;
+        padding: 14px 18px 10px;
+        margin: 16px 0;
+        scroll-margin-top: 12px;
+      }
+      .item-head {
+        display: flex;
+        gap: 10px;
+        align-items: baseline;
+      }
+      .item-head h3 {
+        font-size: 19px;
+        color: var(--navy);
+        margin: 0;
+        line-height: 1.45;
+      }
+      .facts {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px 8px;
+        list-style: none;
+        padding: 0;
+        margin: 10px 0 4px;
+      }
+      .facts li {
+        background: #edf2f7;
+        border-radius: 4px;
+        padding: 1px 10px;
+        font-size: 14px;
+      }
+      .vline {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px 10px;
+        align-items: center;
+        margin: 10px 0 2px;
+        font-size: 15px;
+      }
+      .vline span {
+        background: #fff;
+        border: 1px solid var(--soft);
+        border-radius: 4px;
+        padding: 2px 10px;
+      }
+      .vline .arrow {
+        border: 0;
+        background: none;
+        padding: 0;
+        color: var(--muted);
+      }
+      .vline .rec {
+        border-color: var(--ok);
+        color: var(--ok);
+      }
+      .issue-fields {
+        display: grid;
+        grid-template-columns: 76px minmax(0, 1fr);
+        gap: 8px 14px;
+        margin: 12px 0 8px;
+      }
+      .issue-fields dt {
+        font-weight: 700;
+      }
+      .issue-fields dd {
+        margin: 0;
+        overflow-wrap: anywhere;
+      }
+      .issue-fields ol {
+        margin: 0;
+        padding-left: 22px;
+      }
+      .issue-fields li {
+        margin: 2px 0;
+      }
+      details.evidence {
+        border-top: 1px solid var(--soft);
+        margin-top: 6px;
+      }
+      details.evidence > summary,
+      details.more-items > summary {
+        cursor: pointer;
+        color: var(--navy);
+        font-weight: 600;
+        padding: 8px 0;
+        font-size: 14px;
+      }
+      details.more-items {
+        margin-top: 8px;
+      }
+      .ev-body {
+        padding: 0 0 8px;
+      }
+      .ev-body h4 {
+        font-size: 15px;
+        color: var(--navy);
+        margin: 14px 0 6px;
+      }
+      .ev-body p {
+        margin: 6px 0;
+      }
+      .ev-note {
+        color: var(--muted);
+        font-size: 14px;
+      }
+      .links {
+        line-height: 2;
+      }
+      .eng {
+        background: var(--surface);
+        border-radius: 5px;
+        padding: 2px 14px 8px;
+        margin-top: 12px;
+      }
+      pre.cmd {
+        background: #1e2b3a;
+        color: #e6edf3;
+        border-radius: 4px;
+        padding: 10px 12px;
+        font:
+          13px/1.6 Consolas,
+          monospace;
+        overflow-x: auto;
+        margin: 6px 0;
+        white-space: pre;
+      }
+      code {
+        font-family: Consolas, monospace;
+        font-size: 13px;
+      }
+      .table-scroll {
+        overflow-x: auto;
+        max-width: 100%;
+        border: 1px solid var(--line);
+        margin: 8px 0 10px;
+      }
+      table {
+        border-collapse: collapse;
+        width: 100%;
+      }
+      th,
+      td {
+        border-bottom: 1px solid var(--soft);
+        padding: 7px 10px;
+        text-align: left;
+        vertical-align: top;
+        overflow-wrap: anywhere;
+        font-size: 14px;
+      }
+      th {
+        background: var(--navy);
+        color: #fff;
+        font-weight: 600;
+        white-space: nowrap;
+      }
+      tr:last-child td {
+        border-bottom: 0;
+      }
+      .num {
+        text-align: right;
+        white-space: nowrap;
+      }
+      td.ips {
+        font-family: Consolas, "Microsoft YaHei", monospace;
+        font-size: 13px;
+      }
+      .muted-row td {
+        color: var(--muted);
+      }
+      .st-ok {
+        color: var(--ok);
+        font-weight: 700;
+      }
+      .st-block {
+        color: var(--p1);
+        font-weight: 700;
+      }
+      .st-warn {
+        color: var(--p2);
+        font-weight: 700;
+      }
+      .g-row td {
+        vertical-align: middle;
+      }
+      .vbar {
+        display: flex;
+        height: 10px;
+        border-radius: 2px;
+        overflow: hidden;
+        background: var(--surface);
+        min-width: 80px;
+        gap: 1px;
+      }
+      .vbar .b {
+        background: var(--p1);
+      }
+      .vbar .a {
+        background: var(--p2);
+      }
+      .vbar .c {
+        background: var(--chk);
+      }
+      .vbar .o {
+        background: var(--ok);
+      }
+      .chips {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px;
+      }
+      .chip {
+        font-size: 12px;
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        padding: 0 8px;
+        white-space: nowrap;
+        background: #fff;
+      }
+      .chip.action {
+        border-color: var(--p2);
+        color: var(--p2);
+      }
+      .chip.block {
+        border-color: var(--p1);
+        color: var(--p1);
+      }
+      .g-toggle {
+        min-height: 30px;
+        padding: 2px 10px;
+        font-size: 13px;
+      }
+      .g-hosts td {
+        background: #f7fafd;
+      }
+      .g-hosts table th {
+        background: #e3ebf3;
+        color: var(--ink);
+      }
+      .vt-block {
+        color: var(--p1);
+        font-weight: 700;
+      }
+      .vt-action {
+        color: var(--p2);
+        font-weight: 700;
+      }
+      .vt-check {
+        color: var(--chk);
+        font-weight: 700;
+      }
+      .vt-ok {
+        color: var(--ok);
+        font-weight: 700;
+      }
+      .g-more {
+        margin: 6px 0;
+      }
+      .tiles {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 12px;
+        margin: 14px 0;
+      }
+      .tile {
+        background: #e9eef3;
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        padding: 12px 16px;
+        min-width: 0;
+      }
+      .tile b {
+        display: block;
+        font-size: 24px;
+        line-height: 1.3;
+      }
+      .tile span {
+        color: var(--muted);
+        font-size: 13px;
+      }
+      .pbar {
+        display: flex;
+        height: 22px;
+        border-radius: 3px;
+        overflow: hidden;
+        margin: 14px 0 8px;
+        gap: 2px;
+        background: #fff;
+      }
+      .seg.A,
+      .sw.A {
+        background: var(--p2);
+      }
+      .seg.C,
+      .sw.C {
+        background: var(--chk);
+      }
+      .seg.O,
+      .sw.O {
+        background: var(--ok);
+      }
+      .seg.N,
+      .sw.N {
+        background: var(--nd);
+      }
+      .seg.X,
+      .sw.X {
+        background: var(--ex);
+      }
+      .seg {
+        min-width: 3px;
+      }
+      .legend {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px 18px;
+        list-style: none;
+        padding: 0;
+        margin: 0 0 6px;
+        font-size: 14px;
+      }
+      i.sw {
+        display: inline-block;
+        width: 11px;
+        height: 11px;
+        border-radius: 2px;
+        margin-right: 6px;
+        vertical-align: -1px;
+      }
+      .cards3 {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 14px;
+        margin: 12px 0;
+      }
+      .card {
+        background: #f7fafd;
+        border: 1px solid var(--soft);
+        border-radius: 6px;
+        padding: 12px 16px;
+        min-width: 0;
+      }
+      .card h4 {
+        margin: 0 0 6px;
+        font-size: 16px;
+        color: var(--navy);
+      }
+      .card p {
+        margin: 4px 0;
+        font-size: 14px;
+      }
+      .sr-h {
+        font-size: 16px;
+        color: var(--navy);
+        margin: 18px 0 4px;
+      }
+      details.appx > summary {
+        cursor: pointer;
+        list-style: none;
+      }
+      details.appx > summary::-webkit-details-marker {
+        display: none;
+      }
+      details.appx > summary h2::before {
+        content: "▸ ";
+        color: var(--navy);
+      }
+      details.appx[open] > summary h2::before {
+        content: "▾ ";
+      }
+      #dev-table td {
+        font-size: 13px;
+      }
+      .more {
+        margin: 8px 0;
+        color: var(--muted);
+        font-size: 14px;
+      }
+      footer.foot {
+        color: var(--muted);
+        font-size: 13px;
+        text-align: center;
+        margin-top: 10px;
+      }
+      @media (max-width: 1000px) {
+        .cover-grid {
+          grid-template-columns: 1fr;
+        }
+        .cover-kpis {
+          grid-template-columns: repeat(3, minmax(0, 1fr));
+          grid-template-rows: none;
+        }
+        .tiles {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+        .cards3 {
+          grid-template-columns: 1fr;
+        }
+      }
+      @media (max-width: 650px) {
+        .shell {
+          padding: 12px 14px 30px;
+        }
+        .topbar {
+          display: block;
+        }
+        .topbar h1 {
+          font-size: 20px;
+          align-items: flex-start;
+        }
+        .brand-mark {
+          width: 30px;
+          height: 30px;
+          font-size: 20px;
+        }
+        .topbar .controls {
+          margin-top: 10px;
+        }
+        nav.toc {
+          padding: 10px 14px;
+          gap: 6px 16px;
+          font-size: 14px;
+        }
+        .cover-panel {
+          padding: 18px;
+        }
+        .cover-title {
+          font-size: 22px;
+        }
+        .cover-panel dl {
+          grid-template-columns: 70px minmax(0, 1fr);
+        }
+        .cover-kpis {
+          grid-template-columns: 1fr;
+          gap: 8px;
+        }
+        .metric {
+          padding: 10px 14px;
+        }
+        .metric-value {
+          font-size: 22px;
+        }
+        .plan {
+          padding: 12px 14px;
+        }
+        .plist li {
+          grid-template-columns: 62px minmax(0, 1fr);
+          gap: 2px 10px;
+        }
+        .p-scope,
+        .p-eff {
+          grid-column: 2;
+        }
+        section.section {
+          padding: 12px 14px 16px;
+        }
+        .sec-head h2 {
+          font-size: 20px;
+        }
+        .item {
+          padding: 12px 12px 8px;
+        }
+        .item-head h3 {
+          font-size: 17px;
+        }
+        .issue-fields {
+          grid-template-columns: 1fr;
+          gap: 2px;
+        }
+        .issue-fields dd {
+          margin-bottom: 8px;
+        }
+        .tiles {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+        .filters {
+          padding: 10px;
+        }
+        .filters .count {
+          margin-left: 0;
+        }
+        .g-col-hide {
+          display: none !important;
+        }
+        .table-scroll table thead {
+          display: none;
+        }
+        .table-scroll table,
+        .table-scroll tbody,
+        .table-scroll tr,
+        .table-scroll td {
+          display: block;
+          width: auto;
+        }
+        .table-scroll colgroup {
+          display: none;
+        }
+        .table-scroll tr {
+          border-bottom: 1px solid var(--line);
+          padding: 6px 0;
+        }
+        .table-scroll tr:last-child {
+          border-bottom: 0;
+        }
+        .table-scroll td {
+          border: 0;
+          padding: 1px 12px;
+          text-align: left !important;
+          overflow-wrap: break-word;
+        }
+        .table-scroll td[data-l]::before {
+          content: attr(data-l) "：";
+          color: var(--muted);
+          font-weight: 400;
+        }
+        .table-scroll td:first-child {
+          font-weight: 700;
+        }
+        .table-scroll td:empty {
+          display: none;
+        }
+        .g-row td:last-child {
+          padding-top: 6px;
+        }
+        .g-hosts .table-scroll {
+          border: 0;
+          margin: 0;
+        }
+        .g-hosts > td {
+          padding: 0 0 0 10px !important;
+        }
+      }
+      @page {
+        size: A4;
+        margin: 13mm 12mm 14mm;
+      }
+      @media print {
+        body {
+          background: #fff;
+          font-size: 10pt;
+        }
+        .shell {
+          max-width: none;
+          padding: 0;
+        }
+        .demo,
+        .controls,
+        nav.toc,
+        .filters,
+        .g-toggle,
+        .g-hosts,
+        .g-more,
+        .eng,
+        #devices,
+        .no-print {
+          display: none !important;
+        }
+        .g-extra {
+          display: table-row !important;
+        }
+        .topbar {
+          padding-bottom: 8px;
+        }
+        .topbar h1 {
+          font-size: 17pt;
+        }
+        .opening {
+          padding: 6px 0 0;
+          break-after: page;
+        }
+        .cover-grid {
+          grid-template-columns: 1.25fr 0.75fr;
+        }
+        .cover-kpis {
+          grid-template-columns: 1fr;
+          grid-template-rows: repeat(3, 1fr);
+        }
+        .cover-panel,
+        .metric,
+        .plan,
+        .badge,
+        .seg,
+        .sw,
+        .facts li,
+        th,
+        pre,
+        .tile,
+        .vline span,
+        .tag-ex,
+        .tag-block,
+        .banner,
+        .vbar span {
+          -webkit-print-color-adjust: exact;
+          print-color-adjust: exact;
+        }
+        .cover-title {
+          font-size: 19pt;
+        }
+        .executive p {
+          font-size: 11pt;
+        }
+        .metric-value {
+          font-size: 19pt;
+        }
+        section.section {
+          border: 0;
+          padding: 0;
+          margin: 0 0 6mm;
+        }
+        .sec-head {
+          break-after: avoid;
+        }
+        .sec-head h2 {
+          font-size: 15pt;
+        }
+        .item {
+          break-inside: auto;
+          padding: 8px 12px;
+          margin: 8px 0;
+        }
+        .item-head {
+          break-after: avoid;
+        }
+        .issue-fields dt {
+          break-after: avoid;
+        }
+        td.v,
+        .g-row td:nth-child(-n + 2) {
+          white-space: nowrap;
+        }
+        .g-col-hide {
+          display: none !important;
+        }
+        .ev-body h4,
+        .sr-h {
+          break-after: avoid;
+        }
+        details.evidence > summary,
+        details.more-items > summary {
+          display: none;
+        }
+        details.evidence {
+          border-top: 1px dashed var(--soft);
+        }
+        details > .ev-body,
+        details.more-items > div {
+          display: block !important;
+        }
+        details.evidence::details-content,
+        details.more-items::details-content {
+          content-visibility: visible;
+          display: block;
+        }
+        th,
+        td {
+          font-size: 9pt;
+          padding: 4px 6px;
+        }
+        tr {
+          break-inside: avoid;
+        }
+        thead {
+          display: table-header-group;
+        }
+        .table-scroll {
+          overflow: visible;
+          border: 1px solid var(--line);
+        }
+        .tiles {
+          grid-template-columns: repeat(4, minmax(0, 1fr));
+        }
+        .cards3 {
+          grid-template-columns: repeat(3, minmax(0, 1fr));
+        }
+        a {
+          color: var(--ink);
+          text-decoration: none;
+        }
+        .cards3,
+        .card,
+        .tiles,
+        .pbar {
+          break-inside: avoid;
+        }
+        #prereq .sec-head {
+          break-after: avoid;
+        }
+        .plist li {
+          grid-template-columns: 62px minmax(0, 1fr) 80px 120px;
+          padding: 4px 0;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="shell" id="app"></div>
+    <script id="report-data" type="application/json">
+      __REPORT_VIEW_JSON__
+    </script>
+    <script>
+      (function () {
+        "use strict";
+
+        var REPORTS = {
+          A: JSON.parse(document.getElementById("report-data").textContent),
+        };
+        function esc(s) {
+          return String(s == null ? "" : s).replace(/[&<>"]/g, function (c) {
+            return {
+              "&": "&amp;",
+              "<": "&lt;",
+              ">": "&gt;",
+              '"': "&quot;",
+            }[c];
+          });
+        }
+        function uniq(a) {
+          var o = [];
+          a.forEach(function (x) {
+            if (o.indexOf(x) < 0) o.push(x);
+          });
+          return o;
+        }
+        function ipKey(ip) {
+          if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(ip)) return String(ip).toLocaleLowerCase();
+          return ip
+            .split(".")
+            .map(function (x) {
+              return ("00" + x).slice(-3);
+            })
+            .join(".");
+        }
+        function sortIps(a) {
+          return a.slice().sort(function (x, y) {
+            return ipKey(x) < ipKey(y) ? -1 : 1;
+          });
+        }
+        function ranges(ips) {
+          var g = Object.create(null), order = [], plain = [];
+          sortIps(ips).forEach(function (ip) {
+            if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(ip) || ip.split('.').some(function(n) {return +n > 255;})) {
+              plain.push(ip);
+              return;
+            }
+            var i = ip.lastIndexOf("."),
+              p = ip.slice(0, i),
+              n = +ip.slice(i + 1);
+            if (!(p in g)) {
+              g[p] = [];
+              order.push(p);
+            }
+            g[p].push(n);
+          });
+          var out = [];
+          order.forEach(function (p) {
+            var xs = g[p],
+              s = xs[0],
+              e = xs[0];
+            for (var i = 1; i <= xs.length; i++) {
+              if (i < xs.length && xs[i] === e + 1) {
+                e = xs[i];
+                continue;
+              }
+              out.push(p + "." + s + (e > s ? "–" + e : ""));
+              if (i < xs.length) {
+                s = e = xs[i];
+              }
+            }
+          });
+          return out.concat(plain).join("、");
+        }
+        function count(a) {
+          var m = Object.create(null),
+            o = [];
+          a.forEach(function (x) {
+            if (!(x in m)) {
+              m[x] = 0;
+              o.push(x);
+            }
+            m[x]++;
+          });
+          return o
+            .map(function (k) {
+              return [k, m[k]];
+            })
+            .sort(function (a, b) {
+              return b[1] - a[1];
+            });
+        }
+        function pid(u) {
+          var m = /productId=(\d+)/.exec(u || "");
+          return m ? m[1] : "";
+        }
+        function link(u, t) {
+          try {
+            var parsed = new URL(u);
+            if (!['https:', 'http:'].includes(parsed.protocol) || parsed.username || parsed.password) return esc(t);
+          } catch (_) { return esc(t); }
+          return u ? '<a href="' + esc(u) + '" target="_blank" rel="noopener">' + esc(t) + "</a>" : esc(t);
+        }
+        function entryLink(u) {
+          return link(u, pid(u) ? "条目 " + pid(u) : "兼容性列表");
+        }
+        function table(heads, rows, opt) {
+          opt = opt || {};
+          var th = heads
+            .map(function (h) {
+              var n = h.charAt(0) === "#";
+              return "<th" + (n ? ' class="num"' : "") + ">" + esc(n ? h.slice(1) : h) + "</th>";
+            })
+            .join("");
+          var cg = opt.cols
+            ? "<colgroup>" +
+              opt.cols
+                .map(function (w) {
+                  return w ? '<col style="width:' + w + '">' : "<col>";
+                })
+                .join("") +
+              "</colgroup>"
+            : "";
+          var tb = rows
+            .map(function (r) {
+              var cls = r.cls ? ' class="' + r.cls + '"' : "";
+              var cells = r.cells || r;
+              return (
+                "<tr" +
+                cls +
+                ">" +
+                cells
+                  .map(function (c, i) {
+                    var n = heads[i] && heads[i].charAt(0) === "#";
+                    var vc = opt.v && opt.v.indexOf(i) >= 0;
+                    return "<td" + (n ? ' class="num"' : vc ? ' class="v"' : "") + ">" + c + "</td>";
+                  })
+                  .join("") +
+                "</tr>"
+              );
+            })
+            .join("");
+          return (
+            '<div class="table-scroll"><table' +
+            (opt.id ? ' id="' + opt.id + '"' : "") +
+            ">" +
+            cg +
+            "<thead><tr>" +
+            th +
+            "</tr></thead><tbody>" +
+            tb +
+            "</tbody></table></div>"
+          );
+        }
+        function cnDate(s) {
+          if (!/^\d{4}-\d{2}-\d{2}$/.test(String(s || ""))) return "资料不足";
+          var p = s.split("-");
+          return p[0] + " 年 " + +p[1] + " 月 " + +p[2] + " 日";
+        }
+        function cmd(s) {
+          return '<pre class="cmd"><code>' + esc(s) + "</code></pre>";
+        }
+        function sp(t) {
+          return /[A-Za-z0-9)]$/.test(t || "") ? " " : "";
+        }
+        function exTag(x) {
+          return x ? '<span class="tag-ex">示例</span>' : "";
+        }
+        function render(R) {
+          var M = R.meta,
+            T = M.target.label,
+            H = R.hosts,
+            host = {};
+          H.forEach(function (h) {
+            host[h.ip] = h;
+          });
+          var items = R.items || [],
+            byId = {};
+          items.forEach(function (it) {
+            byId[it.id] = it;
+          });
+          var G = {
+            block: [],
+            action: [],
+            check: [],
+          };
+          items.forEach(function (it) {
+            G[it.group].push(it);
+          });
+          var LV = {
+            P1: 0,
+            P2: 1,
+            P3: 2,
+          };
+          G.action.sort(function (a, b) {
+            return (LV[a.level] ?? 9) - (LV[b.level] ?? 9);
+          });
+          var post = M.scenario === "post";
+          function verdict(h) {
+            if (h.verdict) return h.verdict;
+            var gs = h.items.map(function (id) {
+              return byId[id].group;
+            });
+            if (h.server_cert === "block" || gs.indexOf("block") >= 0) return "block";
+            if (gs.indexOf("action") >= 0) return "action";
+            if (gs.indexOf("check") >= 0 || h.server_cert === "check") return "check";
+            return "ok";
+          }
+          H.forEach(function (h) {
+            h._v = verdict(h);
+          });
+          var VL = {
+            nodata: "资料不足",
+            block: "升级前提受阻",
+            action: "需处理",
+            check: "仅需核对",
+            ok: "符合",
+          };
+          if (post) VL.block = "升级前提需处理";
+          function hostsOf(list) {
+            var s = [];
+            list.forEach(function (it) {
+              it.hosts.forEach(function (ip) {
+                if (s.indexOf(ip) < 0) s.push(ip);
+              });
+            });
+            return s;
+          }
+          function clustersOf(ips) {
+            return uniq(
+              ips.map(function (ip) {
+                return host[ip].cluster;
+              }),
+            ).sort();
+          }
+          function serversOf(ips) {
+            return count(
+              ips.map(function (ip) {
+                return host[ip].model_label;
+              }),
+            );
+          }
+          function vendorsOf(ips) {
+            return (
+              uniq(
+                ips.map(function (ip) {
+                  return host[ip].model_label.split(" ")[0];
+                }),
+              ).join("、") + "主机"
+            );
+          }
+          function clusterSize(c) {
+            return H.filter(function (h) {
+              return h.cluster === c;
+            }).length;
+          }
+          function distTxt(cs) {
+            return cs.length > 3
+              ? cs
+                  .slice(0, 3)
+                  .map(function (c) {
+                    return esc(c[0]) + " " + c[1] + " 台";
+                  })
+                  .join(" · ") +
+                  " 等 " +
+                  cs.length +
+                  " 个集群"
+              : cs
+                  .map(function (c) {
+                    return esc(c[0]) + " " + c[1] + " 台";
+                  })
+                  .join(" · ");
+          }
+          function hostDesc(ips) {
+            return ips.length <= 3 ? sortIps(ips).join("、") + (ips.length > 1 ? " " + ["", "", "两", "三"][ips.length] + "台" : "") : "";
+          }
+          function hostsTable(ips) {
+            var g = Object.create(null);
+            ips.forEach(function (ip) {
+              var c = host[ip].cluster;
+              (g[c] = g[c] || []).push(ip);
+            });
+            return table(
+              ["集群", "#主机", "主机地址"],
+              Object.keys(g)
+                .sort()
+                .map(function (c) {
+                  return [esc(c), g[c].length, '<span class="ips">' + esc(ranges(g[c])) + "</span>"];
+                }),
+              {
+                cols: ["30%", "12%", null],
+              },
+            );
+          }
+          function anyVsan(ips) {
+            return ips.some(function (ip) {
+              return host[ip].vsan;
+            });
+          }
+          function view(it) {
+            var p = it.presentation;
+            var evidence = (p.evidence || [])
+              .map(function (e) {
+                return (
+                  "<h4>" +
+                  esc(e.title) +
+                  "</h4>" +
+                  table(
+                    e.headers,
+                    e.rows.map(function (r) {
+                      function cell(value) {
+                        if (Array.isArray(value)) return value.map(cell).join('、');
+                        if (typeof value === 'string' && /^https?:\/\//.test(value)) return link(value, '官方条目');
+                        return esc(value == null || value === '' ? '资料不足' : value);
+                      }
+                      return r.map(cell);
+                    }),
+                  )
+                );
+              })
+              .join("");
+            evidence += "<h4>涉及主机（" + it.hosts.length + " 台）</h4>" + hostsTable(it.hosts);
+            evidence +=
+              ((p.verify || []).length ? "<h4>复核指引</h4>" : "") +
+              (p.verify || [])
+                .map(function (v) {
+                  return v.cmd ? cmd(v.text) : "<p>" + esc(v.text) + "</p>";
+                })
+                .join("");
+            evidence +=
+              ((p.boundary || []).length ? "<h4>诊断边界</h4>" : "") +
+              (p.boundary || [])
+                .map(function (v) {
+                  return "<p>" + esc(v) + "</p>";
+                })
+                .join("");
+            return {
+              title: esc(p.title),
+              facts: (p.facts || []).map(esc),
+              vline: p.versions.length
+                ? '<div class="vline">' +
+                  p.versions
+                    .map(function (v) {
+                      return '<span class="rec">' + esc(v.label) + " <b>" + esc(v.value) + "</b></span>";
+                    })
+                    .join("") +
+                  "</div>"
+                : "",
+              fields: [
+                ["现象", esc(p.phenomenon)],
+                ["影响", esc(p.impact)],
+                ["建议", esc(p.advice)],
+                [
+                  "处理步骤",
+                  (p.steps.length ? "<ol>" +
+                    p.steps
+                      .map(function (s) {
+                        return "<li>" + (s.cmd ? '<code class="cmd">' + esc(s.text) + '</code>' : esc(s.text)) +
+                          " " + esc(s.business) + "</li>";
+                      })
+                      .join("") +
+                    "</ol>" : ""),
+                ],
+              ].filter(function(field) { return field[1]; }),
+              ev: evidence,
+              plan: esc(p.plan),
+              eff: esc(p.effect),
+            };
+          }
+          function itemTitle(it) {
+            return view(it)
+              .title.replace(/<[^>]+>/g, "")
+              .replace(/&amp;/g, "&");
+          }
+          function itemCard(it) {
+            var v = view(it);
+            var b = it.level || "需核对",
+              bc = it.level || "CHK";
+            var grade = it.level === "P1" ? "var(--p1)" : it.level === "P2" ? "var(--p2)" : it.level === "P3" ? "var(--p3)" : "var(--chk)";
+            return (
+              '<article class="item" id="' +
+              esc(it.id) +
+              '" data-clusters="' +
+              esc(clustersOf(it.hosts).join("|")) +
+              '" data-models="' +
+              esc(
+                uniq(
+                  it.hosts.map(function (ip) {
+                    return host[ip].model;
+                  }),
+                ).join("|"),
+              ) +
+              '" style="--grade:' +
+              grade +
+              '">' +
+              '<header class="item-head"><span class="badge ' +
+              bc +
+              '">' +
+              esc(b) +
+              "</span><h3>" +
+              v.title +
+              (it.group === "block" ? '<span class="tag-block">阻断升级</span>' : "") +
+              exTag(it.example) +
+              "</h3></header>" +
+              '<ul class="facts">' +
+              v.facts
+                .map(function (f) {
+                  return "<li>" + f + "</li>";
+                })
+                .join("") +
+              "</ul>" +
+              (v.vline || "") +
+              '<dl class="issue-fields">' +
+              v.fields
+                .map(function (f) {
+                  return "<dt>" + f[0] + "</dt><dd>" + f[1] + "</dd>";
+                })
+                .join("") +
+              "</dl>" +
+              (v.ev
+                ? '<details class="evidence" id="ev-' + esc(it.id) + '"><summary>证据与复核</summary><div class="ev-body">' + v.ev + "</div></details>"
+                : "") +
+              "</article>"
+            );
+          }
+          var FOLD = 5;
+          function itemList(list) {
+            var a = list.slice(0, FOLD).map(itemCard).join("");
+            if (list.length > FOLD)
+              a +=
+                '<details class="more-items"><summary>其余 ' +
+                (list.length - FOLD) +
+                " 项</summary><div>" +
+                list.slice(FOLD).map(itemCard).join("") +
+                "</div></details>";
+            return a;
+          }
+          var actHosts = hostsOf(G.block.concat(G.action)),
+            blkHosts = H.filter(function (h) {
+              return h._v === "block";
+            }).map(function (h) {
+              return h.ip;
+            });
+          var drvItems = G.action.filter(function (it) {
+            return it.kind === "driver_below_min";
+          });
+          var drvHosts = hostsOf(drvItems),
+            onT = H.filter(function (h) {
+              return h.on_target;
+            }).length;
+          var names = uniq(
+            drvItems.map(function (it) {
+              return it.name;
+            }),
+          );
+          if (names.length > 2) names = [names.slice(0, 2).join("、") + " 等 " + names.length + " 种设备"];
+          var concl = esc(R.summary.conclusion);
+          var levels = count(
+            G.block.concat(G.action).map(function (it) {
+              return it.level;
+            }),
+          )
+            .sort()
+            .map(function (x) {
+              return x[0] + " " + x[1];
+            })
+            .join(" · ");
+          var k1 =
+            G.block.length + G.action.length
+              ? {
+                  l: "需要处理",
+                  v: actHosts.length,
+                  u: "台主机",
+                  d: [
+                    drvItems.length
+                      ? drvItems.length +
+                        " 组驱动 · " +
+                        drvItems.reduce(function (a, it) {
+                          return a + it.count;
+                        }, 0) +
+                        " 个" +
+                        (uniq(
+                          drvItems.map(function (it) {
+                            return it.unit;
+                          }),
+                        ).length === 1
+                          ? drvItems[0].unit
+                          : "端口")
+                      : "",
+                    G.block.length ? G.block.length + " 项阻断升级" : "",
+                    levels,
+                  ]
+                    .filter(Boolean)
+                    .join(" · "),
+                  k:
+                    G.block.length ||
+                    G.action.some(function (i) {
+                      return i.level === "P1";
+                    })
+                      ? "var(--p1)"
+                      : "var(--p2)",
+                }
+              : null;
+          var k2 = G.check.length
+            ? {
+                l: "需要工程师核对",
+                v: G.check.length,
+                u: "项",
+                d:
+                  G.check
+                    .slice(0, 2)
+                    .map(function (it) {
+                      return it.label;
+                    })
+                    .join("、") + (G.check.length > 2 ? "等" : ""),
+                k: "var(--chk)",
+              }
+            : null;
+          var dc0 = {
+            A: 0,
+            C: 0,
+            O: 0,
+            N: 0,
+            X: 0,
+          };
+          R.devices.forEach(function (d) {
+            dc0[d[6]]++;
+          });
+          var kDev = {
+            l: "设备检查",
+            v: R.devices.length,
+            u: "个设备",
+            d: [
+              ["O", "符合"],
+              ["A", "需处理"],
+              ["C", "需核对"],
+              ["N", "资料不足"],
+            ]
+              .filter(function (x) {
+                return dc0[x[0]];
+              })
+              .map(function (x) {
+                return x[1] + " " + dc0[x[0]];
+              })
+              .join(" · "),
+            k: "var(--ok)",
+          };
+          var kDate = {
+            l: "兼容性列表数据",
+            v: cnDate(M.data_dates.vcg).replace(/ /g, ""),
+            u: "",
+            d: "vSAN 兼容性列表 " + cnDate(M.data_dates.vsan),
+            k: "var(--line)",
+          };
+          var builds = uniq(
+            H.filter(function (h) {
+              return h.on_target;
+            }).map(function (h) {
+              return h.build;
+            }),
+          );
+          var k3 = post
+            ? {
+                l: "已在目标版本",
+                v: onT,
+                u: "/ " + H.length + " 台",
+                d: esc(T),
+                k: "var(--ok)",
+              }
+            : {
+                l: esc(R.summary.progress_label),
+                v: R.summary.ready_hosts,
+                u: "/ " + H.length + " 台",
+                d: "以已知认证与前提资料判断",
+                k: "var(--chk)",
+              };
+          function metric(m) {
+            return (
+              '<div class="metric" style="--k:' +
+              m.k +
+              '"><div class="metric-label">' +
+              m.l +
+              '</div><div class="metric-value">' +
+              m.v +
+              "<small>" +
+              m.u +
+              '</small></div><div class="metric-detail">' +
+              m.d +
+              "</div></div>"
+            );
+          }
+          var upgrades = R.upgrade_plan || [];
+          var upgradeTable = upgrades.length ? table(R.upgrade_columns, upgrades.map(function (row) {
+            return [row.priority, row.component, row.model, row.current, row.destination, row.scope].map(esc);
+          }), {v:[3,4]}) : "<p>请查看下文需核对的版本和资料。</p>";
+          var esxiNow = count(
+            H.map(function (h) {
+              return h.esxi;
+            }),
+          )
+            .map(function (x) {
+              return esc(x[0]) + " " + x[1] + " 台";
+            })
+            .join("、");
+          var o = "";
+          o +=
+            '<header class="topbar"><div><h1><span class="brand-mark" aria-hid' +
+            'den="true">V</span><span>' +
+            esc(M.title) +
+            '</span></h1><p class="meta">' + esc(M.time_label) + '：' +
+            esc(M.report_time) +
+            " · 目标版本 " +
+            esc(T) +
+            ('</p></div><div class="controls"><button type="button" id="btn-pri' + 'nt">打印</button></div></header>');
+          var secs = [];
+          if (G.block.length + G.action.length) secs.push(["action", "需要处理"]);
+          if (G.check.length) secs.push(["check", "需要核对"]);
+          secs.push(["groups", "主机分组"]);
+          secs.push(["prereq", "升级前提"]);
+          secs.push(["scope", "检查范围"]);
+          o +=
+            '<nav class="toc" aria-label="报告目录"><a href="#opening">结论</a>' +
+            secs
+              .map(function (s) {
+                return '<a href="#' + s[0] + '">' + s[1] + "</a>";
+              })
+              .join("") +
+            '<a href="#devices">设备明细</a>' +
+            (R.optional.length ? '<a href="#optional">可选升级</a>' : "") + '</nav>';
+          if (M.example) o += '<div class="banner">' + esc(M.example) + "</div>";
+          o +=
+            '<section class="opening" id="opening"><div class="cover-grid"><di' +
+            'v class="cover-panel"><div class="cover-kicker">升级兼容性报告 · ' +
+            esc(M.scenario_label) +
+            '</div><div class="cover-title">' +
+            esc(T) +
+            (" " + esc(M.scenario_label)) +
+            "</div>" +
+            "<dl>" +
+            (String(M.customer ?? "").trim() ? "<dt>客户</dt><dd>" + esc(M.customer) + "</dd>" : "") +
+            "<dt>vCenter</dt><dd>" +
+            esc(M.vcenter.addr) +
+            " · " +
+            esc(M.vcenter.version) +
+            "（build " +
+            esc(M.vcenter.build) +
+            "）</dd>" +
+            (post ? "" : "<dt>当前版本</dt><dd>" + esxiNow + "</dd>") +
+            "<dt>检查范围</dt><dd>" +
+            R.scope.clusters +
+            " 个集群" +
+            (R.scope.vsan_clusters ? "（vSAN " + R.scope.vsan_clusters + " 个）" : "") +
+            " · " +
+            R.scope.hosts +
+            " 台主机 · " +
+            R.scope.devices.total +
+            " 个设备</dd><dt>" + esc(M.time_label) + "</dt><dd>" +
+            esc(M.report_time) +
+            "</dd>" +
+            (M.source_text ? "<dt>数据范围</dt><dd>" + esc(M.source_text) + (M.saved_time ? " 原数据保存时间：" + esc(M.saved_time) : "") + "</dd>" : "") +
+            "</dl>" +
+            '<div class="executive"><div class="lbl">结论</div><p>' +
+            concl +
+            '</p></div></div><div class="cover-kpis">' +
+            [k1, k2, kDev, kDate].filter(Boolean).slice(0, 2).map(metric).join("") +
+            metric(k3) +
+            "</div></div>" +
+            '<div class="plan"><h2>升级清单</h2>' +
+            (post ? "" : '<p>目标版本 ' + esc(T) + '</p>') + upgradeTable + '</div></section>';
+          var sn = 0;
+          function head(id, t, sub, extra) {
+            sn++;
+            return (
+              '<div class="sec-head"><h2><span class="section-number">' +
+              ("0" + sn).slice(-2) +
+              "</span>" +
+              t +
+              "</h2>" +
+              (extra || "") +
+              (sub ? '<span class="sec-sub">' + sub + "</span>" : "") +
+              "</div>"
+            );
+          }
+          var clOpts = uniq(
+            H.map(function (h) {
+              return h.cluster;
+            }),
+          )
+            .sort()
+            .map(function (c) {
+              return "<option>" + esc(c) + "</option>";
+            })
+            .join("");
+          var mdOpts = count(
+            H.map(function (h) {
+              return h.model + "|" + h.model_label;
+            }),
+          )
+            .map(function (x) {
+              var p = x[0].split("|");
+              return '<option value="' + esc(p[0]) + '">' + esc(p[1]) + "</option>";
+            })
+            .join("");
+          if (G.block.length + G.action.length) {
+            var fl =
+              G.block.length + G.action.length + G.check.length > 3
+                ? '<div class="filters" id="item-filter"><label>集群<select class="f-c' +
+                  'luster"><option value="">全部集群</option>' +
+                  clOpts +
+                  ('</select></label><label>服务器<select class="f-model"><option value=' + '"">全部型号</option>') +
+                  mdOpts +
+                  '</select></label><span class="count"></span></div>'
+                : "";
+            o +=
+              '<section class="section" id="action">' +
+              head("action", "需要处理", post ? "驱动低于 " + esc(T) + " 最低认证版本" : "升级前必须处理或随升级一起处理") +
+              fl +
+              itemList(G.block.concat(G.action)) +
+              '<p class="empty" hidden>所选范围内没有需要处理的事项。</p></section>';
+          }
+          if (G.check.length)
+            o +=
+              '<section class="section" id="check">' +
+              head("check", "需要工程师核对", "请核对型号、驱动及固件资料") +
+              itemList(G.check) +
+              '<p class="empty" hidden>所选范围内没有需要核对的事项。</p></section>';
+          var bAll = uniq(
+            H.map(function (h) {
+              return h.build;
+            }),
+          );
+          o +=
+            '<section class="section" id="groups">' +
+            head(
+              "groups",
+              "主机分组",
+              post ? H.length + " 台主机全部在 " + esc(T) + (bAll.length === 1 ? "（build " + esc(bAll[0]) + "）" : "") : "当前版本：" + esxiNow,
+            ) +
+            ('<div class="filters"><span class="seg-switch" role="group" aria-l' +
+              'abel="分组方式"><button type="button" data-g="c" aria-pressed="true">' +
+              '按集群</button><button type="button" data-g="m" aria-pressed="false"' +
+              '>按服务器型号</button></span><label>结论<select id="g-verdict"><option va' +
+              'lue="">全部</option>') +
+            ["block", "action", "check", "nodata", "ok"]
+              .filter(function (v) {
+                return H.some(function (h) {
+                  return h._v === v;
+                });
+              })
+              .map(function (v) {
+                return '<option value="' + v + '">' + VL[v] + "</option>";
+              })
+              .join("") +
+            ('</select></label><span class="count" id="g-count"></span></div><d' +
+              'iv class="table-scroll"><table id="g-table"><thead></thead><tbody' +
+              '></tbody></table></div><p class="g-more" id="g-more"></p></sectio' +
+              "n>");
+          var P = R.prereq,
+            vc = P.vcenter;
+          var ST = {
+            ok: ["符合", "st-ok"],
+            block: ["前提受阻 · P1", "st-block"],
+            blocked: ["路径受阻 · P1", "st-block"],
+            unsupported: ["不支持 · P1", "st-block"],
+            deprecated: ["已弃用 · P2", "st-warn"],
+            on_target: ["已在目标版本", "st-ok"],
+            direct: ["可直接升级", "st-ok"],
+            two_step: ["需分两步 · P1", "st-block"],
+            nodata: ["资料不足", ""],
+          };
+          function st(status) {
+            var value = ST[status] || ST.nodata;
+            return '<span class="' + value[1] + '">' + value[0] + "</span>";
+          }
+          function worst(rows) {
+            if (!rows.length) return "nodata";
+            return (
+              ["unsupported", "blocked", "block", "two_step", "deprecated", "nodata", "direct", "on_target", "ok"].find(function (s) {
+                return rows.some(function (r) {
+                  return r.status === s;
+                });
+              }) || "nodata"
+            );
+          }
+          o += '<section class="section" id="prereq">' + head("prereq", "升级前提", "") + '<div class="cards3">';
+          o +=
+            '<div class="card"><h4>vCenter 版本' +
+            exTag(vc.example) +
+            "</h4><p>当前 " +
+            esc(vc.current) +
+            "（build " +
+            esc(vc.build) +
+            "），目标 " +
+            esc(T) +
+            "。</p><p>" +
+            esc(vc.note) +
+            "</p><p>" +
+            st(vc.status) +
+            "</p></div>";
+          o +=
+            '<div class="card"><h4>升级路径' +
+            exTag(P.path.example) +
+            "</h4><p>" +
+            (P.path.rows.length
+              ? P.path.rows
+                  .map(function (r) {
+                    return esc(r.from) + "，" + r.hosts + " 台：" + esc(r.note) + (r.via ? "；中间版本 " + esc(r.via) : "");
+                  })
+                  .join("；")
+              : "资料不足，没有主机版本记录") +
+            "</p><p>" +
+            st(worst(P.path.rows)) +
+            "</p><p>依据：升级路径表（" +
+            cnDate(P.path.table_date) +
+            "）</p></div>";
+          o +=
+            '<div class="card"><h4>CPU 支持' +
+            exTag(P.cpu.example) +
+            "</h4><p>" +
+            (P.cpu.rows.length
+              ? P.cpu.rows
+                  .map(function (r) {
+                    return esc(r.cpu) + "，" + r.hosts + " 台：" + esc(r.note);
+                  })
+                  .join("；")
+              : "资料不足，没有 CPU 记录") +
+            "</p><p>" +
+            st(worst(P.cpu.rows)) +
+            "</p><p>依据：CPU 支持表（" +
+            cnDate(P.cpu.table_date) +
+            "）</p></div></div>";
+          o += table(
+            ["CPU 型号", "代际", "#主机", "判断"],
+            P.cpu.rows.map(function (r) {
+              return [esc(r.cpu), esc(r.gen), r.hosts, st(r.status)];
+            }),
+          );
+          o += "</section>";
+          var cc = {
+              A: 0,
+              C: 0,
+              O: 0,
+              N: 0,
+              X: 0,
+            },
+            ccat = {};
+          R.devices.forEach(function (d) {
+            cc[d[6]]++;
+            var k = d[6] + (d[1] === "hdd" || d[1] === "ssd" ? "disk" : d[1]);
+            ccat[k] = (ccat[k] || 0) + 1;
+          });
+          var CN = {
+            A: "需处理",
+            C: "需核对",
+            O: "符合",
+            N: "资料不足",
+            X: "不参与判断",
+          };
+          var optN = R.optional.reduce(function (s, x) {
+            return s + x.count;
+          }, 0);
+          var CD = {
+            A: drvItems
+              .map(function (it) {
+                return esc(it.name) + " " + it.count + " 个";
+              })
+              .join("、"),
+            C: [
+              ["Cdisk", "vSAN 磁盘"],
+              ["Ccontroller", "存储控制器"],
+              ["Cnic", "网卡端口"],
+            ]
+              .filter(function (x) {
+                return ccat[x[0]];
+              })
+              .map(function (x) {
+                return x[1] + " " + ccat[x[0]];
+              })
+              .join("、"),
+            O: "已满足要求" + (optN ? "，其中 " + optN + " 个有更新版本可选" : ""),
+            N: "不定等级、不算问题，明细见下表",
+            X: "非 vSAN 主机上的磁盘，不查驱动",
+          };
+          var keys = ["A", "C", "O", "N", "X"].filter(function (k) {
+            return cc[k];
+          });
+          var ND = {
+            vsan_disk_nomatch: [
+              "vSAN 磁盘型号未能匹配",
+              function (x) {
+                return "型号写法与 vSAN 兼容性列表对不上" + (x.examples && x.examples.length ? "（如 " + x.examples.map(esc).join("、") + "）" : "");
+              },
+            ],
+            onboard_ctrl: [
+              "主板集成和启动盘控制器",
+              function (x) {
+                return (
+                  (x.parts || [])
+                    .map(function (p) {
+                      return esc(p.label) + "（" + p.count + "）";
+                    })
+                    .join("、") + "，列表不单独收录，随整机认证"
+                );
+              },
+            ],
+            nic_subtype: [
+              "网卡子型号未收录",
+              function (x) {
+                return "该子型号未被兼容性列表收录" + (x.on_action_hosts ? "；其中 " + x.on_action_hosts + " 个在需处理主机上，随驱动升级一并更新" : "");
+              },
+            ],
+            fw_unmatched: [
+              "固件未能比对，驱动已符合",
+              function () {
+                return "驱动在认证列表内；固件版本写法与列表不一致";
+              },
+            ],
+            oob_usb: [
+              "带外管理 USB 虚拟网卡",
+              function () {
+                return "不承载业务流量";
+              },
+            ],
+            disk_non_vsan: [
+              "非 vSAN 主机磁盘（不参与判断）",
+              function () {
+                return "磁盘不查驱动";
+              },
+            ],
+          };
+          var ndRows = R.nodata.filter(function (x) {
+            return x.count;
+          });
+          o +=
+            '<section class="section" id="scope">' +
+            head("scope", "检查范围与归类", "") +
+            '<div class="tiles"><div class="tile"><b>' +
+            R.scope.hosts +
+            "</b><span>台主机 · " +
+            R.scope.clusters +
+            ' 个集群</span></div><div class="tile">' +
+            (R.scope.vsan_clusters
+              ? "<b>" + R.scope.vsan_hosts + "</b><span>台 vSAN 主机 · " + R.scope.vsan_clusters + " 个 vSAN 集群</span>"
+              : "<b>无</b><span>vSAN 集群</span>") +
+            "</div>" +
+            '<div class="tile"><b>' +
+            (R.scope.devices.nic + R.scope.devices.controller) +
+            '</b><span>个网卡端口和存储控制器（查驱动）</span></div><div class="tile"><b>' +
+            R.scope.devices.disk +
+            "</b><span>块磁盘（不查驱动，vSAN 磁盘查认证）</span></div></div>" +
+            '<h3 class="sr-h">' +
+            R.devices.length +
+            ' 个设备的归类</h3><div class="pbar" role="img" aria-label="设备归类">' +
+            keys
+              .map(function (k) {
+                return '<span class="seg ' + k + '" style="flex:' + cc[k] + ' 1 0"></span>';
+              })
+              .join("") +
+            "</div>" +
+            '<ul class="legend">' +
+            keys
+              .map(function (k) {
+                return '<li><i class="sw ' + k + '"></i>' + CN[k] + " <b>" + cc[k] + "</b></li>";
+              })
+              .join("") +
+            "</ul>" +
+            table(
+              ["归类", "#设备数", "说明"],
+              keys.map(function (k) {
+                return ['<i class="sw ' + k + '"></i>' + CN[k], cc[k], CD[k]];
+              }),
+              {
+                cols: ["22%", "12%", null],
+              },
+            ) +
+            (ndRows.length
+              ? '<h3 class="sr-h">资料不足与不参与判断</h3>' +
+                table(
+                  ["情况", "#数量", "说明"],
+                  ndRows.map(function (x) {
+                    var d = ND[x.reason] || [
+                      x.reason,
+                      function () {
+                        return "";
+                      },
+                    ];
+                    return [esc(x.label || d[0]), x.count, x.note ? esc(x.note) : d[1](x)];
+                  }),
+                  {
+                    cols: ["28%", "12%", null],
+                  },
+                )
+              : "") +
+            '<p class="ev-note">' +
+            (R.server_nodata || [])
+              .map(function (s) {
+                return "另有 " + s.count + " 台" + esc(s.model) + "的整机型号未能自动匹配兼容性列表，整机认证为资料不足。";
+              })
+              .join("") +
+            "兼容性数据：VMware 兼容性列表 " +
+            cnDate(M.data_dates.vcg) +
+            "，vSAN 兼容性列表 " +
+            cnDate(M.data_dates.vsan) +
+            "。</p></section>";
+          o +=
+            '<section class="section" id="devices"><details class="appx" id="d' +
+            'ev-details"><summary><div class="sec-head"><h2>附录\u3000设备明细</h2><span ' +
+            'class="sec-sub">' +
+            R.devices.length +
+            " 个设备逐条结论，供工程师复核</span></div></summary>" +
+            ('<div class="filters"><label>集群<select id="d-cluster"><option valu' + 'e="">全部集群</option>') +
+            clOpts +
+            ('</select></label><label>服务器<select id="d-model"><option value="">' + "全部型号</option>") +
+            mdOpts +
+            "</select></label>" +
+            ('<label>类型<select id="d-cat"><option value="">全部</option><option v' +
+              'alue="nic">网卡</option><option value="controller">存储控制器</option><o' +
+              'ption value="hdd">机械硬盘</option><option value="ssd">固态硬盘</option><' +
+              "/select></label>") +
+            '<label>结论<select id="d-code"><option value="">全部</option>' +
+            keys
+              .map(function (k) {
+                return '<option value="' + k + '">' + CN[k] + "</option>";
+              })
+              .join("") +
+            ('</select></label><label>搜索<input id="d-q" type="search" placehold' +
+              'er="主机或型号"></label><span class="count" id="d-count"></span></div>') +
+            ('<div class="table-scroll"><table id="dev-table"><thead><tr><th>主机' +
+              "</th><th>类型</th><th>设备</th><th>驱动</th><th>固件</th><th>结论</th><th>说" +
+              '明</th></tr></thead><tbody></tbody></table></div><p class="more" i' +
+              'd="d-more"></p></details></section>');
+          if (R.optional.length) {
+            o += '<section class="section"><details class="appx" id="optional"><summary><h2>可选升级</h2></summary>' +
+              table(["服务器型号", "设备型号", "当前版本", "可选版本或原始记录", "#台数"], R.optional.map(function (row) {
+                return [esc(row.server), esc(row.device), esc(row.current), esc(row.latest) + (row.note ? '（' + esc(row.note) + '）' : ''), row.hosts];
+              }), {v:[2,3]}) + '</details></section>';
+          }
+          o += '<footer class="foot">VStackLens · ' + esc(M.title) + "</footer>";
+          document.title = M.title;
+          var app = document.getElementById("app");
+          app.innerHTML = o;
+          if (R.scope.limitations && R.scope.limitations.length) {
+            document.getElementById('scope').insertAdjacentHTML('beforeend', '<h3>检查限制</h3><ul>' +
+              R.scope.limitations.map(function(text) {return '<li>' + esc(text) + '</li>';}).join('') + '</ul>');
+          }
+          labelTables(app);
+          document.getElementById("btn-print").addEventListener("click", function () {
+            window.print();
+          });
+          var ff = document.getElementById("item-filter");
+          if (ff) {
+            var fc = ff.querySelector(".f-cluster"),
+              fm = ff.querySelector(".f-model");
+            var fil = function () {
+              var c = fc.value,
+                m = fm.value,
+                n = 0;
+              ["action", "check"].forEach(function (id) {
+                var s = document.getElementById(id);
+                if (!s) return;
+                var k = 0;
+                s.querySelectorAll(".item").forEach(function (it) {
+                  var ok = (!c || it.dataset.clusters.split("|").indexOf(c) >= 0) && (!m || it.dataset.models.split("|").indexOf(m) >= 0);
+                  it.hidden = !ok;
+                  if (ok) k++;
+                });
+                s.querySelector(".empty").hidden = k > 0;
+                n += k;
+              });
+              ff.querySelector(".count").textContent = c || m ? "需要处理和核对共 " + n + " 项" : "";
+            };
+            fc.addEventListener("change", fil);
+            fm.addEventListener("change", fil);
+          }
+          var gMode = "c",
+            GLIM = 12,
+            showAll = false;
+          var ORD = items.map(function (it) {
+            return it.id;
+          });
+          function chips(ids) {
+            return (
+              '<div class="chips">' +
+              ids
+                .slice()
+                .sort(function (a, b) {
+                  return ORD.indexOf(a) - ORD.indexOf(b);
+                })
+                .map(function (id) {
+                  var it = byId[id];
+                  return '<span class="chip ' + it.group + '">' + esc(it.label) + "</span>";
+                })
+                .join("") +
+              "</div>"
+            );
+          }
+          function renderGroups() {
+            var vf = document.getElementById("g-verdict").value;
+            var g = {},
+              order = [];
+            H.forEach(function (h) {
+              var k = gMode === "c" ? h.cluster : h.model_label;
+              if (!g[k]) {
+                g[k] = [];
+                order.push(k);
+              }
+              g[k].push(h);
+            });
+            order.sort(function (a, b) {
+              return g[b].length - g[a].length || (a < b ? -1 : 1);
+            });
+            var vs = ["block", "action", "check", "nodata", "ok"].filter(function (v) {
+              return H.some(function (h) {
+                return h._v === v;
+              });
+            });
+            document.querySelector("#g-table thead").innerHTML =
+              "<tr><th>" +
+              (gMode === "c" ? "集群" : "服务器") +
+              "</th><th>" +
+              (gMode === "c" ? "服务器" : "集群") +
+              '</th><th class="num">主机</th><th class="g-col-hide">vSAN</th>' +
+              vs
+                .map(function (v) {
+                  return '<th class="num">' + VL[v] + "</th>";
+                })
+                .join("") +
+              ('<th class="g-col-hide">分布</th><th>涉及事项</th><th class="no-print"><' + "/th></tr>");
+            var out = "",
+              shown = 0,
+              sh = 0,
+              ncol = 6 + vs.length;
+            order.forEach(function (k, gi) {
+              var hs = g[k],
+                hs2 = hs.filter(function (h) {
+                  return !vf || h._v === vf;
+                });
+              if (!hs2.length) return;
+              shown++;
+              sh += hs2.length;
+              var extra = shown > GLIM && !showAll;
+              var n = {};
+              vs.forEach(function (v) {
+                n[v] = hs.filter(function (h) {
+                  return h._v === v;
+                }).length;
+              });
+              var other =
+                gMode === "c"
+                  ? uniq(
+                      hs.map(function (h) {
+                        return h.model_label;
+                      }),
+                    ).join("、")
+                  : uniq(
+                      hs.map(function (h) {
+                        return h.cluster;
+                      }),
+                    )
+                      .sort()
+                      .join("<br>");
+              var ids = uniq(
+                [].concat.apply(
+                  [],
+                  hs.map(function (h) {
+                    return h.items;
+                  }),
+                ),
+              );
+              out +=
+                '<tr class="g-row' +
+                (extra ? " g-extra" : "") +
+                '"' +
+                (extra ? " hidden" : "") +
+                "><td><b>" +
+                esc(k) +
+                "</b></td><td>" +
+                other +
+                '</td><td class="num">' +
+                hs.length +
+                '</td><td class="g-col-hide">' +
+                (hs.some(function (h) {
+                  return h.vsan;
+                })
+                  ? "是"
+                  : "否") +
+                "</td>" +
+                vs
+                  .map(function (v) {
+                    return '<td class="num' + (n[v] ? " vt-" + v : "") + '">' + n[v] + "</td>";
+                  })
+                  .join("") +
+                '<td class="g-col-hide"><div class="vbar">' +
+                vs
+                  .map(function (v) {
+                    return n[v] ? '<span class="' + v.charAt(0) + '" style="flex:' + n[v] + ' 1 0"></span>' : "";
+                  })
+                  .join("") +
+                "</div></td><td>" +
+                chips(ids) +
+                ('</td><td class="no-print"><button type="button" class="g-toggle" ' + 'data-gi="') +
+                gi +
+                '" aria-expanded="false">主机</button></td></tr>';
+              out +=
+                '<tr class="g-hosts" id="gh-' +
+                gi +
+                '" hidden><td colspan="' +
+                ncol +
+                '">' +
+                table(
+                  ["主机", gMode === "c" ? "服务器" : "集群", "CPU", "BIOS", "ESXi", "整机认证", "结论", "涉及事项"],
+                  sortIps(
+                    hs2.map(function (h) {
+                      return h.ip;
+                    }),
+                  ).map(function (ip) {
+                    var h = host[ip];
+                    return [
+                      esc(h.ip),
+                      esc(gMode === "c" ? h.model_label : h.cluster),
+                      esc(h.cpu),
+                      esc(h.bios),
+                      esc(h.esxi),
+                      {
+                        ok: "已认证",
+                        check: "需核对",
+                        nodata: "资料不足",
+                        block: "不在认证范围",
+                      }[h.server_cert],
+                      '<span class="vt-' + h._v + '">' + VL[h._v] + "</span>",
+                      chips(h.items),
+                    ];
+                  }),
+                ) +
+                "</td></tr>";
+            });
+            document.querySelector("#g-table tbody").innerHTML = out;
+            document.getElementById("g-count").textContent = shown + " 组 · " + sh + " 台主机";
+            var gm = document.getElementById("g-more");
+            gm.innerHTML = shown > GLIM && !showAll ? '<button type="button" id="g-all">显示其余 ' + (shown - GLIM) + " 组</button>" : "";
+            var ga = document.getElementById("g-all");
+            if (ga)
+              ga.addEventListener("click", function () {
+                showAll = true;
+                renderGroups();
+              });
+            labelTables(document.getElementById("groups"));
+            document.querySelectorAll(".g-toggle").forEach(function (b) {
+              b.addEventListener("click", function () {
+                var r = document.getElementById("gh-" + b.dataset.gi);
+                r.hidden = !r.hidden;
+                b.setAttribute("aria-expanded", !r.hidden);
+                b.textContent = r.hidden ? "主机" : "收起";
+              });
+            });
+          }
+          document.querySelectorAll("[data-g]").forEach(function (b) {
+            b.addEventListener("click", function () {
+              gMode = b.dataset.g;
+              document.querySelectorAll("[data-g]").forEach(function (x) {
+                x.setAttribute("aria-pressed", x === b);
+              });
+              renderGroups();
+            });
+          });
+          document.getElementById("g-verdict").addEventListener("change", renderGroups);
+          renderGroups();
+          var CAT = {
+              nic: "网卡",
+              controller: "存储控制器",
+              hdd: "机械硬盘",
+              ssd: "固态硬盘",
+            },
+            rendered = false,
+            LIMIT = 300;
+          function renderDev(allRows) {
+            var c = document.getElementById("d-cluster").value,
+              m = document.getElementById("d-model").value,
+              t = document.getElementById("d-cat").value,
+              k = document.getElementById("d-code").value,
+              q = document.getElementById("d-q").value.trim().toLowerCase();
+            var rows = R.devices.filter(function (d) {
+              var h = H[d[0]];
+              return (
+                (!c || h.cluster === c) &&
+                (!m || h.model === m) &&
+                (!t || d[1] === t) &&
+                (!k || d[6] === k) &&
+                (!q || (h.ip + " " + d[2]).toLowerCase().indexOf(q) >= 0)
+              );
+            });
+            var lim = allRows ? rows.length : Math.min(rows.length, LIMIT),
+              out = "";
+            for (var i = 0; i < lim; i++) {
+              var d = rows[i],
+                h = H[d[0]];
+              out +=
+                "<tr><td>" +
+                esc(h.ip) +
+                "</td><td>" +
+                CAT[d[1]] +
+                "</td><td>" +
+                esc(d[2]) +
+                "</td><td>" +
+                esc(d[3] ? d[3] + " " + d[4] : "—") +
+                "</td><td>" +
+                esc(d[5] || "—") +
+                '</td><td class="' +
+                (d[6] === "A" ? "vt-action" : d[6] === "C" ? "vt-check" : "") +
+                '">' +
+                CN[d[6]] +
+                "</td><td>" +
+                esc(R.notes[d[7]]) +
+                ((d[9] || (d[8] >= 0 ? [d[8]] : [])).map(function(i) {return ' ' + link(R.links[i], '列表');}).join('')) +
+                "</td></tr>";
+            }
+            document.querySelector("#dev-table tbody").innerHTML = out;
+            document.getElementById("d-count").textContent = "共 " + rows.length + " 个";
+            var mo = document.getElementById("d-more");
+            mo.innerHTML = rows.length > lim ? "已显示前 " + lim + ' 个，<a href="#" id="d-all">显示全部</a>' : "";
+            var da = document.getElementById("d-all");
+            if (da)
+              da.addEventListener("click", function (e) {
+                e.preventDefault();
+                renderDev(true);
+              });
+            labelTables(document.getElementById("devices"));
+          }
+          ["d-cluster", "d-model", "d-cat", "d-code"].forEach(function (id) {
+            document.getElementById(id).addEventListener("change", function () {
+              renderDev(false);
+            });
+          });
+          document.getElementById("d-q").addEventListener("input", function () {
+            renderDev(false);
+          });
+          document.getElementById("dev-details").addEventListener("toggle", function () {
+            if (this.open && !rendered) {
+              rendered = true;
+              renderDev(false);
+            }
+          });
+        }
+        function labelTables(root) {
+          root.querySelectorAll("table").forEach(function (t) {
+            var th = t.querySelectorAll(":scope>thead>tr>th");
+            if (!th.length) return;
+            var ls = Array.prototype.map.call(th, function (x) {
+              return x.textContent.trim();
+            });
+            t.querySelectorAll(":scope>tbody>tr").forEach(function (tr) {
+              var tds = tr.querySelectorAll(":scope>td");
+              if (tds.length !== ls.length) return;
+              tds.forEach(function (td, i) {
+                if (i > 0 && ls[i]) td.setAttribute("data-l", ls[i]);
+              });
+            });
+          });
+        }
+        var current = null;
+        function params() {
+          var p = {};
+          location.hash
+            .replace(/^#/, "")
+            .split("&")
+            .forEach(function (kv) {
+              var i = kv.indexOf("=");
+              if (i > 0) p[kv.slice(0, i)] = decodeURIComponent(kv.slice(i + 1));
+            });
+          return p;
+        }
+        function apply() {
+          var p = params(),
+            id = REPORTS[p.data] ? p.data : "A";
+          if (id !== current) {
+            current = id;
+            render(REPORTS[id]);
+          }
+          if (p.expand) {
+            p.expand.split(",").forEach(function (x) {
+              var d = document.getElementById("ev-" + x);
+              if (d) {
+                d.open = true;
+                var m = d.closest("details.more-items");
+                if (m) m.open = true;
+              }
+            });
+            var t = document.getElementById(p.expand.split(",")[0]);
+            if (t)
+              setTimeout(function () {
+                t.scrollIntoView();
+              }, 30);
+          }
+          if (p.devices) {
+            document.getElementById("dev-details").open = true;
+          }
+        }
+        window.addEventListener("hashchange", apply);
+        apply();
+        var opened = [];
+        window.addEventListener("beforeprint", function () {
+          opened = [];
+          document.querySelectorAll("details.evidence,details.more-items").forEach(function (d) {
+            if (!d.open) {
+              d.open = true;
+              opened.push(d);
+            }
+          });
+        });
+        window.addEventListener("afterprint", function () {
+          opened.forEach(function (d) {
+            d.open = false;
+          });
+        });
+      })();
+    </script>
+  </body>
+</html>

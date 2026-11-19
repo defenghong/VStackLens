@@ -2,6 +2,8 @@
 from pathlib import Path
 import pytest
 from PySide6.QtWidgets import QPushButton
+from shiboken6 import isValid
+from qt_refresh_utils import wait_for_refresh
 from test_stage4_desktop_runtime import window
 from test_stage3_batch_inspection import setup
 from vstacklens.application.inspection_service import ReportCenterItem
@@ -10,14 +12,15 @@ SIZES=[(1366,768),(1093,614),(1920,1080),(1536,864)]
 
 @pytest.mark.parametrize('size',SIZES)
 def test_entries_remain_visible_without_scrolling(window,size):
-    w,_,app=window;w.resize(*size);w.go_to_module('inspection_center');w.inspection_pages.setCurrentIndex(0);app.processEvents()
-    entry=w.inspection_pages.currentWidget()
-    buttons=[b for b in w.findChildren(QPushButton) if b.text() in {'开始标准巡检','进入批量巡检','管理计划巡检'} and b.isVisible()]
-    assert len(buttons)==3
-    for b in buttons:
-        pos=b.mapTo(w,b.rect().topLeft());assert 0<=pos.y() and pos.y()+b.height()<=w.height()
-    assert w.nav.parentWidget().width()==204
-    assert not w.current_object_label.wordWrap()
+    w,_,app=window;w.resize(*size);w.go_to_module('inspection_center');app.processEvents()
+    tabs=w._nov_inspection_tabs
+    assert [tabs.tabText(i) for i in range(tabs.count())]==['标准巡检','深度巡检','批量巡检','计划巡检','任务记录']
+    assert tabs.isVisible()
+    for i in (0,2,3):
+        r=tabs.tabRect(i);pos=tabs.mapTo(w,r.topLeft());assert 0<=pos.y() and pos.y()+r.height()<=w.height()
+    from PySide6.QtWidgets import QWidget
+    assert w.findChild(QWidget,'sidebar').width()==172
+    assert w.global_start_button.isVisible()
 
 @pytest.mark.parametrize('size',SIZES)
 def test_target_dialog_never_steals_table_height_or_shows_password(window,size):
@@ -36,29 +39,29 @@ def test_target_dialog_never_steals_table_height_or_shows_password(window,size):
 
 @pytest.mark.parametrize('size',SIZES)
 def test_report_operations_and_unique_task_ids_fit(window,size,tmp_path,monkeypatch):
-    w,_,app=window;w.resize(*size);w.go_to_module('report_center');file=tmp_path/'layout-only.txt';file.write_text('UI fixture')
-    monkeypatch.setattr(w.service,'desktop_report_formats',lambda *a:{'HTML':file,'Word':file,'PDF':file})
-    items=[ReportCenterItem(run_id=f'unknown-run-{i}-same-suffix',report_path=file,report_dir=tmp_path,payload_path=None,title='长报告标题'*30,customer_name='长客户名称'*10,site_name='长环境名称'*10,assessment_time='2026-10-15T09:00:00+08:00',score=None,risk_summary={},asset_summary={},top_risks=[],history_summary='',status='success',report_type='html_package',path_hint=str(file)) for i in range(24)]
-    w._populate_reports(items);w._resize_batch_pages();app.processEvents()
-    assert len({w.report_list.item(i,2).text() for i in range(24)})==24
-    label=w.report_list.item(0,2).text();w.report_search_input.setText(label);app.processEvents()
-    assert w.report_list.rowCount()==1 and w.report_list.item(0,2).text()==label
-    w.report_search_input.clear();app.processEvents()
-    assert w.report_splitter.widget(1).isHidden()
-    assert w.report_list.viewport().height()>=180
-    for box in w.report_filter_boxes:assert box.isVisible() and box.width()>=110
-    buttons=[b for b in w.findChildren(QPushButton) if b.isVisible() and b.text() in {'打开 HTML','打开 Word','打开 PDF'}]
-    assert len(buttons)==3
-    for b in buttons:
-        pos=b.mapTo(w,b.rect().topLeft());assert pos.y()+b.height()<w.height()
-        assert b.width()>=b.fontMetrics().horizontalAdvance(b.text())+12
-    assert items[0].title in w.report_title_label.toolTip()
-    assert items[0].customer_name in w.report_scope_label.toolTip()
-    assert items[0].site_name in w.report_scope_label.toolTip()
-    w._toggle_report_details();app.processEvents();assert not w.report_splitter.widget(1).isHidden()
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QApplication
+    w,_,app=window;w.resize(*size);w.go_to_module('report_center');wait_for_refresh(w,app)
+    items=[]
+    for i in range(24):
+        directory=tmp_path/str(i);directory.mkdir();file=directory/'layout-only.txt';file.write_text('UI fixture')
+        items.append(ReportCenterItem(run_id=f'unknown-run-{i}-same-suffix',report_path=file,report_dir=directory,payload_path=None,title=f'唯一标题{i:02} '+'长报告标题'*30,customer_name='长客户名称'*10,site_name='同名环境',assessment_time='2026-10-15T09:00:00+08:00',score=None,risk_summary={},asset_summary={},top_risks=[],history_summary='',status='success',report_type='html_package',path_hint=str(file)))
+    w._desktop_report_formats.update({item.run_id:{'HTML':item.report_path,'Word':item.report_path,'PDF':item.report_path} for item in items})
+    w._populate_reports(items);app.processEvents()
+    # New visible columns are time/type/scope/result; stable identity stays Qt.UserRole.
+    assert len({w._report_items[w.report_list.item(i,0).data(Qt.UserRole)].run_id for i in range(24)})==24
+    w.report_search_input.setText('唯一标题07 ');app.processEvents()
+    assert w.report_list.rowCount()==1 and w._selected_report_item().run_id==items[7].run_id
+    opened=[];monkeypatch.setattr(w,'_open_path_safe',lambda path:opened.append(path))
+    w.open_selected_report_button.click();assert opened==[items[7].report_path]
+    w.report_copy_path_button.click();assert QApplication.clipboard().text()==str(items[7].report_path)
+    assert w._nov_report_title.text()==items[7].title
+    assert all(w.report_filters[k].isVisible() for k in ('type','time')) and w.report_search_input.isVisible()
+    assert w.report_list.viewport().height()>=160
+    for b in (w.open_selected_report_button,w.report_word_button,w.report_pdf_button):assert b.isVisible() and b.isEnabled()
+    w.report_search_input.clear();app.processEvents();assert w._selected_report_item().run_id==items[7].run_id
     w._populate_reports([]);app.processEvents()
-    assert w.report_center_empty.isVisible()
-    assert not any(b.isVisible() for b in buttons)
+    assert w.report_center_empty.isVisible() and not w._nov_report_card.isVisible()
 
 
 def test_common_frame_can_visit_other_pages_without_changing_scope(window):
@@ -70,11 +73,13 @@ def test_common_frame_can_visit_other_pages_without_changing_scope(window):
 
 def test_empty_batch_offers_archive_without_submission(window,monkeypatch):
     w,_,app=window
-    monkeypatch.setattr(w.service,'list_environment_archives',lambda *a:[])
-    w._open_batch();app.processEvents()
-    assert w.batch_targets.rowCount()==0 and w.batch_empty.isVisible()
-    assert not w.batch_start_button.isEnabled()
-    assert not w.batch_progress.isVisible()
+    w._open_batch();wait_for_refresh(w,app)
+    # November renderer reads the refresh cache rather than querying on GUI thread.
+    w._environment_archives=[];w._nov_populate_batch_targets();app.processEvents()
+    assert w.batch_targets.rowCount()==0 and w.batch_empty.isVisible() and not w.batch_start_button.isEnabled()
+    assert w._nov_inspection_tabs.isVisible() and not w._nov_batch_results_fold.isVisible()
+    assert w.batch_worker is None
+    assert not w.batch_progress.isVisible() or w.batch_progress.value()<=0
 
 
 def test_independent_reports_without_standard_run_id_have_stable_display_numbers():

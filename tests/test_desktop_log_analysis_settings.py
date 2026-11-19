@@ -19,6 +19,9 @@ from vstacklens.desktop.app import MainWindow, configure_chinese_font  # noqa: E
 from vstacklens.desktop.pdf_reader import PdfReaderDialog  # noqa: E402
 
 
+pytestmark = pytest.mark.usefixtures("isolated_desktop_settings")
+
+
 def _app() -> QApplication:
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     app = QApplication.instance()
@@ -109,6 +112,7 @@ def test_report_center_pdf_button_opens_pdf_file_path(tmp_path: Path, monkeypatc
         path_hint=str(html_path),
     )
     window._report_items = [item]
+    window._desktop_report_formats[item.run_id]={"HTML":html_path,"PDF":pdf_path}
     window.report_list.setRowCount(1)
     from PySide6.QtWidgets import QTableWidgetItem
     from PySide6.QtCore import Qt
@@ -176,7 +180,7 @@ def test_upgrade_compatibility_page_uses_the_isolated_database(tmp_path: Path) -
 
     assert window._current_upgrade_compat_config().db_path == tmp_path / "inspection-compat.db"
     assert not hasattr(window, "upgrade_open_word_button")
-    assert window.upgrade_open_html_button.text() == "打开 HTML 报告"
+    assert window.upgrade_open_html_button.text() == "打开报告"
 
     window.close()
 

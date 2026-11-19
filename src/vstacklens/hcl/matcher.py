@@ -140,16 +140,18 @@ class HclMatcher:
         normalized = normalize_driver_version(driver_version)
         version_rows = [r for r in driver_rows if normalize_driver_version(r["driver_version"]) == normalized or explicit_version_range_matches(r, "driver", driver_version)]
         certified_versions = sort_driver_versions([r["driver_version"] for r in driver_rows])
-        latest_certified = certified_versions[-1] if certified_versions else None
+        from vstacklens.upgrade_compat.version_evidence import unordered_catalog_driver
+        ordered_versions = [value for value in certified_versions if not unordered_catalog_driver(driver_name, value)]
+        latest_certified = ordered_versions[-1] if ordered_versions else None
         if not version_rows:
             parsed_current = parse_version_segments(driver_version)
-            parsed_certified = [parse_version_segments(version) for version in certified_versions]
-            if parsed_current is None or any(item is None for item in parsed_certified):
+            parsed_certified = [parse_version_segments(version) for version in ordered_versions]
+            if unordered_catalog_driver(driver_name, driver_version) or parsed_current is None or not ordered_versions or any(item is None for item in parsed_certified):
                 driver_status = "DRIVER_VERSION_MISMATCH"
                 driver_detail = "当前驱动版本无法按数字段与认证列表比较"
             else:
-                minimum = certified_versions[0]
-                maximum = certified_versions[-1]
+                minimum = ordered_versions[0]
+                maximum = ordered_versions[-1]
                 if compare_driver_versions(driver_version, minimum) is not None and compare_driver_versions(driver_version, minimum) < 0:
                     driver_status = "DRIVER_VERSION_BELOW_MINIMUM"
                     driver_detail = f"当前驱动低于目标版本认证最低版本 {minimum}"
@@ -162,7 +164,8 @@ class HclMatcher:
             return MatchResult(status=driver_status, vcglink=row["vcglink"], certified_driver_versions=certified_versions, detail=driver_detail, driver_status_detail=driver_detail, **release_context, **common)
         certified_firmware = sorted({r["firmware_version"] for r in version_rows if r["firmware_version"] not in (None, "")})
         if not certified_firmware:
-            not_latest = latest_certified and compare_driver_versions(driver_version, latest_certified) == -1
+            not_latest = (not unordered_catalog_driver(driver_name, driver_version) and latest_certified
+                          and compare_driver_versions(driver_version, latest_certified) == -1)
             status = "DRIVER_VERSION_NOT_LATEST" if not_latest else "CERTIFIED_NO_FIRMWARE_REQUIREMENT"
             detail = f"当前驱动已达到最低认证版本，但低于最新认证版本 {latest_certified}" if not_latest else "认证记录未声明固件配对要求"
             return MatchResult(status=status, vcglink=row["vcglink"], certified_driver_versions=certified_versions, detail=detail, driver_status_detail=detail if not_latest else None, **release_context, **common)
@@ -172,7 +175,8 @@ class HclMatcher:
             status = "CERTIFIED"
         else:
             status = "FIRMWARE_MISMATCH"
-        if status == "CERTIFIED" and latest_certified and compare_driver_versions(driver_version, latest_certified) == -1:
+        if (status == "CERTIFIED" and not unordered_catalog_driver(driver_name, driver_version)
+                and latest_certified and compare_driver_versions(driver_version, latest_certified) == -1):
             status = "DRIVER_VERSION_NOT_LATEST"
             detail = f"当前驱动已达到最低认证版本，但低于最新认证版本 {latest_certified}；当前固件配对仍满足认证要求"
             return MatchResult(status=status, vcglink=row["vcglink"], certified_driver_versions=certified_versions, certified_firmware_versions=certified_firmware, detail=detail, driver_status_detail=detail, **release_context, **common)

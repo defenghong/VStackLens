@@ -236,7 +236,7 @@ rules:
   health_impact: none
   confidence_level: high
   enabled: true
-  rule_version: 1.0.0
+  rule_version: 1.1.0
   applicable_versions: *vsphere_versions
   implementation_status: implemented
   execution_mode: default_enabled
@@ -247,6 +247,7 @@ rules:
     type: pyvmomi
     source_domain: config
     api_paths:
+    - connection_state
     - syslog_configured
     - syslog_targets
     object_path: inventory.host
@@ -255,6 +256,8 @@ rules:
   parameters: {}
   condition:
     type: safe_expression
+    not_applicable_when: connection_state not in [null, '', 'connected']
+    unavailable_when: connection_state == ''
     fail_when: syslog_configured == False
     pass_when: syslog_configured == True
   severity_policy:
@@ -306,7 +309,7 @@ rules:
   risk_level: P4
   confidence_level: high
   enabled: true
-  rule_version: 1.0.0
+  rule_version: 1.1.0
   applicable_versions: *vsphere_versions
   implementation_status: implemented
   execution_mode: default_enabled
@@ -317,6 +320,7 @@ rules:
     type: pyvmomi
     source_domain: config
     api_paths:
+    - connection_state
     - firewall_default_incoming_blocked
     object_path: inventory.host
     sampling:
@@ -324,6 +328,8 @@ rules:
   parameters: {}
   condition:
     type: safe_expression
+    not_applicable_when: connection_state not in [null, '', 'connected']
+    unavailable_when: connection_state == ''
     fail_when: firewall_default_incoming_blocked == False
     pass_when: firewall_default_incoming_blocked == True
   severity_policy: *fixed_p4
@@ -373,7 +379,7 @@ rules:
   health_impact: attention
   confidence_level: high
   enabled: true
-  rule_version: 1.0.0
+  rule_version: 1.1.0
   applicable_versions: *vsphere_versions
   implementation_status: implemented
   execution_mode: default_enabled
@@ -396,9 +402,11 @@ rules:
     fail_when: datastore_multipath_issue_count > 0
     pass_when: datastore_multipath_issue_count == 0
   severity_policy:
-    type: fixed
+    type: threshold
     default_level: P2
-    rules: []
+    rules:
+    - when: datastore_paths_all_down == true
+      level: P1
   evidence_schema:
     current_value_path: datastore_multipath_issue_count
     expected_value: 0
@@ -445,7 +453,7 @@ rules:
   health_impact: none
   confidence_level: high
   enabled: true
-  rule_version: 1.0.0
+  rule_version: 1.1.0
   applicable_versions: *vsphere_versions
   implementation_status: implemented
   execution_mode: default_enabled
@@ -471,9 +479,13 @@ rules:
     fail_when: datastore_active_path_count < min_datastore_active_paths
     pass_when: datastore_active_path_count >= min_datastore_active_paths
   severity_policy:
-    type: fixed
+    type: threshold
     default_level: P3
-    rules: []
+    rules:
+    - when: datastore_paths_all_down == true
+      level: P1
+    - when: datastore_paths_degraded == true
+      level: P2
   evidence_schema:
     current_value_path: datastore_active_path_count
     expected_value: '>= 2'
@@ -661,7 +673,7 @@ rules:
   health_impact: none
   confidence_level: high
   enabled: true
-  rule_version: 1.0.0
+  rule_version: 1.1.0
   applicable_versions: *vsphere_versions
   implementation_status: implemented
   execution_mode: default_enabled
@@ -683,7 +695,7 @@ rules:
       override_allowed: true
   condition:
     type: safe_expression
-    not_applicable_when: is_template == True
+    not_applicable_when: is_template == True or is_system_vm == True
     fail_when: snapshot_chain_depth > max_snapshot_chain_depth
     pass_when: snapshot_chain_depth <= max_snapshot_chain_depth
   severity_policy:
@@ -872,7 +884,7 @@ rules:
   health_impact: none
   confidence_level: high
   enabled: true
-  rule_version: 1.0.0
+  rule_version: 1.1.0
   applicable_versions: *vsphere_versions
   implementation_status: implemented
   execution_mode: default_enabled
@@ -891,7 +903,7 @@ rules:
   parameters: {}
   condition:
     type: safe_expression
-    not_applicable_when: is_template == True
+    not_applicable_when: is_template == True or is_system_vm == True
     fail_when: vmware_tools_installed == False
     pass_when: vmware_tools_installed == True
   severity_policy:
@@ -1011,10 +1023,11 @@ rules:
   rule_name: vCenter task backlog
   category: vcenter
   object_type: vCenter
-  risk_level: P4
+  risk_level: P3
+  health_impact: none
   confidence_level: medium
   enabled: true
-  rule_version: 1.0.0
+  rule_version: 1.1.0
   applicable_versions: *vsphere_versions
   implementation_status: implemented
   execution_mode: default_enabled
@@ -1037,9 +1050,13 @@ rules:
       override_allowed: true
   condition:
     type: safe_expression
+    unavailable_when: task_backlog_count <= max_task_backlog_count and task_backlog_unread_count not in [null, 0]
     fail_when: task_backlog_count > max_task_backlog_count
     pass_when: task_backlog_count <= max_task_backlog_count
-  severity_policy: *fixed_p4
+  severity_policy:
+    type: fixed
+    default_level: P3
+    rules: []
   evidence_schema:
     current_value_path: task_backlog_count
     expected_value: <= 20

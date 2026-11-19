@@ -18,6 +18,7 @@ import shutil
 import socket
 import sqlite3
 import sys
+import tempfile
 import time
 from typing import Any
 import uuid
@@ -25,12 +26,11 @@ from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / 'src'))
-DEFAULT_OUTPUT = Path('out/report-scenarios')
+DEFAULT_OUTPUT = Path(tempfile.gettempdir()) / 'vstacklens-report-scenarios'
 SOURCE_RUN = 'synthetic-seed'
-SOURCE_JSON = Path(__file__).with_name('private-source-not-distributed.json')
 SOURCE_SHA256 = 'not-distributed'
 SEED_FILE = Path(__file__).with_name('seed.json')
-CAPTURED = '2026-01-01T00:00:00+00:00'
+CAPTURED = '2026-10-22T07:01:12.332422+00:00'
 MARKER = '合成测试数据'
 SCENARIOS = {
     'minimal': {'clusters': 1, 'hosts': 1, 'vms': 10, 'datastores': 2, 'vsan': False},
@@ -66,8 +66,6 @@ def _space_guard(output: Path) -> None:
         anchor = anchor.parent
     if shutil.disk_usage(anchor).free < 100 * 1024 ** 3:
         raise RuntimeError('Less than 100 GiB free: synthetic generation stopped')
-    if output.resolve().is_relative_to(SOURCE_JSON.parent.resolve()):
-        raise ValueError('Synthetic output must not be placed in the real report directory')
 
 
 @lru_cache(maxsize=1)
@@ -120,7 +118,13 @@ def _ip(index: int, subnet: int = 0) -> str:
     return f'{("198.51.100", "203.0.113", "192.0.2")[subnet % 3]}.{index % 253 + 1}'
 
 
+def _captured_at(name: str) -> str:
+    # The healthy minimal scenario precedes the one-year support warning.
+    return '2026-10-10T07:01:12.332422+00:00' if name == 'minimal' else CAPTURED
+
+
 def make_inventory(name: str) -> CanonicalInventory:
+    captured_at = _captured_at(name)
     config = SCENARIOS[name]
     tag = 'SYN_' + name.upper()
     clusters = [f'{tag}_集群_{i + 1:02}' for i in range(config['clusters'])]
@@ -138,7 +142,9 @@ def make_inventory(name: str) -> CanonicalInventory:
             # evidence for the unchanged executor, never an injected rule result.
             from vstacklens.collection.license_state import query_entity_license,fields
             entity=f'{tag}_{kind}_{index:04}';scope=f'{tag}_vCenter_0000'
-            now=datetime.fromisoformat(CAPTURED)
+            now=datetime.fromisoformat(captured_at)
+            if name == 'minimal':
+                props['lifecycle_collection_date'] = now.date().isoformat()
             expiry='Never' if kind=='vCenter' else (now+timedelta(days=3650)).isoformat()
             info=SimpleNamespace(name='SYN_VCENTER_LICENSE' if kind=='vCenter' else 'SYN_TERM_LICENSE',editionKey='SYN_ENTERPRISE',
                 properties=[SimpleNamespace(key=k,value=v) for k,v in [('ProductName','VMware VirtualCenter Server' if kind=='vCenter' else 'VMware ESX Server'),
@@ -160,12 +166,17 @@ def make_inventory(name: str) -> CanonicalInventory:
              certificate_days_remaining=3650, certificate_not_after='2036-10-19', license_days_remaining=999999,
              vcenter_admin_account_count=1, vcenter_admin_principals=['SYN_ADMIN'], task_backlog_count=0,
              task_backlog_items=[], role_permission_inheritance_issue_count=0,
+             vc_backup_state='ok', vc_partition_max_used_percent=45, vc_auto_service_issue_count=0,
+             vc_sts_days_remaining=365, vc_sts_complete=True, vc_trusted_root_days_remaining=730,
+             vc_trusted_root_complete=True, dvs_member_issue_count=0, dvs_health_applicable=False,
              role_permission_inheritance_issues=[], collection_mode='synthetic_test',
              collection_mode_label=MARKER, collection_warnings=[], security_warnings=[])
+    if name == 'minimal':
+        p.update(yellow_alarm_count=0, active_yellow_alarms=[])
     if name in {'large', 'many_problems'}:
         p.update(red_alarm_count=1, active_red_alarms=[{'alarm_name': 'SYN_备份任务状态', 'entity_name': clusters[0],
                     'entity_type': 'ClusterComputeResource', 'entity_id': f'{tag}_ClusterComputeResource_0000',
-                    'alarm_id': f'{tag}_ALARM_1', 'status': 'red', 'acknowledged': False, 'time': CAPTURED}])
+                    'alarm_id': f'{tag}_ALARM_1', 'status': 'red', 'acknowledged': False, 'time': captured_at}])
     if name == 'many_problems':
         p.update(certificate_days_remaining=-3, certificate_not_after='2026-10-19')
     add('vCenter', 0, f'{tag}_vCenter', root_path, p)
@@ -193,6 +204,11 @@ def make_inventory(name: str) -> CanonicalInventory:
             p.update(ha_enabled=False, vm_count=0)
         if name == 'heterogeneous' and hosts[0] in members:
             p.update(maintenance_host_count=1, maintenance_hosts=[hosts[0]])
+        p.update(
+            ha_heartbeat_applicable=p['ha_enabled'], ha_heartbeat_observed_count=2 if p['ha_enabled'] else None,
+            ha_vmcp_applicable=p['ha_enabled'], ha_vmcp_issue_count=0 if p['ha_enabled'] else None,
+            drs_placement_issue_count=0 if p['drs_enabled'] else None,
+        )
         add('ClusterComputeResource', i, cluster, f'{root_path}/{cluster}', p)
 
     for i, host in enumerate(hosts):
@@ -258,6 +274,9 @@ def make_inventory(name: str) -> CanonicalInventory:
             if i == 3:
                 p.update(host_vcpu_to_pcpu_ratio=None, host_memory_allocation_ratio=None,
                          host_resource_overcommit=None)
+        if p['connection_state'] == 'connected':
+            p.update(ntp_service_running=True, host_clock_offset_seconds=0.2, host_dns_server_count=2,
+                     host_unplanned_restart_count=0, service_uplink_issue_count=0, vmkernel_consistency_issue_count=0)
         add('HostSystem', i, host, f'{root_path}/{cluster}/{host}', p)
 
     vsan_store_count = config['clusters'] if config['vsan'] and name != 'heterogeneous' else 1 if config['vsan'] else 0
@@ -283,6 +302,8 @@ def make_inventory(name: str) -> CanonicalInventory:
                  datastore_is_vsan=is_vsan, datastore_is_local=False, datastore_host_names=members,
                  datastore_host_count=len(members), datastore_cluster_names=[cluster],
                  datastore_cluster_count=1, datastore_cross_cluster_shared=False)
+        if name == 'minimal':
+            p.update(latency_avg_ms=5, latency_host_name=members[0], latency_operation='读取')
         # No vSAN-shaped evidence at all in scenarios that have no vSAN.
         p = {key: value for key, value in p.items() if not key.startswith('vsan_')}
         if is_vsan:
@@ -374,12 +395,15 @@ def make_inventory(name: str) -> CanonicalInventory:
                                      'create_time': '2026-09-10T03:11:22.427854+00:00', 'parent': None}])
             if i == 19:
                 p.update(vm_on_local_datastore=True, local_datastore_names=[store])
+        disk_applicable = p['power_state'] == 'poweredOn' and not p['is_template'] and not p['is_system_vm']
+        p.update(guest_disk_applicable=disk_applicable, guest_disk_min_free_percent=50 if disk_applicable else None)
         add('VirtualMachine', i, label, f'{root_path}/{cluster}/{label}', p)
     assert all(row.object_key.startswith('SYN_') and row.object_name.startswith('SYN_') for row in rows)
     return CanonicalInventory(objects=rows)
 
 
 def _build(name: str, directory: Path) -> Path:
+    captured_at = _captured_at(name)
     _space_guard(directory)
     directory.mkdir(parents=True, exist_ok=True)
     db = directory / 'scenario.db'
@@ -391,18 +415,18 @@ def _build(name: str, directory: Path) -> Path:
     registry = _rules()
     results = RuleExecutor().execute(run, inventory, registry.executable_rules)
     for index, row in enumerate(results):
-        row.update(result_id=f'SYN_RESULT_{name}_{index:06}', evaluated_at=CAPTURED, created_at=CAPTURED)
-        row['evidence']['collected_at'] = CAPTURED
+        row.update(result_id=f'SYN_RESULT_{name}_{index:06}', evaluated_at=captured_at, created_at=captured_at)
+        row['evidence']['collected_at'] = captured_at
     target = _ip(239, list(SCENARIOS).index(name))
     with connect(db) as conn:
-        conn.execute('INSERT INTO customers VALUES (?,?,?,?,?)', (run.customer_id, f'{MARKER} · {name}', 'active', CAPTURED, CAPTURED))
-        conn.execute('INSERT INTO sites VALUES (?,?,?,?,?,?)', (run.site_id, run.customer_id, f'SYN_SITE_{name}', 'active', CAPTURED, CAPTURED))
+        conn.execute('INSERT INTO customers VALUES (?,?,?,?,?)', (run.customer_id, f'{MARKER} · {name}', 'active', captured_at, captured_at))
+        conn.execute('INSERT INTO sites VALUES (?,?,?,?,?,?)', (run.site_id, run.customer_id, f'SYN_SITE_{name}', 'active', captured_at, captured_at))
         conn.execute('INSERT INTO vcenters VALUES (?,?,?,?,?,?,?,?,?,?,?)', (run.vcenter_id, run.customer_id,
-                      run.site_id, f'SYN_VCENTER_{name}', target, 443, 'SYN_READONLY', 0, 'active', CAPTURED, CAPTURED))
+                      run.site_id, f'SYN_VCENTER_{name}', target, 443, 'SYN_READONLY', 0, 'active', captured_at, captured_at))
         conn.execute('''INSERT INTO inspection_runs(run_id,customer_id,site_id,vcenter_id,trigger_type,run_status,current_stage,
                         progress_percent,created_at,updated_at,started_at,finished_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)''',
                      (run.run_id, run.customer_id, run.site_id, run.vcenter_id, 'synthetic_layout_test', 'completed',
-                      'completed', 100, CAPTURED, CAPTURED, CAPTURED, CAPTURED))
+                      'completed', 100, captured_at, captured_at, captured_at, captured_at))
         SnapshotEngine().write_snapshot(conn, run, inventory)
         for rule in registry.rules:
             insert_rule(conn, rule)
@@ -410,7 +434,7 @@ def _build(name: str, directory: Path) -> Path:
             insert_rule_result(conn, row)
         FindingDeduplicator().upsert_findings(conn, run.site_id, results)
         finalize_run_summary(conn, run.run_id)
-        conn.execute('UPDATE inspection_runs SET updated_at=? WHERE run_id=?', (CAPTURED, run.run_id))
+        conn.execute('UPDATE inspection_runs SET updated_at=? WHERE run_id=?', (captured_at, run.run_id))
     # sqlite's context manager commits but does not close. Materialize the WAL
     # before opening this finished synthetic snapshot as read-only immutable.
     conn.execute('PRAGMA wal_checkpoint(TRUNCATE)')
@@ -423,7 +447,8 @@ def _load_db(name: str, db: Path):
         conn.row_factory = sqlite3.Row
         conn.execute('PRAGMA query_only=ON')
         context = ReportContextBuilder().build(conn, f'SYN_RUN_{name}', include_history=False)
-    context['run_timing'] = {'started_at': CAPTURED, 'finished_at': CAPTURED}
+    captured_at = _captured_at(name)
+    context['run_timing'] = {'started_at': captured_at, 'finished_at': captured_at}
     report = ReportDataFactory().from_context(context)
     report.report_info.report_title = f'{MARKER} · {name} · 虚拟化巡检报告'
     report.customer_info.project_name = MARKER
@@ -433,14 +458,11 @@ def _load_db(name: str, db: Path):
 def load_scenario(name: str, output_root: Path | str | None = None, *, frozen_loader_path: Path | str | None = None):
     """Return (ReportData, context), building a versioned isolated cache if needed."""
     if name == 'frozen':
-        # Selecting "frozen" is an explicit request for this machine's source;
-        # it is never a fallback for one of the five portable synthetic cases.
-        frozen_path = Path(frozen_loader_path or os.environ.get('VSTACKLENS_FROZEN_REPORT_LOADER') or
-                           r'private-source-not-distributed.py')
-        if not frozen_path.is_file():
-            raise FileNotFoundError('frozen requires an explicitly available read-only source loader; set frozen_loader_path or VSTACKLENS_FROZEN_REPORT_LOADER')
-        spec = importlib.util.spec_from_file_location('report_scenario_frozen_loader',
-                    frozen_path)
+        # The archived customer data is not distributed with this repository.
+        loader = frozen_loader_path or os.environ.get('VSTACKLENS_FROZEN_REPORT_LOADER')
+        if not loader or not Path(loader).is_file():
+            raise FileNotFoundError('no reviewed frozen report source; set VSTACKLENS_FROZEN_REPORT_LOADER')
+        spec = importlib.util.spec_from_file_location('report_scenario_frozen_loader', loader)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         return module.load()

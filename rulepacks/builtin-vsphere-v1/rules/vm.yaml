@@ -8,7 +8,7 @@ rules:
   health_impact: attention
   confidence_level: high
   enabled: true
-  rule_version: 1.0.0
+  rule_version: 1.1.0
   applicable_versions:
   - vSphere 6.7 legacy
   - vSphere 7.x
@@ -24,7 +24,7 @@ rules:
       required: false
   condition:
     type: safe_expression
-    not_applicable_when: is_template == True
+    not_applicable_when: is_template == True or is_system_vm == True
     fail_when: snapshot_age_days_max >= 7
     pass_when: snapshot_age_days_max < 7
   severity_policy:
@@ -90,7 +90,7 @@ rules:
   health_impact: none
   confidence_level: high
   enabled: true
-  rule_version: 1.0.0
+  rule_version: 1.1.0
   applicable_versions:
   - vSphere 6.7 legacy
   - vSphere 7.x
@@ -107,7 +107,7 @@ rules:
       required: false
   condition:
     type: safe_expression
-    not_applicable_when: is_template == True
+    not_applicable_when: is_template == True or is_system_vm == True
     fail_when: power_state == 'poweredOn' and tools_running == False
     pass_when: power_state != 'poweredOn' or tools_running == True
   severity_policy:
@@ -173,7 +173,7 @@ rules:
   risk_level: P4
   confidence_level: high
   enabled: true
-  rule_version: 1.0.0
+  rule_version: 1.1.0
   applicable_versions:
   - vSphere 6.7 legacy
   - vSphere 7.x
@@ -189,7 +189,7 @@ rules:
       required: false
   condition:
     type: safe_expression
-    not_applicable_when: is_template == True
+    not_applicable_when: is_template == True or is_system_vm == True
     fail_when: tools_outdated == True
     pass_when: tools_outdated == False
   severity_policy:
@@ -256,7 +256,7 @@ rules:
   health_impact: attention
   confidence_level: medium
   enabled: true
-  rule_version: 1.0.0
+  rule_version: 1.1.0
   applicable_versions:
   - vSphere 6.7 legacy
   - vSphere 7.x
@@ -267,6 +267,8 @@ rules:
     source_domain: performance
     api_paths:
     - cpu_ready_percent
+    - vcpu_count
+    - power_state
     object_path: inventory.vms
     sampling:
       required: true
@@ -276,6 +278,7 @@ rules:
   condition:
     type: safe_expression
     not_applicable_when: is_template == True
+    unavailable_when: vcpu_count <= 0 or power_state == ''
     fail_when: cpu_ready_percent >= 5
     pass_when: cpu_ready_percent < 5
   severity_policy:
@@ -301,12 +304,12 @@ rules:
     - data_quality
     - confidence_reason
   report_fields:
-    check_name_zh: 虚拟机 CPU Ready 状态
-    finding_title_zh: 虚拟机 CPU Ready 过高
-    plain_summary_zh: 检查 虚拟机 CPU Ready 状态，确认配置或运行状态是否符合建议基线。
-    failed_summary_zh: 发现虚拟机 CPU Ready 过高。
-    title_zh: 虚拟机 CPU Ready 过高
-    summary_zh: 虚拟机 CPU Ready 指标超过阈值。
+    check_name_zh: 虚拟机 CPU 就绪率
+    finding_title_zh: 虚拟机 CPU 就绪率过高
+    plain_summary_zh: 检查平均每个 vCPU 等待调度的时间占比。
+    failed_summary_zh: 虚拟机平均每个 vCPU 的就绪率超过阈值。
+    title_zh: 虚拟机 CPU 就绪率过高
+    summary_zh: 虚拟机平均每个 vCPU 的就绪率超过阈值。
     business_impact_zh: 应用响应可能变慢，用户体验下降。
     technical_impact_zh: 虚拟机等待 CPU 调度的时间过长。
     consequence_zh: 可能导致业务延迟、批处理变慢或性能投诉。
@@ -357,6 +360,7 @@ rules:
     source_domain: performance
     api_paths:
     - swap_or_balloon_mb
+    - power_state
     object_path: inventory.vms
     sampling:
       required: true
@@ -366,6 +370,7 @@ rules:
   condition:
     type: safe_expression
     not_applicable_when: is_template == True
+    unavailable_when: power_state == ''
     fail_when: swap_or_balloon_mb >= 512
     pass_when: swap_or_balloon_mb < 512
   severity_policy:

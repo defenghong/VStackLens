@@ -62,6 +62,8 @@ def test_risk_detail_is_optional_and_moves_without_changing_list_state():
         assert window.risk_detail_side.isVisible()
         assert not window.risk_evidence_hint.isHidden()
         assert "不能据此判断正常" in window.risk_evidence_hint.text()
+        assert "资料不足" in window.risk_evidence_hint.text()
+        assert "工程师详细记录" in window.risk_evidence_hint.text()
         assert window.risk_title.toolTip() == selected
         window.resize(840, 700); app.processEvents()
         assert window.risk_detail_dialog.isVisible()

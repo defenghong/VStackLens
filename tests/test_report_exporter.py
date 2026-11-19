@@ -393,7 +393,7 @@ def table_layout_report() -> ReportData:
                 rule_name="ESXi version mismatch",
                 title="ESXi 主机版本不一致",
                 object_type="HostSystem",
-                object_name="esxi-01.lab.local-172.16.10.15",
+                object_name="esxi-01.lab.local-10.20.10.15",
                 status="open",
                 current_value="ESXi-8.0.3-build-24585383-with-extra-long-build-description",
                 expected_value="与集群内主机版本保持一致",
@@ -1279,11 +1279,11 @@ def test_docx_cpu_ready_finding_uses_metric_units(tmp_path: Path) -> None:
     rendered_path, _, _ = ReportExportEngine().render(report, tmp_path / "report.docx")
     text = docx_text(rendered_path)
 
-    assert "CPU Ready" in text
-    assert "CPU 调度等待" in text
+    assert "处理器就绪率" in text
+    assert "CPU Ready" not in text
     assert "13.2%" in text
     assert report.findings[0].current_value == 13.19
-    assert "< 5%" in text
+    assert "应低于 5%" in text
     assert "当前值为 13.19，建议状态为 < 5" not in text
     assert re.search(r"当前值[:：]\s*13\.19(?!%)", text) is None
     assert "CPU 使用率 13.19%" not in text
@@ -1307,12 +1307,14 @@ def test_report_recommendations_do_not_use_unavailable_item_wording() -> None:
 
 
 def test_exporter_writes_report_json(tmp_path: Path) -> None:
+    import json
     output = tmp_path / "inspection_result.json"
-    rendered_path, report_type, _ = ReportExportEngine().render(minimal_report(), output)
+    report = minimal_report()
+    rendered_path, report_type, _ = ReportExportEngine().render(report, output)
 
     assert rendered_path == output
     assert report_type == "json"
-    assert '"schema_version": "1.0"' in output.read_text(encoding="utf-8")
+    assert json.loads(output.read_text(encoding="utf-8")) == report.model_dump(mode="json")
 
 
 @pytest.mark.parametrize("suffix", [".pdf", ".pptx"])
@@ -1358,13 +1360,14 @@ def test_run_mock_docx_out_generates_docx_and_report_row(tmp_path: Path) -> None
 
     cmd_run_mock(args)
 
-    assert docx_out.exists()
     with connect(Path(args.db)) as conn:
         rows = conn.execute("SELECT report_type, report_status, file_path FROM reports").fetchall()
     docx_rows = [row for row in rows if row["report_type"] == "docx"]
     assert docx_rows
     assert docx_rows[0]["report_status"] == "success"
-    assert Path(docx_rows[0]["file_path"]) == docx_out
+    published = Path(docx_rows[0]['file_path'])
+    assert published.is_file() and published.stem == published.parent.name
+    assert published.parent.parent == Path(args.report_dir)
 
 
 @pytest.mark.parametrize("failed_format", ["html", "word", "pdf"])
@@ -1436,8 +1439,8 @@ def test_run_vcenter_sdk_path_docx_out_generates_docx(monkeypatch: pytest.Monkey
         )
     )
 
-    assert result.docx_path == docx_out
-    assert docx_out.exists()
+    assert result.docx_path.is_file()
+    assert result.docx_path.parent == result.report_dir and result.docx_path.stem == result.report_dir.name
     with connect(tmp_path / "vcenter.db") as conn:
         report_types = {row["report_type"] for row in conn.execute("SELECT report_type FROM reports").fetchall()}
     assert "docx" in report_types

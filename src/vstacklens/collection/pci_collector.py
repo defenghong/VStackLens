@@ -19,6 +19,22 @@ from vstacklens.upgrade_compat.vsan import aggregate_controller_mode, cluster_vs
 
 
 PCI_ID_FIELDS = ("vid", "did", "svid", "ssid")
+
+
+def driver_observation_rows(driver, sources):
+    return [{'driver': str(driver), 'source': source, 'version': str(version), 'kind': kind, 'loaded': loaded}
+            for source, version, kind, loaded in sources if driver and version]
+
+
+def merge_driver_observations(*records):
+    rows, seen = [], set()
+    for record in records:
+        for row in record.get('driver_observations') or []:
+            key = (row.get('driver'), row.get('source'), row.get('version'), row.get('kind'))
+            if key not in seen:
+                rows.append(dict(row))
+                seen.add(key)
+    return rows
 _CLASS_NETWORK = {0x02}
 _CLASS_STORAGE = {0x01}
 _PCI_ADDRESS = re.compile(r"(?i)(?:\()?(?:(?P<domain>[0-9a-f]{4}):)?(?P<bus>[0-9a-f]{2}):(?P<slot>[0-9a-f]{2})\.(?P<function>[0-9a-f])(?:\))?")
@@ -164,7 +180,8 @@ class PyVmomiPciCollector:
 
     def __init__(self, host: str, username: str, password: str, port: int = 443, ssl_verify: bool = False, timeout: float = 8.0, esxcli_provider: Any = None) -> None:
         self.host, self.username, self.password = host, username, password
-        self.port, self.ssl_verify, self.timeout = port, ssl_verify, timeout
+        from vstacklens.collection import tls_policy
+        self.port, self.ssl_verify, self.timeout = port, tls_policy.verify_peer_certificate(), timeout
         self.esxcli_provider = esxcli_provider
         self.cancel_requested = lambda: False
         self.batch_progress = None
@@ -182,7 +199,8 @@ class PyVmomiPciCollector:
             from pyVmomi import vim
         except ImportError as exc:
             return {"objects": [], "collection_status": "unavailable", "collection_warnings": [{"status": "missing_dependency", "error": str(exc)}]}
-        ssl_context = None if self.ssl_verify else ssl._create_unverified_context()  # noqa: SLF001
+        from vstacklens.collection import tls_policy
+        ssl_context = tls_policy.create_ssl_context()
         service_instance = None
         about = None
         try:
@@ -311,16 +329,21 @@ class PyVmomiPciCollector:
                 warnings.append({"host": host_name, "status": "pci_association_conflict", "pci_address": pci_address})
             enriched = esxcli_info.pop(pci_address, {}) if pci_address else {}
             merged = dict(info)
+            field_conflicts = []
             for key, value in enriched.items():
                 if value is not None and value != "":
                     if key in {"driver_name", "driver_version", "firmware_version"} and info.get(key) and info[key] != value:
                         warnings.append({"host": host_name, "status": "field_source_conflict", "field": key, "pci_address": pci_address})
                         merged["association_conflict"] = True
+                        field_conflicts.append(key)
                     merged[key] = value
             result.append({"object_key": f"{host_name}:pci:{pci_address or index}", "object_name": str(model or f"PCI device {index}"), "object_path": host_name, "host": host_name, "category": category, "model": enriched.get("model") or model, **quad, "driver_name": merged.get("driver_name"), "driver_version": merged.get("driver_version"), "firmware_version": merged.get("firmware_version"), "firmware_raw": merged.get("firmware_raw"), "firmware_candidate": merged.get("firmware_candidate"), "firmware_confidence": merged.get("firmware_confidence"), "field_sources": merged.get("field_sources", ["host.hardware.pciDevice"]), "association_conflict": merged.get("association_conflict", False), "pci_address": pci_address, "pci_association_status": merged.get("pci_association_status", "not_collected"), **self._vsan_properties(vsan_context), "source": "vcenter", "collected_at": collected_at})
+            result[-1]['driver_observations'] = merge_driver_observations(info, enriched)
+            result[-1]['field_conflicts'] = field_conflicts
         for index, adapter in enumerate(unmatched_adapters):
             category = adapter.get("category", "controller")
             result.append({"object_key": f"{host_name}:adapter-unmatched:{index}", "object_name": str(adapter.get("esxcli_name") or f"storage adapter {index}"), "object_path": host_name, "host": host_name, "category": category, "model": adapter.get("model"), "vid": None, "did": None, "svid": None, "ssid": None, "driver_name": adapter.get("driver_name"), "driver_version": adapter.get("driver_version"), "firmware_version": adapter.get("firmware_version"), "firmware_raw": adapter.get("firmware_raw"), "firmware_candidate": adapter.get("firmware_candidate"), "firmware_confidence": adapter.get("firmware_confidence"), "field_sources": adapter.get("field_sources"), "pci_address": adapter.get("pci_address"), "pci_association_status": adapter.get("pci_association_status"), **self._vsan_properties(vsan_context), "source": "vcenter", "collected_at": collected_at})
+            result[-1]['driver_observations'] = merge_driver_observations(adapter)
         storage = _safe_getattr(_safe_getattr(host, "config"), "storageDevice")
         drive_type_info = enrich_drive_types(
             list(_safe_getattr(storage, "scsiLun", []) or []),
@@ -383,6 +406,10 @@ class PyVmomiPciCollector:
             direct_version = _safe_getattr(card, "driverVersion")
             firmware = parse_nic_firmware_version(_safe_getattr(card, "firmwareVersion"))
             result.append({"pci_address": normalize_pci_address(_safe_getattr(card, "pci")), "pci_association_status": "matched" if _safe_getattr(card, "pci") else "not_collected", "field_sources": ["HostSystem.Config.Network.Pnic", "KernelModuleSystem.QueryModules"], "driver_name": driver, "driver_version": _text_or_none(direct_version) or modules.get(str(driver).strip()) if driver else None, "firmware_version": firmware})
+            result[-1]['driver_observations'] = driver_observation_rows(driver, [
+                ('HostSystem.Config.Network.Pnic', direct_version, 'driver_api', None),
+                ('KernelModuleSystem.QueryModules', modules.get(str(driver)), 'module', True),
+            ])
         return result
 
     def _hba_driver_info(self, host: Any, modules: dict[str, str]) -> list[dict[str, Any]]:
@@ -398,6 +425,9 @@ class PyVmomiPciCollector:
                 "driver_name": driver,
                 "driver_version": modules.get(str(driver).strip()) if driver else None,
                 "firmware_version": None,
+                "driver_observations": driver_observation_rows(driver, [
+                    ('KernelModuleSystem.QueryModules', modules.get(str(driver)), 'module', True),
+                ]),
             })
         return result
 
@@ -459,11 +489,17 @@ class PyVmomiPciCollector:
             detail = sas_by_name.get(name) or fc_by_name.get(name)
             driver = _text_or_none(_safe_getattr(detail, "driverName") or _safe_getattr(detail, "DriverName")) if detail else _text_or_none(_safe_getattr(adapter, "driver") or _safe_getattr(adapter, "Driver"))
             version = _text_or_none(_safe_getattr(detail, "driverVersion") or _safe_getattr(detail, "DriverVersion")) if detail else None
+            reported_version = version
             version = version or modules.get(str(driver).strip()) if driver else None
             version = version or vib_versions.get(str(driver).replace("-", "_")) if driver else None
             parsed = parse_firmware(driver, _safe_getattr(detail, "firmwareVersion") or _safe_getattr(detail, "FirmwareVersion") if detail else None)
             status = "matched" if address and address in pci_map else "pci_not_found" if address else "pci_address_unparsed"
             record = {"category": "controller", "driver_name": driver, "driver_version": version, "model": _text_or_none(_safe_getattr(detail, "modelDescription") or _safe_getattr(detail, "ModelDescription")) if detail else None, **parsed, "field_sources": ["storage.san.sas.list" if name in sas_by_name else "storage.san.fc.list" if name in fc_by_name else "storage.core.adapter.list"], "pci_association_status": status, "esxcli_name": name}
+            record['driver_observations'] = driver_observation_rows(driver, [
+                ('storage.san.sas.list' if name in sas_by_name else 'storage.san.fc.list', reported_version, 'driver_api', None),
+                ('KernelModuleSystem.QueryModules', modules.get(str(driver)), 'module', True),
+                ('software.vib.list', vib_versions.get(str(driver).replace('-', '_')), 'installed_package', None),
+            ])
             if address and address in pci_map:
                 records[address] = record
             else:
@@ -478,6 +514,7 @@ class PyVmomiPciCollector:
             detail = details[0] if details else None
             driver_info = _safe_getattr(detail, "driverInfo") or _safe_getattr(detail, "DriverInfo")
             driver = _text_or_none(_safe_getattr(driver_info, "driver") or _safe_getattr(driver_info, "Driver") or _safe_getattr(nic, "driver") or _safe_getattr(nic, "Driver"))
+            reported_version = _text_or_none(_safe_getattr(driver_info, 'version') or _safe_getattr(driver_info, 'Version'))
             version = _text_or_none(_safe_getattr(driver_info, "version") or _safe_getattr(driver_info, "Version")) or (modules.get(str(driver).strip()) if driver else None) or (vib_versions.get(str(driver).replace("-", "_")) if driver else None)
             pnic = pnic_by_name.get(name)
             address = normalize_pci_address(_safe_getattr(pnic, "pci") or _safe_getattr(pnic, "Pci"))
@@ -488,6 +525,12 @@ class PyVmomiPciCollector:
             else:
                 unmatched.append({"category": "nic", "driver_name": driver, "driver_version": version, **parsed, "field_sources": ["network.nic.get"], "pci_association_status": status, "esxcli_name": name, "pci_address": address, "model": None})
                 warnings.append({"host": host_name, "status": status, "device": name, "source": "network.nic.get"})
+            destination = records[address] if address and address in pci_map else unmatched[-1]
+            destination['driver_observations'] = driver_observation_rows(driver, [
+                ('network.nic.get', reported_version, 'driver_api', None),
+                ('KernelModuleSystem.QueryModules', modules.get(str(driver)), 'module', True),
+                ('software.vib.list', vib_versions.get(str(driver).replace('-', '_')), 'installed_package', None),
+            ])
         timings["network.nic.get"] = round(time.perf_counter() - nic_started, 6)
         records["_unmatched"] = unmatched
         records["_storage_devices"] = storage_devices

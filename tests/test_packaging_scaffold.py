@@ -140,7 +140,7 @@ def test_installer_build_script_compiles_inno_setup_output() -> None:
 
     assert "packaging\\build_desktop.ps1" in script
     assert "packaging\\inno\\vstacklens.iss" in script
-    assert "VStackLens-Setup-0.2.8.exe" in script
+    assert "VStackLens-Setup-0.3.2.exe" in script
     assert "Get-Command \"iscc.exe\"" in script
     assert "Inno Setup 6\\ISCC.exe" in script
     assert "-IsccPath" in script
@@ -153,7 +153,7 @@ def test_top_level_package_build_script_chains_desktop_and_installer_builds() ->
     assert "packaging\\build_desktop.ps1" in script
     assert "packaging\\build_installer.ps1" in script
     assert "dist\\VStackLens\\VStackLens.exe" in script
-    assert "dist\\installer\\VStackLens-Setup-0.2.8.exe" in script
+    assert "dist\\installer\\VStackLens-Setup-0.3.2.exe" in script
     assert "$SkipInstaller" in script
 
 
@@ -161,7 +161,7 @@ def test_handoff_build_script_collects_smoke_delivery_files() -> None:
     script = (ROOT / "packaging" / "build_handoff.ps1").read_text(encoding="utf-8")
 
     assert "dist\\handoff" in script
-    assert "VStackLens-Setup-0.2.8.exe" in script
+    assert "VStackLens-Setup-0.3.2.exe" in script
     assert "smoke_installed.ps1" in script
     assert "WINDOWS_SMOKE_TEST.md" in script
     assert "REAL_VCENTER_VALIDATION.md" in script

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 import errno
+import json
 import os
 from pathlib import Path
 import re
@@ -16,7 +17,6 @@ from vstacklens.application.artifact_safety import (
 def _evidence_content(report, *, secrets=()):
     if not report.product_modules:
         return None
-    from vstacklens.products.model import sanitize_public
     from vstacklens.products.reporting import (
         build_product_evidence, product_evidence_bytes, product_evidence_filename,
         product_report_view, validate_product_coverage,
@@ -31,14 +31,9 @@ def _evidence_content(report, *, secrets=()):
     # this validation performs no database access or migration.
     from vstacklens.products.store import _public as validate_public
     try:
-        checked = validate_public(evidence)
-    except ValueError:
-        raise UnsafeArtifactError([ArtifactScanFinding(Path(filename), "工程证据包含敏感或未投影字段")]) from None
-    if checked != evidence:
-        raise UnsafeArtifactError([ArtifactScanFinding(Path(filename), "工程证据尚未完全脱敏")])
-    # Never silently discard an unsafe field from an evidence attachment.
-    if sanitize_public(evidence, secrets) != evidence:
-        raise UnsafeArtifactError([ArtifactScanFinding(Path(filename), "工程证据包含未脱敏字段或本次凭据")])
+        validate_public(evidence, secrets=secrets)
+    except ValueError as exc:
+        raise UnsafeArtifactError([ArtifactScanFinding(Path(filename), str(exc))]) from None
     return filename, product_evidence_bytes(report)
 
 
@@ -57,6 +52,13 @@ def write_into_stage(report, stage_dir: Path, *, secrets=()) -> Path | None:
         with path.open("xb") as stream:
             stream.write(data)
     ensure_artifacts_safe([path], secrets=tuple(secrets))
+    from vstacklens.products.reporting import product_report_view
+    view = product_report_view(report)
+    if view.get('client_contract_version'):
+        from vstacklens.products.customer_text import audit_customer_view
+        from vstacklens.reports.report_check import save_check
+        save_check(audit_customer_view(view), stage_dir)
+        ensure_artifacts_safe([Path(stage_dir) / 'data/report_check.json'], secrets=tuple(secrets))
     return path
 
 
@@ -96,6 +98,22 @@ def _publish_evidence(stage: Path, destination: Path, *, secrets=()):
     _same_evidence(stage, destination, secrets=secrets)
 
 
+def _publish_audit(stage: Path, destination: Path, *, secrets=()):
+    """Refresh one report's audit after another format is actually generated."""
+    ensure_artifacts_safe([stage], secrets=tuple(secrets))
+    _check_audit_destination(stage, destination)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    os.replace(stage, destination)
+
+
+def _check_audit_destination(stage: Path, destination: Path):
+    revised = json.loads(stage.read_text('utf-8'))
+    if destination.exists():
+        original = json.loads(destination.read_text('utf-8'))
+        if not revised.get('contract_fingerprint') or original.get('contract_fingerprint') != revised['contract_fingerprint']:
+            raise FileExistsError('已有自检记录属于其他报告或无法确认来源，未覆盖。')
+
+
 @contextmanager
 def staged_product_file(report, destination: Path, *, secrets=(), overwrite=True):
     """Scan body and attachment before publishing either customer report."""
@@ -108,11 +126,22 @@ def staged_product_file(report, destination: Path, *, secrets=(), overwrite=True
         stage = stage_dir / destination.name
         evidence = write_into_stage(report, stage_dir, secrets=secrets)
         yield stage
-        ensure_artifacts_safe([stage, *([evidence] if evidence else [])], secrets=tuple(secrets))
+        audit = stage_dir / 'data/report_check.json'
+        if audit.is_file():
+            from vstacklens.products.customer_text import audit_customer_view
+            from vstacklens.products.reporting import product_report_view
+            from vstacklens.reports.report_check import save_check
+            html = destination.with_suffix('.html')
+            pdf = stage if destination.suffix.lower() == '.pdf' else destination.with_suffix('.pdf')
+            save_check(audit_customer_view(product_report_view(report), html_path=html, pdf_path=pdf), stage_dir)
+        ensure_artifacts_safe([stage, *([evidence] if evidence else []), *([audit] if audit.is_file() else [])], secrets=tuple(secrets))
         if not overwrite and destination.exists():
             raise FileExistsError("生成期间目标报告已出现，未覆盖已有文件。")
         if evidence:
             _publish_evidence(evidence, destination.parent / evidence.name, secrets=secrets)
+        if audit.is_file():
+            target_audit = destination.parent / 'data/report_check.json'
+            _check_audit_destination(audit, target_audit)
         if overwrite:
             os.replace(stage, destination)
         elif os.name == "nt":
@@ -120,3 +149,5 @@ def staged_product_file(report, destination: Path, *, secrets=(), overwrite=True
             os.rename(stage, destination)
         else:
             os.link(stage, destination)
+        if audit.is_file():
+            _publish_audit(audit, target_audit, secrets=secrets)

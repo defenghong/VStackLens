@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter
+import copy
 from types import SimpleNamespace
 
 import pytest
@@ -314,7 +315,7 @@ def test_unrequested_and_foreign_returned_objects_cannot_poison_a_cache():
     assert len(warnings) == 2
 
 
-def test_mutable_data_and_nested_references_are_cloned_without_cloning_stubs():
+def test_cached_sdk_data_is_shared_and_bound_to_its_scope():
     raw = SyntheticSoapStub()
     obj = vim.VirtualMachine("vm-1", raw)
     ds = vim.Datastore("ds-1", raw)
@@ -325,16 +326,19 @@ def test_mutable_data_and_nested_references_are_cloned_without_cloning_stubs():
     snap = scope(raw)
     vm = snap.bind(obj)
     value = vm.config
-    value.name = "changed"
-    value.extraConfig[0].value = "changed"
-    assert vm.config.name == "vm"
-    assert vm.config.extraConfig[0].value == "before"
+    assert vm.config is value
+    editable = copy.deepcopy(value)
+    editable.name = "changed"
+    editable.extraConfig[0].value = "changed"
     config.name = "source-mutated-after-fetch"
     assert vm.config.name == "vm"
+    assert vm.config.extraConfig[0].value == "before"
     refs = vm.datastore
     assert refs[0]._GetStub() is snap
     assert refs[0].name == "datastore"
-    refs.clear()
+    assert vm.datastore is refs
+    editable_refs = list(refs)
+    editable_refs.clear()
     assert len(vm.datastore) == 1
     assert raw.calls[("vm-1", "config")] == 1
     assert raw.calls[("ds-1", "name")] == 1
@@ -493,6 +497,21 @@ def test_cache_capacity_bypass_keeps_correct_accessor_results():
     assert snap.bind(b).name == "b"
     assert snap.counters["cached_properties"] == 1
     assert raw.calls[("vm-2", "name")] == 2
+
+
+def test_default_cache_capacity_reserves_fields_for_new_inventory_objects():
+    raw = SyntheticSoapStub()
+    a, b = vim.VirtualMachine("vm-1", raw), vim.VirtualMachine("vm-2", raw)
+    snap = scope(raw)
+    initial = snap.counters["cache_capacity"]
+    names = {vim.VirtualMachine: ("name",)}
+    snap.prefetch(SyntheticPropertyCollector([page(content(a, {"name": "a"}))]), [a], names)
+    reserved = snap.counters["cache_capacity"]
+    snap.prefetch(SyntheticPropertyCollector([page(content(b, {"name": "b"}))]), [a, b], names)
+    assert initial < reserved < snap.counters["cache_capacity"]
+    assert snap.bind(a).name == "a"
+    assert snap.bind(b).name == "b"
+    assert not snap.counters.get("capacity_bypasses")
 
 
 def test_duplicate_requested_object_is_not_queried_twice():

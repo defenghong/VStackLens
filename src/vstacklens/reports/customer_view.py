@@ -10,6 +10,7 @@ import math
 import re
 from typing import Any, Callable
 
+from vstacklens.findings.maintenance_evidence import DETAIL_HEADERS, detail_rows
 from vstacklens.reports.customer_caliber import ensure_report, projected_findings, object_key
 
 
@@ -39,6 +40,9 @@ def get_customer_problem_view(report: Any, context: dict[str, Any] | None = None
     identity = {key: caliber.get(key) for key in (
         'version', 'run_id', 'categories', 'findings', 'counts', 'affected_counts',
         'affected_total', 'problem_count', 'health')}
+    from vstacklens.reports.customer_caliber import yaml_rules
+    cache_info=getattr(yaml_rules,'cache_info',None)
+    identity['names_ready']=bool(cache_info().currsize) if callable(cache_info) else True
     identity['assets'] = report.asset_inventory
     fingerprint = hashlib.sha256(('customer-view-batch3-wording-v1:' + json.dumps(identity, ensure_ascii=False, sort_keys=True, default=str)).encode('utf-8')).hexdigest()
     cached = report._customer_problem_view
@@ -100,18 +104,37 @@ def customer_failed_levels_text(levels: dict[str, Any]) -> str:
     return '未通过的检查中，' + '、'.join(f'{key} {levels.get(key, 0)} 条' for key in ('P1', 'P2', 'P3')) + '。'
 
 
+_CHINESE_EDGE = r"[\u3400-\u9fff，。！？；：、（）【】《》「」“”‘’…—]"
+_CUSTOMER_PROSE_REPLACEMENTS = {
+    '可能影响维护窗口安排': '可能影响主机维护时的迁移安排',
+    'CPU Ready': '处理器就绪率', 'Thin Provisioning': '精简置备', 'Storage Policy': '存储策略',
+    'Admission Control': '准入控制', 'Balloon/Swap': '内存气球回收或交换', 'balloon/swap': '内存气球回收或交换',
+    'Limit': '资源限制', 'Reservation': '资源预留', 'None': '资料不足',
+    '维护窗口': '业务低峰期', '复跑巡检规则': '重新巡检', '复跑巡检': '重新巡检',
+    '复跑': '重新巡检', '资源限制 配置': '资源限制配置',
+    '不合理 资源限制': '不合理的资源限制', '当次等级': '等级',
+    '当次判断依据': '判断依据', '当次对象证据': '判断依据',
+}
+
+
+def _replace_customer_term(text: str, pattern: str, replacement: str, *, flags: int = 0) -> str:
+    """Remove horizontal spaces only at the translated term's Chinese edges."""
+    leading = rf"(?:(?<={_CHINESE_EDGE})[ \t]+)?" if re.fullmatch(_CHINESE_EDGE, replacement[0]) else ""
+    trailing = rf"(?:[ \t]+(?={_CHINESE_EDGE}))?" if re.fullmatch(_CHINESE_EDGE, replacement[-1]) else ""
+    return re.sub(rf"{leading}(?:{pattern}){trailing}", replacement, text, flags=flags)
+
+
 def customer_wording(value: Any) -> str:
     """Apply exact approved prose substitutions, never normalize object names."""
     text = '' if value is None else str(value)
-    replacements = {
-        '可能影响维护窗口安排': '可能影响主机维护时的迁移安排',
-        '维护窗口': '业务低峰期', '复跑巡检规则': '重新巡检', '复跑巡检': '重新巡检',
-        '复跑': '重新巡检', '资源限制 配置': '资源限制配置',
-        '不合理 资源限制': '不合理的资源限制', '当次等级': '等级',
-        '当次判断依据': '判断依据', '当次对象证据': '判断依据',
-    }
-    for before, after in replacements.items():
-        text = text.replace(before, after)
+    # Apply the established phrase before removing spaces around the term alone.
+    text = re.sub(r'不合理[ \t]+\blimit\b', '不合理的资源限制', text, flags=re.IGNORECASE)
+    text = _replace_customer_term(text, r'\blimit\b', '资源限制', flags=re.IGNORECASE)
+    for before, after in _CUSTOMER_PROSE_REPLACEMENTS.items():
+        if re.search(r'[A-Za-z]', before):
+            text = _replace_customer_term(text, re.escape(before), after)
+        else:
+            text = text.replace(before, after)
     return text
 
 
@@ -125,6 +148,8 @@ def customer_prose(value: Any, protected: tuple[str, ...] = ()) -> str:
             restored[token] = name
             text = text.replace(name, token)
     text = customer_text(text).replace('Datastore', '数据存储')
+    from vstacklens.reports.customer_format import sentence_punctuation
+    text = re.sub(r'。{2,}', '。', sentence_punctuation(text))
     text = re.sub(r'(?<=[\u4e00-\u9fff])\s+数据存储', '数据存储', text)
     text = re.sub(r'数据存储\s+(?=[\u4e00-\u9fff])', '数据存储', text)
     for token, name in restored.items():
@@ -180,7 +205,7 @@ def _nic_collection_failed(properties: dict[str, Any]) -> bool:
     return False
 
 
-def customer_display_facts(report: Any) -> dict[str, Any]:
+def customer_display_facts(report: Any, context: dict | None = None) -> dict[str, Any]:
     """Read-only customer labels/facts, preserving all saved result decisions.
 
     Missing facts stay absent/None rather than becoming zero or a customer
@@ -215,49 +240,15 @@ def customer_display_facts(report: Any) -> dict[str, Any]:
         'threshold_label': '7 天及以上',
     }
 
-    captured = _saved_date(getattr(getattr(report, 'report_info', None), 'generated_at', None))
-    certificate_evidence = (getattr(report, 'appendix', {}) or {}).get('certificate_license_evidence') or []
-
-    def certificate(row: dict, *, host: bool) -> dict | None:
-        props = row.get('properties') or {}
-        prefix = 'host_' if host else ''
-        kind = 'HostSystem' if host else 'vCenter'
-        stable_matches = [entry for entry in certificate_evidence if isinstance(entry, dict)
-                          and entry.get('object_type') == kind and row.get('object_key')
-                          and entry.get('object_key') == row.get('object_key')]
-        if not stable_matches:
-            asset_matches = [entry for entry in details.get(kind, [])
-                             if entry.get('object_name') == row.get('object_name')]
-            if len(asset_matches) == 1:
-                stable_matches = [entry for entry in certificate_evidence if isinstance(entry, dict)
-                                  and entry.get('object_type') == kind and entry.get('object_name') == row.get('object_name')]
-        saved_capture = next((value for entry in stable_matches
-                              if (value := _saved_date(entry.get('collected_at'))) is not None), captured)
-        days = _known_number(props.get(prefix + 'certificate_days_remaining'))
-        direct = _saved_date(props.get(prefix + 'certificate_not_after') or props.get(prefix + 'certificate_expiration_date'))
-        if direct is None and days is None:
-            return None
-        result = {'object_key': str(row.get('object_key') or ''), 'name': str(row.get('object_name') or '')}
-        if days is not None:
-            result['days'] = int(days) if days.is_integer() else days
-        if direct is not None:
-            result.update(expiry_date=direct.isoformat(), derived=False,
-                          date_source='ESXi 443 TLS 证书直接读取' if host else 'vCenter 证书直接读取')
-        elif saved_capture is not None and days is not None:
-            try:
-                expiry = (saved_capture + timedelta(days=int(days))).isoformat()
-            except (OverflowError, ValueError):
-                expiry = None
-            if expiry:
-                result.update(expiry_date=expiry, derived=True,
-                              date_source='按采集日期和保存的剩余天数推算')
-        return result
-
-    vcenter_rows = details.get('vCenter') or []
-    certificates = {
-        'vcenter': certificate(vcenter_rows[0], host=False) if len(vcenter_rows) == 1 else None,
-        'hosts': [entry for row in hosts if (entry := certificate(row, host=True)) is not None],
-    }
+    from vstacklens.reports.certificate_details import report_certificate_details
+    certificate_rows = report_certificate_details(report, context)
+    from vstacklens.reports.license_evidence import report_license_details
+    license_rows = report_license_details(report, context)
+    certificate_rows=[{key:value for key,value in row.items()
+                       if not (key=='days' and value is None or key=='expiry_date' and not value)} for row in certificate_rows]
+    vcenter_certificates = [row for row in certificate_rows if row['object_type']=='vCenter']
+    certificates = {'vcenter':vcenter_certificates[0] if len(vcenter_certificates)==1 else None,
+                    'hosts':[row for row in certificate_rows if row['object_type']=='HostSystem']}
     clusters = []
     for row in details.get('ClusterComputeResource') or []:
         props = row.get('properties') or {}
@@ -370,7 +361,7 @@ def customer_display_facts(report: Any) -> dict[str, Any]:
     return {
         'counts': {'problem_count': caliber.get('problem_count'), 'affected_total': caliber.get('affected_total'),
                    'problem_label': '问题类别', 'affected_label': '受影响对象'},
-        'snapshots': snapshots, 'certificates': certificates, 'clusters': clusters, 'host_services': host_services,
+        'snapshots': snapshots, 'certificates': certificates, 'licenses': license_rows, 'clusters': clusters, 'host_services': host_services,
         'wording': wording,
         'vsan': {'items': items, 'summary': '；'.join(value['text'] for value in items) + ('。' if items else '')},
         'network': network,
@@ -478,36 +469,21 @@ def _nsx_manager_asset_keys(report: Any) -> set[tuple[str, str]]:
     name fallback identifies a single asset first; it never joins a finding
     to a different same-named asset or treats a reservation size as identity.
     """
+    from vstacklens.inventory.vm_roles import nsx_manager_asset_keys
     rows = (report.asset_inventory.get('details') or {}).get('VirtualMachine') or []
-    explicit = set()
-    conventional = []
-    for row in rows:
-        key = (str(row.get('object_type') or 'VirtualMachine'), str(row.get('object_key') or ''))
-        if not key[1]:
-            continue
-        props = row.get('properties') or {}
-        roles = [str(props.get(field) or '').strip().casefold() for field in
-                 ('product_role', 'appliance_role', 'system_vm_role', 'product_type', 'product_name')]
-        marked = [value for value in roles if value]
-        normalized_roles = [re.sub(r'[\s_-]+', '', value) for value in marked]
-        is_manager = any(value in {'nsxmanager', 'nsxtmanager'} for value in normalized_roles)
-        is_manager = is_manager or ('manager' in normalized_roles and any(value in {'nsx', 'nsxt'} for value in normalized_roles))
-        if is_manager:
-            explicit.add(key)
-        name = re.sub(r'[\s_-]+', '', str(row.get('object_name') or '').casefold())
-        if name in {'nsxmanager', 'nsxtmanager'}:
-            # A conflicting saved role blocks the historical name fallback.
-            conventional.append((key, bool(marked) and not is_manager))
-    if len(conventional) == 1 and not conventional[0][1]:
-        explicit.add(conventional[0][0])
-    return explicit
+    return nsx_manager_asset_keys(rows)
 
 
 def build_problem_display(report, category: dict, sources: list[dict], projected: list[dict]) -> dict:
     """Keep membership/grades; expose the same saved evidence to all formats."""
     category_id = category['category_id']
-    display_title = customer_category_title(category_id, category.get('title'))
+    maintenance_headers = DETAIL_HEADERS.get(category_id)
+    local_datastore_advice = '确认该虚拟机业务等级和本地存储使用原因，必要时迁移到共享数据存储，并复核备份、迁移和故障恢复策略。'
     first = sources[0] if sources else {}
+    from vstacklens.reports.customer_names import customer_issue_name
+    title=customer_issue_name(first.get('rule_id'),category.get('title'),
+                              category_title=category.get('title_zh'),source_rule_ids=category.get('source_rule_ids',()))
+    display_title = customer_category_title(category_id,title)
     assets = {(row.get('object_type', kind), str(row.get('object_key') or '')): row
               for kind, rows in (report.asset_inventory.get('details') or {}).items() for row in rows}
     assets_by_name = {}
@@ -521,6 +497,7 @@ def build_problem_display(report, category: dict, sources: list[dict], projected
         for snapshot in (row.get('properties') or {}).get('snapshots') or []
     ) + tuple(str(path) for row in assets.values() for path in (row.get('properties') or {}).get('iso_paths') or [])
     prose = lambda value: customer_prose(value, protected_names)
+    from vstacklens.reports.standard_wording import describe
     nsx_managers = _nsx_manager_asset_keys(report) if category_id == 'VM-RESOURCE-CONFIG' else set()
     management_services = _management_service_names(sources) if category_id == 'HOST-MANAGEMENT-SERVICE' else ()
     services_by_object = {}
@@ -554,14 +531,19 @@ def build_problem_display(report, category: dict, sources: list[dict], projected
                 parts.append(f"已记录关机时长：{props['powered_off_days']} 天。")
         elif category_id == 'VM-RESOURCE-CONFIG':
             parts = []
+            props=dict(props)
+            for source in matching:
+                detail=source.get('observed_detail') or (source.get('evidence') or {}).get('observed_detail') or {}
+                for field,value in detail.items():
+                    props.setdefault(field,value)
             for field, label, unit in (
                 ('cpu_reservation_mhz', 'CPU 预留', 'MHz'), ('memory_reservation_mb', '内存预留', 'MB'),
                 ('cpu_limit_mhz', 'CPU 限制', 'MHz'), ('memory_limit_mb', '内存限制', 'MB')):
                 value = props.get(field)
-                if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
+                if isinstance(value, (int, float)) and not isinstance(value, bool) and (value > 0 or ('limit' in field and value == 0)):
                     parts.append(f'{label}：{value:g} {unit}。')
             if not parts:
-                parts = _unique(customer_text(row.get('explanation')) for row in evidence)
+                parts = ['记录中缺少具体预留或资源限制数值，请核对该虚拟机的处理器和内存设置。']
         elif category_id == 'VM-CDROM':
             paths = [str(path) for path in props.get('iso_paths', []) if path]
             parts = ['ISO 路径：' + '、'.join(paths)] if paths else parts
@@ -576,15 +558,31 @@ def build_problem_display(report, category: dict, sources: list[dict], projected
                 if any(details):
                     parts.append('快照：' + '；'.join(value for value in details if value))
             if props.get('snapshot_chain_depth') is not None:
-                parts.append(f"快照链深度：{props['snapshot_chain_depth']}。")
+                parts.append(f"快照链深度：{props['snapshot_chain_depth']} 层。")
         elif category_id == 'VC-ALARMS':
             for source in matching:
                 for alarm in (source.get('observed_detail') or {}).get('active_red_alarms', []) or []:
+                    alarm={**alarm,'status':{'red':'红色','yellow':'黄色','green':'绿色','gray':'灰色'}.get(alarm.get('status'),alarm.get('status'))}
                     parts.append('；'.join(f'{label}：{alarm[field]}' for field, label in
                                           [('alarm_name', '告警名称'), ('entity_name', '告警对象'), ('status', '状态')]
                                           if alarm.get(field) is not None))
+        measured=[describe(row,props,current_fallback=prose(row.get("current_value_zh") or row.get("current_value"))) for row in matching]
+        measured=[row for row in measured if row]
+        if measured:
+            retained=[]
+            numeric=r'[+-]?[0-9]+(?:\.[0-9]+)?'
+            unit_pattern=r'(?:\s*(?:%|MiB|GiB|MB|GB|MHz|毫秒|天|条|层|个))?'
+            boilerplate=(re.escape(obj['object_name'])+r'\s*当前值为\s*'+numeric+unit_pattern+
+                         r'\s*[，,]\s*(?:建议状态为|期望值为)\s*[<>=]{0,2}\s*'+numeric+unit_pattern+r'\s*。?')
+            for part in parts:
+                part=re.sub(boilerplate,'',part).strip(' ，,；;。')
+                if part and not re.fullmatch(numeric+r'(?:\s*/\s*'+numeric+r')?',part):
+                    retained.append(part)
+            parts=_unique([current+'。'+expected for current,expected in measured]+retained)
         advice = _unique(prose(row.get('remediation')) for row in evidence
                          if customer_text(row.get('remediation')) != customer_text(category.get('remediation_zh')))
+        if category_id == 'VM-LOCAL-DATASTORE':
+            advice = [value for value in advice if value != local_datastore_advice]
         if key in nsx_managers and key in assets and any(source.get('rule_id') == 'VSL-VM-010' for source in matching):
             advice = [NSX_MANAGER_RESERVATION_ADVICE]
         # Object-level restrictions are evidence, not an approved exemption.
@@ -595,6 +593,8 @@ def build_problem_display(report, category: dict, sources: list[dict], projected
                         'name':obj['object_name'], 'level':obj['risk_level'],
                         'location':customer_text(asset.get('asset_location') or obj.get('object_path')),
                         'basis':basis, 'advice':advice})
+        if maintenance_headers and (rows := detail_rows(matching, maintenance_headers)):
+            objects[-1]['maintenance_rows'] = rows
     if category_id == 'HOST-MANAGEMENT-SERVICE':
         management_services = tuple(name for name in ('SSH', 'ESXi Shell')
                                     if any(name in services for services in services_by_object.values())) or management_services
@@ -603,7 +603,21 @@ def build_problem_display(report, category: dict, sources: list[dict], projected
     plan = next((item for item in report.remediation_plan if item.rule_id in category.get('source_rule_ids', [])), None)
     steps = _unique(prose(step) for step in (first.get('remediation_steps') or (plan.steps if plan else [])))
     current = f"{category['affected_object_count']} 个受影响对象：{display_title}。"
+    if maintenance_headers and len(objects) == 1 and len(sources) == 1:
+        detail = first.get('observed_detail') or (first.get('evidence') or {}).get('observed_detail') or {}
+        if detail.get('maintenance_summary_zh'):
+            current = prose(detail['maintenance_summary_zh']) + '。'
     expected = prose(first.get('expected_detail_zh') or first.get('expected_value_zh'))
+    observations=[]
+    for source in sources:
+        props=(assets.get(object_key(source)) or {}).get('properties') or {}
+        if observation:=describe(source,props,current_fallback=prose(source.get("current_value_zh") or source.get("current_value"))):
+            observations.append((str(source.get('object_key','')),source.get('object_name',''),*observation))
+    if observations:
+        examples='；'.join(name+'：'+value for _,name,value,_ in observations[:3])
+        more='；其余对象的数值见逐对象明细' if len(observations)>3 else ''
+        current=examples+more+'。'
+        expected='；'.join(_unique(bound.rstrip('。') for _,_,_,bound in observations))+'。'
     step_groups = []
     names = '、'.join(obj['name'] for obj in objects if obj['name'])
     if category_id in {'CLUSTER-HA', 'CLUSTER-DRS'}:
@@ -621,9 +635,19 @@ def build_problem_display(report, category: dict, sources: list[dict], projected
             steps = _unique(prose(step) for source in sources for step in source.get('remediation_steps', []) or [])
         expected = '无持续使用需求时，建议停止 ' + ' 和 '.join(management_services) + ' 服务。'
     elif category_id == 'HOST-RESOURCE-ALLOCATION':
+        expected=re.sub(r'(内存分配比例\s*)([0-9]+(?:\.[0-9]+)?)(?![0-9.%])',
+                        lambda match:match[1]+f'{float(match[2])*100:g}%',expected)
         current = f"{category['affected_object_count']} 台 ESXi 主机的资源分配比例偏高。"
     elif category_id == 'VM-LOCAL-DATASTORE':
         current = f"{category['affected_object_count']} 台虚拟机的磁盘存放在主机本地数据存储上。"
+        remediation = local_datastore_advice
+    if category_id=='HOST-LIFECYCLE':
+        current=f"{category['affected_object_count']} 台 ESXi 主机的版本支持期限需要关注。"
+    elif category_id=='CLUSTER-ESXI-VERSION':
+        expected='同集群主机的 ESXi 版本及构建号应一致。'
+    elif category_id=='CLUSTER-HA-ADMISSION-CONTROL':
+        current=f"{category['affected_object_count']} 个集群未启用高可用准入控制。"
+        expected='建议启用高可用准入控制。'
     if category_id == 'VC-ALARMS':
         values = []
         for source in sources:
@@ -651,10 +675,23 @@ def build_problem_display(report, category: dict, sources: list[dict], projected
         from vstacklens.reports.presentation import count_excluded_powered_off_vms, powered_off_exclusion_note
         note = powered_off_exclusion_note(count_excluded_powered_off_vms((report.asset_inventory.get('details') or {}).get('VirtualMachine', [])))
     elif category_id == 'VM-RESOURCE-CONFIG':
+        display_title = '虚拟机资源配置需要优化'
         reservations = sum(any(row.get('rule_id') == 'VSL-VM-010' for row in category.get('evidence_items', []) if row.get('object_key') == obj['object_key']) for obj in objects)
         limits = sum(any(row.get('rule_id') == 'VSL-VM-011' for row in category.get('evidence_items', []) if row.get('object_key') == obj['object_key']) for obj in objects)
-        current = f"{len(objects)} 台虚拟机存在资源配置问题：{reservations} 台涉及预留，{limits} 台涉及资源限制。"
-        expected = ''
+        parts = [text for count, text in ((reservations, f'{reservations} 台涉及预留'),
+                                         (limits, f'{limits} 台涉及资源限制')) if count]
+        current = f"{len(objects)} 台虚拟机存在资源配置问题" + ('：' + '，'.join(parts) if parts else '') + '。'
+        configurations={}
+        for obj in objects:
+            for value in obj['basis'].split('对象处理要求')[0].splitlines():
+                value=value.strip().rstrip('。')
+                if value:
+                    configurations.setdefault(value,set()).add(obj['name'])
+        shown=list(configurations.items())[:3]
+        more='；其余配置见逐对象明细' if len(configurations)>3 else ''
+        current=f'{len(objects)} 台虚拟机存在资源配置问题：'+'；'.join(
+            f'{len(names)} 台的{value}' for value,names in shown)+more+'。'
+        expected = '按业务需要配置预留；无性能保护需求时取消资源限制。'
         remediation = '分别核对资源预留和资源限制的业务用途，再按各虚拟机的建议处理。'
         for rule_id, title in (('VSL-VM-010', '预留'), ('VSL-VM-011', '资源限制')):
             rule_steps = _unique(prose(step) for source in sources
@@ -694,12 +731,21 @@ def build_problem_display(report, category: dict, sources: list[dict], projected
         return text
 
     for obj in objects:
-        obj['basis'] = clean(obj['basis'])
+        obj['basis'] = '\n'.join(clean(part) for part in obj['basis'].splitlines()) if category_id == 'VM-SNAPSHOT' else clean(obj['basis'])
         obj['advice'] = [clean(value) for value in obj['advice']]
+        if 'maintenance_rows' in obj:
+            obj['maintenance_rows'] = [[clean(cell) for cell in row] for row in obj['maintenance_rows']]
     current = clean(current)
     expected = clean(expected)
     for prefix in ('期望状态：','期望状态:','期望值：','期望值:', '建议状态：', '建议状态:', '建议：'):
         expected = expected.removeprefix(prefix).lstrip()
+    expected={
+        'CLUSTER-CPU-CONSISTENCY':'同集群主机的处理器型号应一致。',
+        'CLUSTER-EVC':'同集群主机应采用一致的处理器迁移兼容模式。',
+        'VM-INVENTORY-STATE':'虚拟机应已注册且可以访问。',
+        'DS-ACCESSIBILITY':'数据存储应可访问。',
+        'VM-NUMA-AFFINITY':'无专门业务需求时不设置内存节点亲和。',
+    }.get(category_id,expected)
     impact = clean(impact)
     remediation = clean(remediation)
     steps = _unique(clean(value) for value in steps)
@@ -722,10 +768,9 @@ def build_problem_display(report, category: dict, sources: list[dict], projected
             headers, rows = table
             rows = [[str(cell) if i == 0 or headers[i] == '快照名称' else clean(customer_text(cell))
                      for i, cell in enumerate(row)] for row in rows]
-            if category_id == 'VM-LOCAL-DATASTORE' and '影响说明' in headers:
-                column = headers.index('影响说明')
-                for row in rows:
-                    row[column] = CUSTOMER_IMPACTS[category_id]
+            colors={'red':'红色','yellow':'黄色','green':'绿色','gray':'灰色'}
+            rows=[[colors.get(cell,cell) if i>0 and '状态' in headers[i] else cell
+                   for i,cell in enumerate(row)] for row in rows]
             if headers == ['对象','当前状态','建议']:
                 by_name = {obj['name']:obj for obj in objects}
                 for row in rows:
@@ -733,11 +778,28 @@ def build_problem_display(report, category: dict, sources: list[dict], projected
                     if basis and basis not in row[1]:
                         row[1] = customer_join_nonempty([row[1], basis], separator='\n')
             visible = [i for i in range(len(headers)) if any(row[i] for row in rows)]
+            if category_id == 'VM-LOCAL-DATASTORE':
+                visible = [i for i in visible if headers[i] != '影响说明']
             repeated_advice = {i for i,header in enumerate(headers) if header in {'建议','建议处理','建议动作'} and rows and len({row[i] for row in rows}) == 1}
             visible = [i for i in visible if i not in repeated_advice]
             if visible:
                 technical = {'headers':[headers[i] for i in visible], 'rows':[[row[i] for i in visible] for row in rows]}
+    if category_id=='HOST-LIFECYCLE':
+        technical={'headers':['主机','版本支持状态','等级'],
+                   'rows':[[obj['name'],obj['basis'].split('建议',1)[0].rstrip('；。')+'。',obj['level']] for obj in objects]}
+    if category_id=='VM-RESOURCE-CONFIG' and unambiguous_names and unambiguous_assets:
+        technical={'headers':['对象名称','资源配置','建议值'], 'rows':[[obj['name'],obj['basis'],expected] for obj in objects]}
+    if observations:
+        technical={'headers':['对象名称','当前情况','建议值'],
+                   'rows':[[name,next((obj['basis'] for obj in objects if str(obj['object_key'])==key),value),bound] for key,name,value,bound in observations]}
+    if technical:
+        technical['headers']=[prose(header) for header in technical['headers']]
     table_notes = []
+    if maintenance_headers:
+        rows = [[obj['name'], *row]
+                for obj in objects for row in obj.get('maintenance_rows', [])]
+        if rows:
+            technical = {'headers': ['对象名称', *maintenance_headers], 'rows': rows}
     if category_id == 'HOST-MANAGEMENT-SERVICE' and 'ESXi Shell' in management_services:
         technical = {'headers': ['ESXi 主机', '服务', '运行状态'],
                      'rows': [[obj['name'], name, '正在运行'] for obj in objects
@@ -762,7 +824,7 @@ def build_problem_display(report, category: dict, sources: list[dict], projected
                 age = props.get('snapshot_age_days_max')
                 depth = props.get('snapshot_chain_depth')
                 if age is not None:values.append(f'最长保留：{age:g} 天' if isinstance(age,(int,float)) and not isinstance(age,bool) else f'最长保留：{age} 天')
-                if depth is not None:values.append(f'快照链深度：{depth:g}' if isinstance(depth,(int,float)) and not isinstance(depth,bool) else f'快照链深度：{depth}')
+                if depth is not None:values.append(f'快照链深度：{depth:g} 层' if isinstance(depth,(int,float)) and not isinstance(depth,bool) else f'快照链深度：{depth} 层')
                 if values:
                     if '创建时间/存在时长' not in technical['headers']:
                         technical['headers'].append('创建时间/存在时长')
@@ -771,7 +833,8 @@ def build_problem_display(report, category: dict, sources: list[dict], projected
                     row[column] = customer_join_nonempty([row[column], '；'.join(values)], separator='；')
         elif category_id == 'VC-ALARMS' and len(objects) == 1:
             for row in technical['rows']:
-                row[0] = customer_join_nonempty([objects[0]['name'], row[0]], separator=' / ')
+                if row[0] != objects[0]['name']:
+                    row[0] = customer_join_nonempty([objects[0]['name'], row[0]], separator=' / ')
         # Preserve object-specific restrictions once beside the retained table,
         # instead of repeating a second 91-row object/evidence table in Word.
         advice_groups = {}
@@ -790,6 +853,7 @@ def build_problem_display(report, category: dict, sources: list[dict], projected
 def shared_passed_checks(report, checklist: list[dict], vsan_summary: dict) -> list[dict[str, Any]]:
     """Filter saved grades and denied rules; never infer a grade from a title."""
     from vstacklens.reports.customer_caliber import DENIED_RULES, rule_grade, approved_result_projection
+    from vstacklens.reports.customer_names import customer_passed_check_name
     checklist = approved_result_projection(report).get('rule_checklist') or []
     output = []
     for item in checklist:
@@ -797,19 +861,20 @@ def shared_passed_checks(report, checklist: list[dict], vsan_summary: dict) -> l
             continue
         if not item.get('passed') or any(item.get(key) for key in ('failed','error','unavailable')):
             continue
-        label = customer_text(item.get('rule_name'))
+        label = customer_passed_check_name(item.get('rule_id'), item.get('rule_name'))
         if label:
             output.append({'rule_id':item['rule_id'],'label':label,'level':rule_grade(item),'kind':'executed','display_status':'正常'})
     for item in vsan_summary.get('report_categories', []) or []:
         level = item.get('priority') or item.get('risk_level')
         rule_ids = item.get('source_rule_ids') or []
-        if item.get('status') != '正常' or level not in {'P1','P2','P3'} or any(x in DENIED_RULES for x in rule_ids):
+        # A completed inventory observation remains eligible when it has
+        # no risk grade. Internal grades stay hidden.
+        if item.get('status') != '正常' or (level and level not in {'P1','P2','P3'}) or any(x in DENIED_RULES for x in rule_ids):
             continue
-        label = customer_text(item.get('check_name') or item.get('title') or item.get('name'))
-        if item.get('category_id') == 'VSAN-NETWORK':
-            label = 'vSAN VMkernel 配置核对'
+        label = customer_passed_check_name(item.get('category_id') or (rule_ids[0] if rule_ids else ''),
+                                          item.get('check_name') or item.get('title') or item.get('name'))
         if label:
-            output.append({'rule_id':item.get('category_id') or (rule_ids[0] if rule_ids else label),'label':label,'level':level,'kind':'derived',
+            output.append({'rule_id':item.get('category_id') or (rule_ids[0] if rule_ids else label),'label':label,'level':level or '', 'kind':'derived',
                            'display_status':'接口配置已核对' if item.get('category_id') == 'VSAN-NETWORK' else '正常'})
     seen = set(); result = []
     for item in output:

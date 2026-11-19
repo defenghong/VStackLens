@@ -11,6 +11,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from test_desktop_theme_switch import make_service
+from qt_refresh_utils import wait_for_exit
 from test_standard_progress_completion import synthetic_run  # noqa: F401 - explicit small orchestration fixture.
 from vstacklens.application import DesktopInspectionConfig, InspectionProgress, InspectionState
 from vstacklens.application.inspection_service import InspectionCancelledError, InspectionRunResult
@@ -40,6 +41,8 @@ def terminal_window(tmp_path, monkeypatch):
         "summary": window.result_summary.toPlainText(),
     }
     (tmp_path / "qt-observed.json").write_text(json.dumps(observed, ensure_ascii=False, indent=2), encoding="utf-8")
+    window._begin_exit()
+    wait_for_exit(window)
 
 
 def _result(tmp_path):
@@ -63,7 +66,7 @@ def _deliver(window, result, *, state=InspectionState.COMPLETED, stage="success"
                                              message="离线模拟终态", error=error))
         return result
 
-    worker = InspectionWorker(SimpleNamespace(run_vcenter_inspection=run), DesktopInspectionConfig())
+    worker = InspectionWorker(SimpleNamespace(run_vcenter_inspection=run), DesktopInspectionConfig(db_path=window._db_path()))
     worker.progress.connect(window._inspection_progress)
     worker.completed.connect(window._inspection_completed)
     worker.failed.connect(window._inspection_failed)
@@ -174,7 +177,7 @@ def test_cancelled_worker_keeps_cancelled_state_after_finished(terminal_window, 
                                              stage="cancelled", percent=58, message="巡检已取消"))
         raise InspectionCancelledError("巡检已取消。")
 
-    worker = InspectionWorker(SimpleNamespace(run_vcenter_inspection=cancel), DesktopInspectionConfig())
+    worker = InspectionWorker(SimpleNamespace(run_vcenter_inspection=cancel), DesktopInspectionConfig(db_path=terminal_window._db_path()))
     worker.progress.connect(terminal_window._inspection_progress)
     worker.completed.connect(terminal_window._inspection_completed)
     worker.failed.connect(terminal_window._inspection_failed)
@@ -193,7 +196,7 @@ def test_cancelled_worker_keeps_cancelled_state_after_finished(terminal_window, 
     assert not terminal_window.view_standard_report_button.isEnabled()
 
 
-def test_actual_connection_diagnostic_result_drives_partial_delivery_callback(terminal_window, monkeypatch):
+def test_actual_connection_diagnostic_result_drives_connection_failure_callback(terminal_window, monkeypatch):
     class FailedCollector:
         def __init__(self, *args, **kwargs):
             pass
@@ -208,13 +211,15 @@ def test_actual_connection_diagnostic_result_drives_partial_delivery_callback(te
     config.password = "synthetic-offline-runtime-value"
     result = terminal_window.service.run_vcenter_inspection(config, persist_config=False)
     assert result.state == InspectionState.FAILED
-    assert result.pdf_path is None and result.pdf_error
+    assert result.pdf_path is None and result.pdf_error is None
+    assert result.docx_path is None and result.stage == 'connection_failed'
     stage, status = _deliver(terminal_window, result, state=result.state,
                              stage=result.stage, error=result.error)
-    assert "部分交付失败" in stage
-    assert "PDF" in status
+    assert stage == "无法连接 vCenter"
+    assert "超时" in status and "建议" in status
+    assert "PDF" not in status
     assert terminal_window.open_report_button.isEnabled()
-    assert terminal_window.open_word_button.isEnabled()
+    assert not terminal_window.open_word_button.isEnabled()
     assert not terminal_window.open_pdf_button.isEnabled()
 
 

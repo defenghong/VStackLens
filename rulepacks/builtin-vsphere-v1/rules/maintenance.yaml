@@ -1,0 +1,939 @@
+rules:
+- schema_version: 1.0
+  rule_id: VSL-HOST-028
+  rule_name: ESXi clock offset
+  category: host
+  object_type: HostSystem
+  risk_level: P3
+  health_impact: attention
+  confidence_level: high
+  enabled: true
+  rule_version: 1.0.0
+  applicable_versions: &vsphere_versions
+  - vSphere 6.7 legacy
+  - vSphere 7.x
+  - vSphere 8.x
+  - vSphere 9.x
+  data_source:
+    type: pyvmomi
+    source_domain: runtime
+    api_paths:
+    - host_clock_offset_seconds
+  parameters:
+    clock_warning_seconds:
+      type: number
+      default: 5
+      override_allowed: false
+    clock_critical_seconds:
+      type: number
+      default: 60
+      override_allowed: false
+  condition:
+    type: safe_expression
+    fail_when: host_clock_offset_seconds >= clock_warning_seconds
+    pass_when: host_clock_offset_seconds < clock_warning_seconds
+  severity_policy:
+    type: threshold
+    default_level: P3
+    rules:
+    - when: host_clock_offset_seconds >= clock_critical_seconds
+      level: P2
+  evidence_schema:
+    current_value_path: host_clock_offset_seconds
+    expected_value: 小于 5 秒
+    required_fields: &evidence_fields
+    - run_id
+    - vcenter_id
+    - object_key
+    - object_name
+    - object_path
+    - collected_at
+    - collector_version
+    - rule_version
+    - data_quality
+    - confidence_reason
+  report_fields:
+    title_zh: ESXi 主机时间偏差过大
+    check_name_zh: ESXi 与 vCenter 时间偏差
+    finding_title_zh: ESXi 主机时间偏差过大
+    plain_summary_zh: 主机与 vCenter 的时间偏差达到预警值。
+    failed_summary_zh: 主机与 vCenter 的时间偏差达到预警值。
+    summary_zh: 主机与 vCenter 的时间偏差达到预警值。
+    business_impact_zh: 时间偏差可能影响证书校验、登录与日志比对。
+    technical_impact_zh: 时间偏差可能影响证书校验、登录与日志比对。
+    consequence_zh: 时间偏差可能影响证书校验、登录与日志比对。
+    remediation_zh: 核对主机与 vCenter 使用的时间源并恢复同步。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: low
+    maintenance_window_required: false
+    rollback_required: false
+    verification_method: rerun_rule
+    steps_zh:
+    - 核对主机与 vCenter 的时间源、同步状态及网络可达性。
+    - 恢复时间同步后复测主机时间偏差。
+  references:
+  - title: Broadcom vSphere 接口文档
+    url: https://developer.broadcom.com/xapis/vsphere-web-services-api/latest/vim.host.DateTimeSystem.html
+  report:
+    section: Host
+  scoring:
+    dimension: availability
+    weight: 1.0
+- schema_version: 1.0
+  rule_id: VSL-HOST-029
+  rule_name: ESXi DNS servers
+  category: host
+  object_type: HostSystem
+  risk_level: P3
+  health_impact: attention
+  confidence_level: high
+  enabled: true
+  rule_version: 1.0.0
+  applicable_versions: *vsphere_versions
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - host_dns_server_count
+  parameters: {}
+  condition:
+    type: safe_expression
+    fail_when: host_dns_server_count == 0
+    pass_when: host_dns_server_count >= 1
+  severity_policy:
+    type: fixed
+    default_level: P3
+    rules: []
+  evidence_schema:
+    current_value_path: host_dns_server_count
+    expected_value: 至少 1 个 DNS 服务器
+    required_fields: *evidence_fields
+  report_fields:
+    title_zh: ESXi 主机未配置 DNS
+    check_name_zh: ESXi 主机 DNS 配置
+    finding_title_zh: ESXi 主机未配置 DNS
+    plain_summary_zh: 主机没有可确认的 DNS 服务器配置。
+    failed_summary_zh: 主机没有可确认的 DNS 服务器配置。
+    summary_zh: 主机没有可确认的 DNS 服务器配置。
+    business_impact_zh: 主机可能无法解析 vCenter、备份服务或其他管理系统的名称。
+    technical_impact_zh: 主机可能无法解析 vCenter、备份服务或其他管理系统的名称。
+    consequence_zh: 主机可能无法解析 vCenter、备份服务或其他管理系统的名称。
+    remediation_zh: 配置可用的 DNS 服务器并核对常用名称能否解析。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: low
+    maintenance_window_required: false
+    rollback_required: false
+    verification_method: rerun_rule
+    steps_zh:
+    - 核对主机管理网络使用的 DNS 来源。
+    - 配置可用的 DNS 服务器并验证正向和反向解析。
+  references:
+  - title: Broadcom vSphere 接口文档
+    url: https://developer.broadcom.com/xapis/vsphere-web-services-api/latest/vim.host.DnsConfig.html
+  report:
+    section: Host
+  scoring:
+    dimension: availability
+    weight: 1.0
+- schema_version: 1.0
+  rule_id: VSL-NET-016
+  rule_name: ESXi management and storage switch uplinks
+  category: network
+  object_type: HostSystem
+  risk_level: P3
+  health_impact: attention
+  confidence_level: high
+  enabled: true
+  rule_version: 1.1.0
+  applicable_versions: *vsphere_versions
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - service_uplink_issue_count
+  parameters: {}
+  condition:
+    type: safe_expression
+    fail_when: service_uplink_issue_count > 0
+    pass_when: service_uplink_issue_count == 0
+  severity_policy:
+    type: threshold
+    default_level: P3
+    rules:
+    - when: service_uplink_storage_issue == true
+      level: P2
+  evidence_schema:
+    current_value_path: service_uplink_issue_count
+    expected_value: 承载管理或存储流量的交换机至少配置 2 条物理上联
+    required_fields: *evidence_fields
+  report_fields:
+    title_zh: 主机交换机上联冗余不足
+    check_name_zh: 管理与存储网络上联冗余
+    finding_title_zh: 主机交换机上联冗余不足
+    plain_summary_zh: 核对承载管理或存储流量的交换机是否有至少 2 条物理上联。
+    failed_summary_zh: 承载管理或存储流量的交换机少于 2 条物理上联。
+    summary_zh: 承载管理或存储流量的交换机少于 2 条物理上联。
+    business_impact_zh: 唯一上联故障可能中断主机管理或存储访问。
+    technical_impact_zh: 唯一上联故障可能中断主机管理或存储访问。
+    consequence_zh: 唯一上联故障可能中断主机管理或存储访问。
+    remediation_zh: 按网络设计为承载管理或存储流量的交换机配置至少两条独立物理上联。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: low
+    maintenance_window_required: false
+    rollback_required: false
+    verification_method: rerun_rule
+    steps_zh:
+    - 确认管理和存储 VMkernel 接口所属交换机及物理网卡。
+    - 在维护窗口按网络设计补齐独立上联并验证链路切换。
+  references:
+  - title: Broadcom vSphere 接口文档
+    url: https://developer.broadcom.com/xapis/vsphere-web-services-api/latest/vim.host.VirtualNicManager.NetConfig.html
+  report:
+    section: Network
+  scoring:
+    dimension: availability
+    weight: 1.0
+- schema_version: 1.0
+  rule_id: VSL-CL-017
+  rule_name: HA active heartbeat datastores
+  category: cluster
+  object_type: ClusterComputeResource
+  risk_level: P3
+  health_impact: attention
+  confidence_level: high
+  enabled: true
+  rule_version: 1.0.0
+  applicable_versions: *vsphere_versions
+  data_source:
+    type: pyvmomi
+    source_domain: runtime
+    api_paths:
+    - ha_heartbeat_observed_count
+  parameters:
+    minimum_heartbeat_datastores:
+      type: number
+      default: 2
+      override_allowed: false
+  condition:
+    type: safe_expression
+    fail_when: ha_heartbeat_observed_count < minimum_heartbeat_datastores
+    pass_when: ha_heartbeat_observed_count >= minimum_heartbeat_datastores
+    not_applicable_when: ha_heartbeat_applicable == false
+  severity_policy:
+    type: fixed
+    default_level: P3
+    rules: []
+  evidence_schema:
+    current_value_path: ha_heartbeat_observed_count
+    expected_value: 至少 2 个心跳数据存储
+    required_fields: *evidence_fields
+  report_fields:
+    title_zh: HA 心跳数据存储不足
+    check_name_zh: HA 心跳数据存储
+    finding_title_zh: HA 心跳数据存储不足
+    plain_summary_zh: HA 实际使用的心跳数据存储少于建议数量。
+    failed_summary_zh: HA 实际使用的心跳数据存储少于建议数量。
+    summary_zh: HA 实际使用的心跳数据存储少于建议数量。
+    business_impact_zh: 管理网络异常时，HA 判断主机状态的独立途径减少。
+    technical_impact_zh: 管理网络异常时，HA 判断主机状态的独立途径减少。
+    consequence_zh: 管理网络异常时，HA 判断主机状态的独立途径减少。
+    remediation_zh: 核对共享数据存储的挂载和访问状态，确保 HA 能选到足够的心跳数据存储。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: low
+    maintenance_window_required: false
+    rollback_required: false
+    verification_method: rerun_rule
+    steps_zh:
+    - 在集群 HA 状态中核对当前使用的心跳数据存储。
+    - 排查共享存储连接和冗余，复核 HA 的选择结果。
+  references:
+  - title: Broadcom vSphere 接口文档
+    url: https://developer.broadcom.com/xapis/vsphere-web-services-api/latest/vim.cluster.DasAdvancedRuntimeInfo.html
+  report:
+    section: Cluster
+  scoring:
+    dimension: availability
+    weight: 1.0
+- schema_version: 1.0
+  rule_id: VSL-HOST-030
+  rule_name: Recent unplanned ESXi reboot
+  category: host
+  object_type: HostSystem
+  risk_level: P3
+  health_impact: attention
+  confidence_level: high
+  enabled: true
+  rule_version: 1.1.0
+  applicable_versions: *vsphere_versions
+  data_source:
+    type: pyvmomi
+    source_domain: runtime
+    api_paths:
+    - host_unplanned_restart_count
+  parameters: {}
+  condition:
+    type: safe_expression
+    fail_when: host_unplanned_restart_count > 0
+    pass_when: host_unplanned_restart_count == 0
+  severity_policy:
+    type: threshold
+    default_level: P3
+    rules:
+    - when: host_unplanned_restart_count >= 2
+      level: P2
+  evidence_schema:
+    current_value_path: host_unplanned_restart_count
+    expected_value: 近 7 天未发现已确认的非计划重启
+    required_fields: *evidence_fields
+  report_fields:
+    title_zh: ESXi 主机近期发生非计划重启
+    check_name_zh: ESXi 主机近期重启记录
+    finding_title_zh: ESXi 主机近期发生非计划重启
+    plain_summary_zh: 主机在近 7 天重新启动，且重启前后有异常停机证据。
+    failed_summary_zh: 主机在近 7 天重新启动，且重启前后有异常停机证据。
+    summary_zh: 主机在近 7 天重新启动，且重启前后有异常停机证据。
+    business_impact_zh: 非计划重启可能中断该主机承载的业务或降低集群冗余。
+    technical_impact_zh: 非计划重启可能中断该主机承载的业务或降低集群冗余。
+    consequence_zh: 非计划重启可能中断该主机承载的业务或降低集群冗余。
+    remediation_zh: 按启动时间检查电源、硬件和系统日志，确认重启原因。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: low
+    maintenance_window_required: false
+    rollback_required: false
+    verification_method: rerun_rule
+    steps_zh:
+    - 核对重启前后的系统事件、维护记录和硬件告警。
+    - 按确认原因安排修复并复核主机状态。
+  references:
+  - title: Broadcom vSphere 接口文档
+    url: https://developer.broadcom.com/xapis/vsphere-web-services-api/latest/vim.event.EventManager.html
+  report:
+    section: Host
+  scoring:
+    dimension: availability
+    weight: 1.0
+- schema_version: 1.0
+  rule_id: VSL-VC-017
+  rule_name: vCenter file backup
+  category: vcenter
+  object_type: vCenter
+  risk_level: P3
+  health_impact: attention
+  confidence_level: high
+  enabled: true
+  rule_version: 1.0.0
+  applicable_versions: *vsphere_versions
+  data_source:
+    type: vcenter_rest
+    source_domain: runtime
+    api_paths:
+    - vc_backup_state
+  parameters: {}
+  condition:
+    type: safe_expression
+    fail_when: vc_backup_state in ['unconfigured', 'failed', 'overdue']
+    pass_when: vc_backup_state == 'ok'
+  severity_policy:
+    type: threshold
+    default_level: P3
+    rules:
+    - when: vc_backup_state in ['failed', 'overdue']
+      level: P2
+  evidence_schema:
+    current_value_path: vc_backup_state
+    expected_value: 按计划成功生成近期备份
+    required_fields: *evidence_fields
+  report_fields:
+    title_zh: vCenter 文件备份需要关注
+    check_name_zh: vCenter 文件备份
+    finding_title_zh: vCenter 文件备份需要关注
+    plain_summary_zh: 自动文件备份未配置、最近任务失败或按计划应完成的备份已超过 7 天。
+    failed_summary_zh: 自动文件备份未配置、最近任务失败或按计划应完成的备份已超过 7 天。
+    summary_zh: 自动文件备份未配置、最近任务失败或按计划应完成的备份已超过 7 天。
+    business_impact_zh: 故障时可能缺少可用于恢复的近期备份。
+    technical_impact_zh: 故障时可能缺少可用于恢复的近期备份。
+    consequence_zh: 故障时可能缺少可用于恢复的近期备份。
+    remediation_zh: 核对自动备份计划、目标位置及近期备份任务状态。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: low
+    maintenance_window_required: false
+    rollback_required: false
+    verification_method: rerun_rule
+    steps_zh:
+    - 在 vCenter 管理界面核对备份计划与任务记录。
+    - 确认备份目标有足够空间及访问权限，并验证可恢复的备份。
+  references:
+  - title: Broadcom vSphere 接口文档
+    url: https://developer.broadcom.com/xapis/vsphere-automation-api/latest/api/appliance/recovery/backup/job/details/get/
+  report:
+    section: vCenter
+  scoring:
+    dimension: availability
+    weight: 1.0
+- schema_version: 1.0
+  rule_id: VSL-VC-018
+  rule_name: vCenter filesystem use
+  category: vcenter
+  object_type: vCenter
+  risk_level: P3
+  health_impact: attention
+  confidence_level: high
+  enabled: true
+  rule_version: 1.0.0
+  applicable_versions: *vsphere_versions
+  data_source:
+    type: vcenter_rest
+    source_domain: runtime
+    api_paths:
+    - vc_partition_max_used_percent
+  parameters:
+    partition_warning_percent:
+      type: number
+      default: 80
+      override_allowed: false
+    partition_critical_percent:
+      type: number
+      default: 90
+      override_allowed: false
+  condition:
+    type: safe_expression
+    fail_when: vc_partition_max_used_percent >= partition_warning_percent
+    pass_when: vc_partition_max_used_percent < partition_warning_percent
+  severity_policy:
+    type: threshold
+    default_level: P3
+    rules:
+    - when: vc_partition_max_used_percent >= partition_critical_percent
+      level: P2
+  evidence_schema:
+    current_value_path: vc_partition_max_used_percent
+    expected_value: 使用率低于 80%
+    required_fields: *evidence_fields
+  report_fields:
+    title_zh: vCenter 分区使用率过高
+    check_name_zh: vCenter 分区使用率
+    finding_title_zh: vCenter 分区使用率过高
+    plain_summary_zh: vCenter 的分区使用率达到预警值。
+    failed_summary_zh: vCenter 的分区使用率达到预警值。
+    summary_zh: vCenter 的分区使用率达到预警值。
+    business_impact_zh: 分区剩余空间不足时，日志写入、备份或服务运行可能受影响。
+    technical_impact_zh: 分区剩余空间不足时，日志写入、备份或服务运行可能受影响。
+    consequence_zh: 分区剩余空间不足时，日志写入、备份或服务运行可能受影响。
+    remediation_zh: 确认占用来源并根据分区用途释放或扩展空间。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: low
+    maintenance_window_required: false
+    rollback_required: false
+    verification_method: rerun_rule
+    steps_zh:
+    - 在 vCenter 管理界面核对异常分区和剩余空间。
+    - 确认清理或扩展方案后，在维护窗口处理并复测。
+  references:
+  - title: Broadcom vSphere 接口文档
+    url: https://developer.broadcom.com/xapis/vsphere-automation-api/latest/api/appliance/monitoring/query/get/
+  report:
+    section: vCenter
+  scoring:
+    dimension: availability
+    weight: 1.0
+- schema_version: 1.0
+  rule_id: VSL-VC-019
+  rule_name: vCenter automatic service state
+  category: vcenter
+  object_type: vCenter
+  risk_level: P2
+  health_impact: attention
+  confidence_level: high
+  enabled: true
+  rule_version: 1.0.0
+  applicable_versions: *vsphere_versions
+  data_source:
+    type: vcenter_rest
+    source_domain: runtime
+    api_paths:
+    - vc_auto_service_issue_count
+  parameters: {}
+  condition:
+    type: safe_expression
+    fail_when: vc_auto_service_issue_count > 0
+    pass_when: vc_auto_service_issue_count == 0
+  severity_policy:
+    type: fixed
+    default_level: P2
+    rules: []
+  evidence_schema:
+    current_value_path: vc_auto_service_issue_count
+    expected_value: 自动启动服务处于运行状态
+    required_fields: *evidence_fields
+  report_fields:
+    title_zh: vCenter 自动启动服务未运行
+    check_name_zh: vCenter 自动启动服务状态
+    finding_title_zh: vCenter 自动启动服务未运行
+    plain_summary_zh: 设置为自动启动的服务当前未处于运行状态。
+    failed_summary_zh: 设置为自动启动的服务当前未处于运行状态。
+    summary_zh: 设置为自动启动的服务当前未处于运行状态。
+    business_impact_zh: 管理、登录或备份等依赖该服务的功能可能不可用。
+    technical_impact_zh: 管理、登录或备份等依赖该服务的功能可能不可用。
+    consequence_zh: 管理、登录或备份等依赖该服务的功能可能不可用。
+    remediation_zh: 核对服务用途、依赖关系和停止原因。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: low
+    maintenance_window_required: false
+    rollback_required: false
+    verification_method: rerun_rule
+    steps_zh:
+    - 在 vCenter 管理界面查看涉及服务及依赖的状态。
+    - 确认维护计划和停止原因后恢复服务，并验证相关功能。
+  references:
+  - title: Broadcom vSphere 接口文档
+    url: https://developer.broadcom.com/xapis/vsphere-automation-api/latest/api/vcenter/services/get/
+  report:
+    section: vCenter
+  scoring:
+    dimension: availability
+    weight: 1.0
+- schema_version: 1.0
+  rule_id: VSL-VC-020
+  rule_name: vCenter sts certificate expiry
+  category: vcenter
+  object_type: vCenter
+  risk_level: P2
+  health_impact: attention
+  confidence_level: high
+  enabled: true
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 8.0 U3 及以上
+  data_source:
+    type: vcenter_rest
+    source_domain: certificate
+    api_paths:
+    - vc_sts_days_remaining
+  parameters:
+    certificate_warning_days:
+      type: number
+      default: 90
+      override_allowed: false
+    certificate_critical_days:
+      type: number
+      default: 30
+      override_allowed: false
+  condition:
+    type: safe_expression
+    fail_when: vc_sts_days_remaining <= certificate_warning_days
+    pass_when: vc_sts_days_remaining > certificate_warning_days
+    unavailable_when: vc_sts_complete != true and vc_sts_days_remaining > certificate_warning_days
+  severity_policy:
+    type: threshold
+    default_level: P2
+    rules:
+    - when: vc_sts_days_remaining <= certificate_critical_days
+      level: P1
+  evidence_schema:
+    current_value_path: vc_sts_days_remaining
+    expected_value: 有效期大于 90 天
+    required_fields: *evidence_fields
+  report_fields:
+    title_zh: vCenter STS 签名证书有效期需关注
+    check_name_zh: vCenter STS 签名证书有效期
+    finding_title_zh: vCenter STS 签名证书有效期需关注
+    plain_summary_zh: vCenter 的STS 签名证书剩余有效期达到预警值。
+    failed_summary_zh: vCenter 的STS 签名证书剩余有效期达到预警值。
+    summary_zh: vCenter 的STS 签名证书剩余有效期达到预警值。
+    business_impact_zh: 证书到期可能导致登录、令牌校验或组件互信失败。
+    technical_impact_zh: 证书到期可能导致登录、令牌校验或组件互信失败。
+    consequence_zh: 证书到期可能导致登录、令牌校验或组件互信失败。
+    remediation_zh: 复核证书链和依赖系统，按证书更换流程提前安排续期。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: low
+    maintenance_window_required: false
+    rollback_required: false
+    verification_method: rerun_rule
+    steps_zh:
+    - 核对STS 签名证书主体、签发者和到期日。
+    - 制定证书更换和回退计划，处理后验证认证及组件互信。
+  references:
+  - title: Broadcom vSphere 接口文档
+    url: https://developer.broadcom.com/xapis/vsphere-automation-api/latest/api/vcenter/certificate-management/vcenter/signing-certificate/get/
+  report:
+    section: vCenter
+  scoring:
+    dimension: availability
+    weight: 1.0
+- schema_version: 1.0
+  rule_id: VSL-VC-021
+  rule_name: vCenter trusted_root certificate expiry
+  category: vcenter
+  object_type: vCenter
+  risk_level: P2
+  health_impact: attention
+  confidence_level: high
+  enabled: true
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 8.0 U3 及以上
+  data_source:
+    type: vcenter_rest
+    source_domain: certificate
+    api_paths:
+    - vc_trusted_root_days_remaining
+  parameters:
+    certificate_warning_days:
+      type: number
+      default: 90
+      override_allowed: false
+    certificate_critical_days:
+      type: number
+      default: 30
+      override_allowed: false
+  condition:
+    type: safe_expression
+    fail_when: vc_trusted_root_days_remaining <= certificate_warning_days
+    pass_when: vc_trusted_root_days_remaining > certificate_warning_days
+    unavailable_when: vc_trusted_root_complete != true and vc_trusted_root_days_remaining > certificate_warning_days
+  severity_policy:
+    type: threshold
+    default_level: P2
+    rules:
+    - when: vc_trusted_root_days_remaining <= certificate_critical_days
+      level: P1
+  evidence_schema:
+    current_value_path: vc_trusted_root_days_remaining
+    expected_value: 有效期大于 90 天
+    required_fields: *evidence_fields
+  report_fields:
+    title_zh: vCenter 可信根证书有效期需关注
+    check_name_zh: vCenter 可信根证书有效期
+    finding_title_zh: vCenter 可信根证书有效期需关注
+    plain_summary_zh: vCenter 的可信根证书剩余有效期达到预警值。
+    failed_summary_zh: vCenter 的可信根证书剩余有效期达到预警值。
+    summary_zh: vCenter 的可信根证书剩余有效期达到预警值。
+    business_impact_zh: 证书到期可能导致登录、令牌校验或组件互信失败。
+    technical_impact_zh: 证书到期可能导致登录、令牌校验或组件互信失败。
+    consequence_zh: 证书到期可能导致登录、令牌校验或组件互信失败。
+    remediation_zh: 复核证书链和依赖系统，按证书更换流程提前安排续期。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: low
+    maintenance_window_required: false
+    rollback_required: false
+    verification_method: rerun_rule
+    steps_zh:
+    - 核对可信根证书主体、签发者和到期日。
+    - 制定证书更换和回退计划，处理后验证认证及组件互信。
+  references:
+  - title: Broadcom vSphere 接口文档
+    url: https://developer.broadcom.com/xapis/vsphere-automation-api/latest/api/vcenter/certificate-management/vcenter/trusted-root-chains/get/
+  report:
+    section: vCenter
+  scoring:
+    dimension: availability
+    weight: 1.0
+- schema_version: 1.0
+  rule_id: VSL-CL-018
+  rule_name: DRS placement rule compliance
+  category: cluster
+  object_type: ClusterComputeResource
+  risk_level: P3
+  health_impact: attention
+  confidence_level: high
+  enabled: true
+  rule_version: 1.0.0
+  applicable_versions: *vsphere_versions
+  data_source:
+    type: pyvmomi
+    source_domain: runtime
+    api_paths:
+    - drs_placement_issue_count
+  parameters: {}
+  condition:
+    type: safe_expression
+    fail_when: drs_placement_issue_count > 0
+    pass_when: drs_placement_issue_count == 0
+    not_applicable_when: drs_enabled == false
+  severity_policy:
+    type: fixed
+    default_level: P3
+    rules: []
+  evidence_schema:
+    current_value_path: drs_placement_issue_count
+    expected_value: 开机虚拟机满足启用的部署规则
+    required_fields: *evidence_fields
+  report_fields:
+    title_zh: 虚拟机部署未满足 DRS 规则
+    check_name_zh: DRS 规则的虚拟机部署
+    finding_title_zh: 虚拟机部署未满足 DRS 规则
+    plain_summary_zh: 开机虚拟机的当前主机位置与已启用的亲和、反亲和或主机组规则不一致。
+    failed_summary_zh: 开机虚拟机的当前主机位置与已启用的亲和、反亲和或主机组规则不一致。
+    summary_zh: 开机虚拟机的当前主机位置与已启用的亲和、反亲和或主机组规则不一致。
+    business_impact_zh: 业务副本可能集中于同一主机，或部署在超出业务约束的主机上。
+    technical_impact_zh: 业务副本可能集中于同一主机，或部署在超出业务约束的主机上。
+    consequence_zh: 业务副本可能集中于同一主机，或部署在超出业务约束的主机上。
+    remediation_zh: 核对规则适用对象、当前部署和迁移限制。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: low
+    maintenance_window_required: false
+    rollback_required: false
+    verification_method: rerun_rule
+    steps_zh:
+    - 确认涉及虚拟机及规则要求。
+    - 评估迁移条件与影响，再恢复符合要求的部署。
+  references:
+  - title: Broadcom vSphere 接口文档
+    url: https://developer.broadcom.com/xapis/vsphere-web-services-api/latest/vim.cluster.RuleInfo.html
+  report:
+    section: Cluster
+  scoring:
+    dimension: availability
+    weight: 1.0
+- schema_version: 1.0
+  rule_id: VSL-CL-019
+  rule_name: HA VM component protection
+  category: cluster
+  object_type: ClusterComputeResource
+  risk_level: P3
+  health_impact: attention
+  confidence_level: high
+  enabled: true
+  rule_version: 1.0.0
+  applicable_versions: *vsphere_versions
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - ha_vmcp_issue_count
+  parameters: {}
+  condition:
+    type: safe_expression
+    fail_when: ha_vmcp_issue_count > 0
+    pass_when: ha_vmcp_issue_count == 0
+    not_applicable_when: ha_vmcp_applicable == false
+  severity_policy:
+    type: fixed
+    default_level: P3
+    rules: []
+  evidence_schema:
+    current_value_path: ha_vmcp_issue_count
+    expected_value: 配置 APD 和 PDL 响应
+    required_fields: *evidence_fields
+  report_fields:
+    title_zh: 共享存储故障保护未开启
+    check_name_zh: 共享存储故障保护
+    finding_title_zh: 共享存储故障保护未开启
+    plain_summary_zh: 已启用 HA 且使用非 vSAN 共享存储的集群缺少一项或多项存储故障响应。
+    failed_summary_zh: 已启用 HA 且使用非 vSAN 共享存储的集群缺少一项或多项存储故障响应。
+    summary_zh: 已启用 HA 且使用非 vSAN 共享存储的集群缺少一项或多项存储故障响应。
+    business_impact_zh: 共享存储永久丢失或暂时不可访问时，虚拟机可能无法自动恢复。
+    technical_impact_zh: 共享存储永久丢失或暂时不可访问时，虚拟机可能无法自动恢复。
+    consequence_zh: 共享存储永久丢失或暂时不可访问时，虚拟机可能无法自动恢复。
+    remediation_zh: 评估共享存储故障场景，核对虚拟机组件保护及两类故障响应。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: low
+    maintenance_window_required: false
+    rollback_required: false
+    verification_method: rerun_rule
+    steps_zh:
+    - 核对集群 HA 的虚拟机组件保护和存储故障响应。
+    - 验证共享存储冗余并在维护窗口复核保护策略。
+  references:
+  - title: Broadcom vSphere 接口文档
+    url: https://developer.broadcom.com/xapis/vsphere-web-services-api/latest/vim.cluster.VmComponentProtectionSettings.html
+  report:
+    section: Cluster
+  scoring:
+    dimension: availability
+    weight: 1.0
+- schema_version: 1.0
+  rule_id: VSL-NET-017
+  rule_name: Distributed switch member status
+  category: network
+  object_type: vCenter
+  risk_level: P2
+  health_impact: attention
+  confidence_level: high
+  enabled: true
+  rule_version: 1.0.0
+  applicable_versions: *vsphere_versions
+  data_source:
+    type: pyvmomi
+    source_domain: runtime
+    api_paths:
+    - dvs_member_issue_count
+  parameters: {}
+  condition:
+    type: safe_expression
+    fail_when: dvs_member_issue_count > 0
+    pass_when: dvs_member_issue_count == 0
+  severity_policy:
+    type: fixed
+    default_level: P2
+    rules: []
+  evidence_schema:
+    current_value_path: dvs_member_issue_count
+    expected_value: 成员主机连接且配置同步
+    required_fields: *evidence_fields
+  report_fields:
+    title_zh: 分布式交换机成员主机状态异常
+    check_name_zh: 分布式交换机成员主机状态
+    finding_title_zh: 分布式交换机成员主机状态异常
+    plain_summary_zh: 交换机成员主机处于断开、告警或配置不同步状态。
+    failed_summary_zh: 交换机成员主机处于断开、告警或配置不同步状态。
+    summary_zh: 交换机成员主机处于断开、告警或配置不同步状态。
+    business_impact_zh: 虚拟机或主机的网络配置可能未正确下发。
+    technical_impact_zh: 虚拟机或主机的网络配置可能未正确下发。
+    consequence_zh: 虚拟机或主机的网络配置可能未正确下发。
+    remediation_zh: 核对异常成员的管理连接和交换机配置同步状态。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: low
+    maintenance_window_required: false
+    rollback_required: false
+    verification_method: rerun_rule
+    steps_zh:
+    - 确认受影响交换机、主机及上联。
+    - 排查连接或配置同步问题，复核成员状态。
+  references:
+  - title: Broadcom vSphere 接口文档
+    url: https://developer.broadcom.com/xapis/vsphere-web-services-api/latest/vim.dvs.HostMember.RuntimeInfo.html
+  report:
+    section: Network
+  scoring:
+    dimension: availability
+    weight: 1.0
+- schema_version: 1.0
+  rule_id: VSL-NET-018
+  rule_name: Distributed switch stored health results
+  category: network
+  object_type: vCenter
+  risk_level: P3
+  health_impact: attention
+  confidence_level: high
+  enabled: true
+  rule_version: 1.0.0
+  applicable_versions: *vsphere_versions
+  data_source:
+    type: pyvmomi
+    source_domain: runtime
+    api_paths:
+    - dvs_health_issue_count
+  parameters: {}
+  condition:
+    type: safe_expression
+    fail_when: dvs_health_issue_count > 0
+    pass_when: dvs_health_issue_count == 0
+    not_applicable_when: dvs_health_applicable == false
+  severity_policy:
+    type: fixed
+    default_level: P3
+    rules: []
+  evidence_schema:
+    current_value_path: dvs_health_issue_count
+    expected_value: 启用的健康检查未发现不匹配
+    required_fields: *evidence_fields
+  report_fields:
+    title_zh: 分布式交换机健康检查发现配置不匹配
+    check_name_zh: 分布式交换机健康检查结果
+    finding_title_zh: 分布式交换机健康检查发现配置不匹配
+    plain_summary_zh: 已开启的健康检查发现 VLAN、MTU 或网卡绑定配置不一致。
+    failed_summary_zh: 已开启的健康检查发现 VLAN、MTU 或网卡绑定配置不一致。
+    summary_zh: 已开启的健康检查发现 VLAN、MTU 或网卡绑定配置不一致。
+    business_impact_zh: 部分端口组可能出现通信中断或间歇性丢包。
+    technical_impact_zh: 部分端口组可能出现通信中断或间歇性丢包。
+    consequence_zh: 部分端口组可能出现通信中断或间歇性丢包。
+    remediation_zh: 对照虚拟和物理交换机配置核对受影响的上联和端口组。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: low
+    maintenance_window_required: false
+    rollback_required: false
+    verification_method: rerun_rule
+    steps_zh:
+    - 核对报告中的主机、端口组、VLAN 和 MTU。
+    - 对照物理交换机配置确认一致性，复核健康检查结果。
+  references:
+  - title: Broadcom vSphere 接口文档
+    url: https://developer.broadcom.com/xapis/vsphere-web-services-api/latest/vim.dvs.HostMember.HealthCheckResult.html
+  report:
+    section: Network
+  scoring:
+    dimension: availability
+    weight: 1.0
+- schema_version: 1.0
+  rule_id: VSL-VM-025
+  rule_name: Guest disk free space
+  category: vm
+  object_type: VirtualMachine
+  risk_level: P3
+  health_impact: attention
+  confidence_level: high
+  enabled: true
+  rule_version: 1.0.0
+  applicable_versions: *vsphere_versions
+  data_source:
+    type: pyvmomi
+    source_domain: runtime
+    api_paths:
+    - guest_disk_min_free_percent
+  parameters:
+    guest_disk_warning_percent:
+      type: number
+      default: 10
+      override_allowed: false
+    guest_disk_critical_percent:
+      type: number
+      default: 5
+      override_allowed: false
+  condition:
+    type: safe_expression
+    fail_when: guest_disk_min_free_percent < guest_disk_warning_percent
+    pass_when: guest_disk_min_free_percent >= guest_disk_warning_percent
+    not_applicable_when: guest_disk_applicable == false or is_template == true or is_system_vm == true or power_state in ['poweredOff', 'suspended']
+  severity_policy:
+    type: threshold
+    default_level: P3
+    rules:
+    - when: guest_disk_min_free_percent < guest_disk_critical_percent
+      level: P2
+  evidence_schema:
+    current_value_path: guest_disk_min_free_percent
+    expected_value: 剩余空间至少 10%
+    required_fields: *evidence_fields
+  report_fields:
+    title_zh: 虚拟机内磁盘剩余空间不足
+    check_name_zh: 虚拟机内磁盘剩余空间
+    finding_title_zh: 虚拟机内磁盘剩余空间不足
+    plain_summary_zh: 开机虚拟机中，容量至少为 2 GB 的分区剩余空间低于预警值。
+    failed_summary_zh: 开机虚拟机中，容量至少为 2 GB 的分区剩余空间低于预警值。
+    summary_zh: 开机虚拟机中，容量至少为 2 GB 的分区剩余空间低于预警值。
+    business_impact_zh: 分区空间耗尽可能导致应用写入失败或服务异常。
+    technical_impact_zh: 分区空间耗尽可能导致应用写入失败或服务异常。
+    consequence_zh: 分区空间耗尽可能导致应用写入失败或服务异常。
+    remediation_zh: 核对分区占用和增长趋势，安排清理或扩容。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: low
+    maintenance_window_required: false
+    rollback_required: false
+    verification_method: rerun_rule
+    steps_zh:
+    - 确认受影响分区的容量与剩余空间。
+    - 评估清理或扩容影响，处理后复核可用空间。
+  references:
+  - title: Broadcom vSphere 接口文档
+    url: https://developer.broadcom.com/xapis/vsphere-web-services-api/latest/vim.vm.GuestInfo.DiskInfo.html
+  report:
+    section: Virtual Machine
+  scoring:
+    dimension: availability
+    weight: 1.0

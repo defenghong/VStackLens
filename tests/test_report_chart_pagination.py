@@ -1,5 +1,5 @@
 from pathlib import Path
-import json,subprocess
+import json,subprocess,shutil
 import pytest
 
 
@@ -21,6 +21,7 @@ def test_three_row_minimum_and_short_remainder_in_rendered_charts(count,tmp_path
     template=package_resource_path('reports','templates','customer-document.typ').read_text('utf8').split('// Cover has only approved decision facts')[0]
     template+='\n#let cases=json("chart-cases.json")\n#v(80mm)\n#grid(columns:(1fr,1fr),gutter:4mm,..cases.map(graph))\n'
     (tmp_path/'document.typ').write_text(template,'utf8')
+    shutil.copy2(package_resource_path('reports','templates','report-style.typ'),tmp_path/'report-style.typ')
     (tmp_path/'document.json').write_text(json.dumps(payload,ensure_ascii=False),'utf8')
     (tmp_path/'chart-cases.json').write_text(json.dumps(charts,ensure_ascii=False),'utf8')
     output=tmp_path/'charts.pdf';engine=PdfReportEngine()

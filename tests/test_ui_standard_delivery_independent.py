@@ -21,6 +21,7 @@ from vstacklens.application.inspection_service import InspectionService, Inspect
 from vstacklens.db.connection import connect, init_db
 from vstacklens.db.repositories import ensure_default_scope, insert_run, insert_report, update_run
 from vstacklens.desktop.app import MainWindow, InspectionWorker, configure_chinese_font
+from qt_refresh_utils import wait_for_exit
 
 
 CASES = (
@@ -183,12 +184,14 @@ class IndependentDeliveryAudit:
         assert any(e['signal'] == ('failed' if scenario == 'cancelled' else 'completed') for e in self.events)
 
     def close(self):
-        self.window._begin_exit(); self.settle()
+        self.window._begin_exit(); wait_for_exit(self.window, self.app); self.settle()
         assert self.window._exit_ready and not self.window._active_workers()
 
 
 @pytest.fixture
 def independent_delivery(tmp_path, qt_application_lifetime, monkeypatch):
+    monkeypatch.setenv('LOCALAPPDATA', str(tmp_path / 'local'))
+    monkeypatch.setenv('APPDATA', str(tmp_path / 'roaming'))
     audit = IndependentDeliveryAudit(tmp_path, qt_application_lifetime, monkeypatch)
     yield audit
     audit.close()

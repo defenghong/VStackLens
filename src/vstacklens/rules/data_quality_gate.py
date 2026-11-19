@@ -36,6 +36,11 @@ class DataQualityGate:
                 or target.properties.get("host_license_is_evaluation") != state.get("is_evaluation")
             ):
                 return DataQuality.MISSING
+            if rule.object_type == "vCenter" and any(
+                key in target.properties and target.properties[key] != state.get(field)
+                for key, field in (("license_assigned", "assigned"), ("license_is_evaluation", "is_evaluation"))
+            ):
+                return DataQuality.MISSING
             if isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 999999:
                 from vstacklens.collection.license_state import verified_state
                 state = verified_state(target.properties, rule.object_type == "HostSystem", target.object_key)

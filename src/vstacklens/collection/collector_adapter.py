@@ -9,3 +9,4 @@ from vstacklens.core.context import RunContext
 class CollectorAdapter(Protocol):
     def collect(self, context: RunContext, plan: CollectionPlan) -> dict:
         ...
+

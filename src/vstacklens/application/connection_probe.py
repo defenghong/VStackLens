@@ -35,6 +35,119 @@ class ProbeResult:
         return {"status": self.status, "message": self.message, "detail": self.detail}
 
 
+def _exception_chain(error: BaseException) -> list[BaseException]:
+    result, seen = [], set()
+    current = error
+    while isinstance(current, BaseException) and id(current) not in seen:
+        result.append(current)
+        seen.add(id(current))
+        current = current.__cause__ or current.__context__
+    return result
+
+
+def redact_diagnostic_credentials(value: Any, *secrets: str) -> str:
+    """Preserve technical exception wording while removing credential values."""
+    from vstacklens.application.artifact_safety import redact_credentials
+    return redact_credentials(value, *secrets)
+
+
+def classify_connection_failure(error: BaseException, host: str = '', port: int = 443,
+                                *, secrets: tuple[str, ...] = ()) -> dict[str, Any]:
+    """Classify and redact connection failures without additional probes."""
+    from vstacklens.application.artifact_safety import sanitize_text
+    chain = _exception_chain(error)
+    raw = ' | '.join(f'{type(item).__name__}: {item}' for item in chain)
+    lower = raw.casefold()
+    names = {type(item).__name__.casefold() for item in chain}
+    if any(isinstance(item, socket.gaierror) for item in chain) or any(word in lower for word in
+            ('getaddrinfo', 'name or service not known', 'nodename nor servname', 'no such host')):
+        category = 'dns_failure'
+        message = '无法解析填写的 vCenter 名称。'
+        actions = ['检查名称拼写、DNS 配置及本机能否解析该名称。']
+    elif ('nopermission' in names or 'nopermission' in lower or 'permission denied' in lower
+          or '403 forbidden' in lower or isinstance(error, PermissionError)):
+        category = 'permission_denied'
+        message = '账号权限不足，无法访问 vCenter 所需接口。'
+        actions = ['请管理员核对该账号的 vCenter 角色及目标对象的访问权限。']
+    elif ('invalidlogin' in names or 'invalidlogin' in lower or 'incorrect user name or password' in lower
+          or 'invalid credentials' in lower or '401 unauthorized' in lower):
+        category = 'invalid_login'
+        message = 'vCenter 用户名或密码不正确。'
+        actions = ['核对用户名、身份源和密码，并检查账号是否被锁定。']
+    elif any(isinstance(item, ssl.SSLError) for item in chain) or any(word in lower for word in
+            ('tls handshake', 'ssl handshake', 'wrong version number', 'unsupported protocol')):
+        category = 'tls_handshake_failed'
+        message = '与 vCenter 建立加密连接失败。'
+        actions = [f'确认填写的端口是 vCenter 的 HTTPS 端口（默认 443，当前 {port}）。',
+                   '确认本机到 vCenter 之间没有代理或安全设备拦截。']
+    elif (any(isinstance(item, (TimeoutError, ConnectionError)) for item in chain)
+          or any(word in lower for word in ('10060', '10061', 'timed out', 'timeout', 'connection refused', '连接超时', '连接被拒绝'))):
+        category = 'port_unreachable'
+        message = '连接 vCenter 超时或 API 端口不可达。'
+        actions = [f'确认本机能够访问 vCenter 的 {port} 端口。', '检查 vCenter 服务和网络访问策略。']
+    elif ('parseerror' in names or any(word in lower for word in ('sdk', '503', '502', 'service unavailable',
+            'unexpected response', 'expaterror', 'xml parse', 'invalid xml', 'unexpected end of file'))):
+        category = 'sdk_unavailable'
+        message = 'vCenter SDK 接口不可用或返回了非预期内容。'
+        actions = ['确认 vCenter 的 SDK 服务正在运行，并检查 https://<地址>/sdk 是否可访问。']
+    else:
+        category = 'other'
+        message = '连接 vCenter 未成功，请查看详细异常。'
+        actions = ['核对地址和连接条件，必要时请管理员查看诊断信息。']
+    result: dict[str, Any] = {'category': category, 'message': message, 'suggested_actions': actions,
+        'exception_type': type(error).__name__, 'detail': redact_diagnostic_credentials(raw, *secrets),
+        'address': sanitize_text(host, *secrets, max_chars=None), 'port': port, 'port_number': port}
+    def clean(value, key=''):
+        if isinstance(value, dict):
+            return {name: clean(item, name) for name, item in value.items()}
+        if isinstance(value, list):
+            return [clean(item) for item in value]
+        if isinstance(value, str) and key in {'detail', 'exception_type'}:
+            return redact_diagnostic_credentials(value, *secrets)
+        return sanitize_text(value, *secrets, max_chars=None) if isinstance(value, str) else value
+    return clean(result)
+
+
+def display_connection_diagnostic(diagnostic: dict[str, Any]) -> dict[str, Any]:
+    """Present legacy certificate failures under the current connection policy."""
+    if not str(diagnostic.get('category') or '').startswith('certificate_'):
+        return diagnostic
+    display = dict(diagnostic)
+    display.update(category='tls_handshake_failed', message='与 vCenter 建立加密连接失败。',
+                   suggested_actions=['确认填写的端口是 vCenter 的 HTTPS 端口（默认 443）。',
+                                      '确认本机到 vCenter 之间没有代理或安全设备拦截。'],
+                   detail='历史连接失败，请重新测试连接。')
+    return display
+
+
+def format_connection_diagnostic(diagnostic: dict[str, Any]) -> str:
+    """Format already-sanitized diagnosis for the UI, clipboard and report."""
+    diagnostic = display_connection_diagnostic(diagnostic)
+    lines = [str(diagnostic.get('message') or '连接未成功。')]
+    lines.extend(f'建议：{action}' for action in diagnostic.get('suggested_actions', []) if action)
+    port_number = diagnostic.get('port_number')
+    if not isinstance(port_number, int):
+        port_number = diagnostic.get('port') if isinstance(diagnostic.get('port'), int) else 443
+    lines.append(f"目标：{diagnostic.get('address') or '未记录'}:{port_number}")
+    port = diagnostic.get('port_probe') or {}
+    if port:
+        lines.append(f"端口检测：{port.get('message') or port.get('status') or '未记录'}")
+        if port.get('detail'):
+            lines.append('端口详情：' + str(port['detail']))
+    lines.append('技术详情：' + str(diagnostic.get('detail') or '未记录'))
+    from vstacklens.reports.customer_names import hide_rule_ids
+    return hide_rule_ids('\n'.join(lines))
+
+
+def log_connection_failure(diagnostic: dict[str, Any]) -> None:
+    from vstacklens.application.logging_config import get_logger
+    get_logger(__name__).warning(
+        'vCenter connection failed address=%s port=%s category=%s exception=%s detail=%s',
+        diagnostic.get('address', ''), diagnostic.get('port', 443), diagnostic.get('category', 'other'),
+        diagnostic.get('exception_type', ''), diagnostic.get('detail', ''),
+    )
+
+
 def normalize_vcenter_address(value: str, default_port: int = 443) -> VCenterEndpoint:
     text = str(value or "").strip()
     if not text:
@@ -48,19 +161,8 @@ def normalize_vcenter_address(value: str, default_port: int = 443) -> VCenterEnd
 
 
 def friendly_connection_error(error: Any) -> str:
-    text = str(error or "")
-    lower = text.lower()
-    if "10060" in text or "timed out" in lower or "timeout" in lower:
-        return "连接 vCenter 超时。请确认当前电脑可以访问 vCenter API，或联系管理员确认 vCenter API 服务可用。"
-    if "10061" in text or "connection refused" in lower:
-        return "vCenter API 端口无响应。请确认 vCenter 服务已启动，且当前电脑到 vCenter 的 443 端口未被防火墙拦截。"
-    if isinstance(error, ssl.SSLCertVerificationError) or "certificate_verify_failed" in lower or "certificate verify failed" in lower or ("ssl" in lower and "certificate" in lower):
-        return "vCenter 证书校验未通过，连接已停止。请确认服务证书和受信任证书链后重新连接。"
-    if "401" in text or "403" in text or "unauthorized" in lower or "forbidden" in lower or "login" in lower or "password" in lower:
-        return "用户名或密码错误，或该账号没有 vCenter API 访问权限。"
-    if "name or service not known" in lower or "getaddrinfo" in lower or "nodename" in lower:
-        return "无法解析 vCenter 地址。请确认输入的是正确的 IP 或主机名。"
-    return "已尝试连接 vCenter，但 vSphere SDK 接口无响应。浏览器首页可访问不代表巡检 API 可用。"
+    exc = error if isinstance(error, BaseException) else RuntimeError(str(error or ''))
+    return classify_connection_failure(exc)['message']
 
 
 def redact_sensitive(value: Any, *secrets: str) -> str:

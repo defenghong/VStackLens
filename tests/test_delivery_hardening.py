@@ -103,9 +103,9 @@ def test_default_factory_injects_backend(monkeypatch, tmp_path):
 
 def test_report_print_restores_interactive_state(tmp_path):
     p=render_upgrade_compat_html({"metadata":{},"device_results":[],"server_results":[]},tmp_path/"report")
-    script=(p.parent/"assets/report.js").read_text(encoding="utf-8")
+    script=p.read_text(encoding="utf-8")
     assert "beforeprint" in script and "afterprint" in script
-    assert "rows.forEach(r=>r.hidden=false)" in script
+    assert 'd.open = true' in script and 'd.open = false' in script
 
 
 def test_explicit_attributed_range_includes_intermediate_pair():
@@ -234,10 +234,10 @@ def test_powercli_child_is_terminated_on_resource_guard(monkeypatch, tmp_path):
     assert state["communicate_calls"] == 2
 
 def test_print_and_xss_payload_preserved_as_text(tmp_path):
-    payload={"metadata":{"report_title":"<script>alert(99)</script>"},"server_results":[],"device_results":[]}
+    payload={"metadata":{"customer_name":"<script>alert(99)</script>"},"server_results":[],"device_results":[]}
     text=render_upgrade_compat_html(payload,tmp_path/"xss").read_text(encoding="utf-8")
     assert '<script>alert(99)</script>' not in text
-    assert '&lt;script&gt;alert(99)&lt;/script&gt;' in text
+    assert '\\u003cscript\\u003ealert(99)' in text
 
 
 def test_pnic_order_cannot_assign_driver_to_unrelated_pci_device():

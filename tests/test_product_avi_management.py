@@ -7,7 +7,7 @@ import pytest
 
 import test_product_avi as fixtures
 from vstacklens.products import avi
-from vstacklens.products.management_scope import alarm_lifecycle_of, module_scope
+from vstacklens.products.management_scope import MANAGEMENT_SCOPE_ID, PRODUCT_SCOPE_ID, alarm_lifecycle_of, module_scope
 from vstacklens.products.model import SessionCredential
 from vstacklens.products.transport import CollectionError, Route
 
@@ -52,7 +52,7 @@ def manager_run(data=None, **kwargs):
         transport = ControllerOnlyTransport(payload, routes, **kwargs)
         created.append(transport)
         return transport
-    module = avi.collect_avi(fixtures.target(), SessionCredential("offline-user", "OFFLINE-MANAGER-ONLY-KEY"), transport_factory=factory, cancel_requested=kwargs.get("cancel_requested"))
+    module = avi.collect_avi(fixtures.target(), SessionCredential("offline-user", "OFFLINE-MANAGER-ONLY-KEY"), transport_factory=factory, inspection_scope=MANAGEMENT_SCOPE_ID, cancel_requested=kwargs.get("cancel_requested"))
     return module, created[0]
 
 
@@ -60,7 +60,7 @@ def check(module, cid):
     return next(c for c in module["checks"] if c["check_id"] == cid)
 
 
-def test_default_controller_acquires_no_business_api_or_placeholder():
+def test_explicit_controller_scope_acquires_no_business_api_or_placeholder():
     data = fixtures.business_data()
     data["health_monitors"] = [{"uuid": "business-monitor", "name": "business"}]
     data["se_groups"] = [{"uuid": "business-se-group"}]
@@ -71,6 +71,27 @@ def test_default_controller_acquires_no_business_api_or_placeholder():
     assert not any(c["check_id"].startswith(tuple("AVI-C" + str(n) for n in range(2, 10))) for c in module["checks"])
     assert not any(o["object_type"] in {"service_engine", "service_engine_group", "virtual_service", "pool", "health_monitor", "ssl_profile"} for o in module["inventory"])
     assert not any("pool." in f or "virtualservice." in f for f in module["coverage"]["reference_scope"]["relationship_fields"])
+    assert module["verified_pass_count"] == 0
+
+
+def test_default_product_scope_reads_selected_data_plane_without_other_catalogs():
+    transport = fixtures.FakeTransport(fixtures.business_data())
+    allowed = set()
+
+    def factory(target, credential, routes, **kwargs):
+        allowed.update(routes)
+        return transport
+
+    module = avi.collect_avi(fixtures.target(), SessionCredential("offline", "offline"),
+                             transport_factory=factory)
+    assert module_scope(module).scope_id == PRODUCT_SCOPE_ID
+    assert transport.calls[0] == ("POST", "/login")
+    assert transport.calls[-1] == ("POST", "/logout")
+    assert all(call[0] == "GET" and call[1] in allowed for call in transport.calls[1:-1])
+    requested = {call[1] for call in transport.calls[1:-1]}
+    assert {"ses", "virtual_services", "pools", "local_license"} <= requested
+    assert not requested & {"certificates", "health_monitors", "ssl_profiles", "cloud_status", "vs_metrics"}
+    assert any(c["check_id"].startswith("AVI-C4:") for c in module["checks"])
     assert module["verified_pass_count"] == 0
 
 
@@ -93,10 +114,13 @@ def test_native_alert_lifecycle_preserves_state_level_and_event_time(native, lif
         alert["state"] = native
     data["alerts"] = [alert]
     module, _ = manager_run(data)
-    record = module["native_alerts"][0]
-    assert record["lifecycle"] == lifecycle == alarm_lifecycle_of("avi", record)
-    assert record.get("state") == native and record["level"] == "ALERT_HIGH" and record["timestamp"] == 1700000000
-    assert record["collected_at"]
+    if lifecycle == "cleared":
+        assert module["native_alerts"] == []
+    else:
+        record, = module["native_alerts"]
+        assert record["lifecycle"] == lifecycle == alarm_lifecycle_of("avi", record)
+        assert record.get("state") == native and record["level"] == "ALERT_HIGH" and record["timestamp"] == 1700000000
+        assert record["collected_at"]
     assert check(module, "AVI-A4")["status"] == status
     assert check(module, "AVI-A4")["values"]["cleared_count_in_collected"] == (1 if lifecycle == "cleared" else 0)
 
@@ -107,7 +131,7 @@ def test_mixed_alerts_only_active_counts_as_current_and_unknown_not_cleared():
     module, _ = manager_run(data)
     values = check(module, "AVI-A4")["values"]
     assert values["active_count_in_collected"] == values["cleared_count_in_collected"] == values["unknown_state_count"] == 1
-    assert {a["state"] for a in module["native_alerts"]} == {"ALERT_STATE_ON", "ALERT_STATE_OFF", "OTHER"}
+    assert {a["state"] for a in module["native_alerts"]} == {"ALERT_STATE_ON", "OTHER"}
 
 
 def test_permission_and_cancellation_keep_scope_and_do_not_fall_back_to_business():
@@ -115,14 +139,14 @@ def test_permission_and_cancellation_keep_scope_and_do_not_fall_back_to_business
     assert check(module, "AVI-A4")["status"] == "permission_denied"
     assert "system" in transport.attempted and not set(transport.attempted) & BUSINESS_ROUTES
     module, transport = manager_run(cancel_requested=lambda: True)
-    assert transport.closed and not transport.attempted
+    assert transport.closed and not transport.calls
     assert all(c["status"] == "cancelled" for c in module["checks"])
     assert module_scope(module).scope_id == "management-v1"
 
 
 def test_authentication_failure_retains_only_management_diagnostics():
     module, transport = manager_run(auth_error=CollectionError("authentication", "offline authentication rejected", http_status=401, stage="login"))
-    assert not transport.attempted and transport.closed
+    assert transport.calls == [("POST", "/login")] and transport.closed
     assert check(module, "AVI-LOGIN")["status"] == "collection_failed"
     assert module_scope(module).scope_id == "management-v1"
     assert not any(c["status"] in {"normal", "not_deployed"} for c in module["checks"])
@@ -269,3 +293,4 @@ def test_unknown_single_series_object_is_not_promoted_to_valid_samples():
     values = check(module, "AVI-A3")["values"]
     assert values["metrics"] == []
     assert values["metric_response_evidence"][0]["classification"] == "unverified_series_shape"
+

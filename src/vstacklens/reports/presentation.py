@@ -35,6 +35,7 @@ def _recorded_summary(rows: list[dict[str, Any]], *, available: bool | None = No
 def customer_check_statistics(report, context=None) -> dict[str, Any]:
     """One approved P1–P3 execution count for every customer renderer."""
     from vstacklens.reports.customer_caliber import approved_result_projection, DENIED_RULES, rule_grade
+    from vstacklens.reports.customer_names import customer_issue_name
     projection = approved_result_projection(report, context)
     rows = projection.get('object_results') or []
     available = (projection.get('source') or {}).get('records_available', bool(rows))
@@ -53,7 +54,7 @@ def customer_check_statistics(report, context=None) -> dict[str, Any]:
             'levels': {key: 0 for key in ('P1', 'P2', 'P3')},
         })
         rule_bucket = by_rule.setdefault(rule_id, {
-            'rule_id': rule_id, 'rule_name': str(row.get('check_name') or row.get('rule_name') or rule_id),
+            'rule_id': rule_id, 'rule_name': customer_issue_name(rule_id, row.get('check_name') or row.get('rule_name')),
             'object_type': kind, 'total': 0, 'passed': 0, 'failed': 0,
             'levels': {key: 0 for key in ('P1', 'P2', 'P3')},
         })
@@ -275,6 +276,7 @@ def risk_group_sort_key(item: dict[str, Any]) -> tuple[int, int, int, str]:
 
 
 def build_risk_group_summary(findings: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    from vstacklens.reports.customer_names import customer_issue_name
     grouped: dict[tuple[str, str], dict[str, Any]] = {}
     samples: dict[tuple[str, str], list[str]] = defaultdict(list)
     for item in findings:
@@ -283,7 +285,7 @@ def build_risk_group_summary(findings: list[dict[str, Any]]) -> list[dict[str, A
             grouped[key] = {
                 "risk_level": item.get("risk_level", ""),
                 "rule_id": item.get("rule_id", ""),
-                "title": item.get("title") or item.get("rule_name") or item.get("rule_id", ""),
+                "title": customer_issue_name(item.get("rule_id"), item.get("title") or item.get("rule_name")),
                 "category": item.get("category", ""),
                 "module_name": item.get("module_name") or rule_category_label(item.get("category")),
                 "object_type": item.get("object_type", ""),

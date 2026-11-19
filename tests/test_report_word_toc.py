@@ -69,6 +69,29 @@ def test_identity_read_failure_is_not_reported_as_an_exited_word(monkeypatch):
     assert not word_toc._cleanup_owned({'owned':True,'pid':8181,'creation_filetime':99})
 
 
+def test_native_metadata_preserves_namespace_of_date_type(tmp_path,monkeypatch):
+    from zipfile import ZipFile
+    from lxml import etree
+    path=document(tmp_path)
+    monkeypatch.setenv('VSTACKLENS_WORD_TOC_MODE','auto')
+    monkeypatch.setattr(word_toc,'word_executable',lambda:Path('WINWORD.EXE'))
+    monkeypatch.setattr(word_toc,'_cleanup_owned',lambda _state:True)
+    def run(command,**kwargs):
+        Path(command[command.index('-StatePath')+1]).write_text(json.dumps({'owned':True,'status':'updated'}),'utf-8')
+        return SimpleNamespace(returncode=0)
+    monkeypatch.setattr(word_toc.subprocess,'run',run)
+    result=word_toc.update_word_toc(path)
+    assert result['mode']=='native_word'
+    with ZipFile(path) as archive:
+        metadata=etree.fromstring(archive.read('docProps/core.xml'))
+    for element in metadata:
+        type_name=element.get('{http://www.w3.org/2001/XMLSchema-instance}type')
+        if type_name:
+            prefix,local=type_name.split(':')
+            assert element.nsmap[prefix]=='http://purl.org/dc/terms/' and local=='W3CDTF'
+    assert all(e.text=='VStackLens' for e in metadata if etree.QName(e).localname in {'creator','lastModifiedBy'})
+
+
 @pytest.mark.skipif(os.environ.get('VSTACKLENS_RUN_WORD_NATIVE')!='1',reason='Native Word is an explicit separate integration test')
 def test_native_word_toc_updates_in_private_process_and_exits(tmp_path,monkeypatch):
     if word_toc.word_executable() is None:pytest.skip('Microsoft Word not installed')

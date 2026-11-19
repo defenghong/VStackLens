@@ -3,8 +3,9 @@ from __future__ import annotations
 import re
 import zipfile
 import xml.etree.ElementTree as ET
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
+from vstacklens.collection import tls_policy
 
 
 @dataclass(slots=True, repr=False)
@@ -13,7 +14,7 @@ class VCenterConnectionInfo:
     username: str
     password: str
     port: int = 443
-    ssl_verify: bool = False
+    ssl_verify: bool = field(default_factory=tls_policy.verify_peer_certificate)
 
 
 @dataclass(slots=True, repr=False)
@@ -25,7 +26,7 @@ class EsxiHostConnectionInfo:
     username: str
     password: str
     port: int = 443
-    ssl_verify: bool = False
+    ssl_verify: bool = field(default_factory=tls_policy.verify_peer_certificate)
 
 
 def load_vcenter_connection_from_workbook(path: Path) -> VCenterConnectionInfo:

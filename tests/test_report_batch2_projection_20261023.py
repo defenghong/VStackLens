@@ -84,7 +84,7 @@ def test_projection_is_a_pure_copy_including_saved_rules_and_unavailable_templat
     projected = approved_result_projection(source)
     assert source.__dict__ == before
     assert projected["version"] == APPROVED_PROJECTION_VERSION
-    assert len(projected["changes"]) == 9  # Five template records and four disabled-feature records.
+    assert len(projected["changes"]) == 10  # Five templates, four disabled features, one product reservation.
     for original, revised in zip(source.caliber_inputs["object_results"], projected["object_results"]):
         assert original["evidence"] == revised["evidence"]
         assert original["risk_level"] == revised["risk_level"]
@@ -95,14 +95,15 @@ def test_projection_is_a_pure_copy_including_saved_rules_and_unavailable_templat
     assert approved_result_projection(source)["object_results"][1]["evidence"] == before["caliber_inputs"]["object_results"][1]["evidence"]
 
 
-def test_only_explicit_template_identity_and_four_approved_cluster_rules_change():
+def test_approved_templates_product_resources_and_disabled_cluster_rules_change():
     source = report()
     source.asset_inventory["details"]["VirtualMachine"][1]["object_name"] = "looks-like-a-template-tpl"
     projected = approved_result_projection(source)
-    for rule, key in (("VSL-VM-023", "normal"), ("VSL-VM-010", "nsx-manager"),
+    for rule, key in (("VSL-VM-023", "normal"),
                       ("VSL-VM-023", "vcls"), ("VSL-CL-001", "off"), ("VSL-CL-003", "off")):
         assert by_identity(projected["object_results"], rule, key)["result_status"] == "failed"
     assert by_identity(projected["object_results"], "VSL-CL-002", "on")["result_status"] == "passed"
+    assert by_identity(projected["object_results"], "VSL-VM-010", "nsx-manager")["result_status"] == "not_applicable"
     assert by_identity(projected["object_results"], "VSL-CL-009", "on")["result_status"] == "passed"
     check = next(item for item in projected["rule_checklist"] if item["rule_id"] == "VSL-CL-002")
     assert check["passed"] == check["not_applicable"] == 1 and check["failed"] == 0
@@ -153,6 +154,12 @@ def test_existing_na_is_not_a_change_and_returned_checklist_is_independent():
 
 def test_projection_and_ensure_report_never_consult_current_rules_or_threshold_evaluator(monkeypatch):
     source = report()
+    # Customer name translations are independent of captured judgment policies.
+    from vstacklens.reports.customer_names import customer_issue_name
+    from vstacklens.reports.customer_caliber import yaml_rules
+    yaml_rules()
+    for row in source.appendix['rule_checklist']:
+        customer_issue_name(row['rule_id'], row['rule_name'])
 
     def forbidden(*args, **kwargs):
         raise AssertionError("The frozen approved projection must not evaluate today's rules")
@@ -182,10 +189,7 @@ def test_report_local_caliber_cache_is_stable_then_invalidates_on_source_change(
 
 
 def test_no_applicability_change_reuses_the_saved_caliber_and_empty_inputs_do_not_fall_back():
-    source = report()
-    source.asset_inventory["details"]["VirtualMachine"][0]["properties"]["is_template"] = False
-    off = source.asset_inventory["details"]["ClusterComputeResource"][0]["properties"]
-    off.update(ha_enabled=True, drs_enabled=True)
+    source = unchanged_report()
     original = source.customer_caliber
     first = ensure_report(source)
     assert first is original  # Captured rows authenticate this unchanged historical conclusion.
@@ -203,6 +207,8 @@ def unchanged_report():
     source.asset_inventory["details"]["VirtualMachine"][0]["properties"]["is_template"] = False
     source.asset_inventory["details"]["ClusterComputeResource"][0]["properties"].update(
         ha_enabled=True, drs_enabled=True)
+    # This fixture must have no approved applicability changes, including product roles.
+    source.asset_inventory['details']['VirtualMachine'][2]['properties']['product_role'] = 'business_application'
     return source
 
 

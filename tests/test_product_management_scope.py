@@ -65,7 +65,7 @@ def test_unknown_or_mismatched_marker_is_not_silently_treated_as_history(marker)
 
 @pytest.mark.parametrize('product,state,expected', [
     ('nsx', 'OPEN', 'active'), ('nsx', 'ACKNOWLEDGED', 'active'), ('nsx', 'RESOLVED', 'cleared'),
-    ('nsx', 'SUPPRESSED', 'unknown'), ('nsx', None, 'unknown'), ('nsx', 'new-native-enum', 'unknown'),
+    ('nsx', 'SUPPRESSED', 'active'), ('nsx', None, 'unknown'), ('nsx', 'new-native-enum', 'unknown'),
     ('avi', 'ALERT_STATE_ON', 'active'), ('avi', 'ALERT_STATE_OFF', 'cleared'),
     ('avi', 'new-native-enum', 'unknown'), ('avi', None, 'unknown'),
 ])

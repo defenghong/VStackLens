@@ -20,3 +20,4 @@ class RuleExecutionContext:
     run: RunContext
     inventory: Any
     rules: list[Any]
+

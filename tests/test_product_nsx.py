@@ -148,13 +148,17 @@ def test_basepath_parameter_refs_and_template_names():
 
 
 @pytest.mark.parametrize("bad", ["not-json", {"swagger": "2.0", "paths": []}, {"swagger": "2.0", "paths": {}, "basePath": "https://other.invalid"}])
-def test_invalid_spec_is_parse_failure_and_never_operational_calls(bad):
+def test_invalid_spec_falls_back_to_reviewed_gets_and_keeps_error(bad):
     fake = FakeTransport()
     fake.data["manager_spec"] = bad
     result, fake = run(fake)
-    assert not any(key == "node" for key, _, _ in fake.calls)
-    assert check(result, "version")["status"] == "collection_failed"
+    assert check(result, "version")["status"] == "normal"
+    assert check(result, "dns")["status"] == "normal"
+    assert all(key in ROUTES for key, _, _ in fake.calls)
     assert any(row["kind"] == "invalid_response" for row in result["errors"])
+    spec = result["coverage"]["interface_specifications"][0]
+    assert spec["read"] is False and spec["fallback"] == "built_in_read_routes"
+    assert "程序内已核对" in check(result, "version")["sources"][0]["note"]
 
 
 def test_missing_route_is_unsupported_without_guessing_dns_or_any_alternative():
@@ -176,7 +180,7 @@ def test_unknown_alarm_and_interface_and_missing_resource_fields_never_normal():
     for key in ("alarms", "interfaces", "resources"):
         assert check(result, key)["status"] == "insufficient_data"
     assert result["native_alerts"][0]["severity"] == "MEDIUM"
-    assert "P2" not in json.dumps(result)
+    assert not check(result, 'alarms')['risk_assessment']['findings']
     assert "test-runtime-password" not in json.dumps(result)
 
 
@@ -207,13 +211,15 @@ def test_authentication_failure_and_cancellation_stop_new_network_calls():
     assert all(row["status"] == "cancelled" for row in cancelled["checks"])
 
 
-def test_non423_version_stops_after_identity_read_and_keeps_actual_version():
+def test_new_version_keeps_identity_and_uses_verified_routes():
     fake = FakeTransport()
     fake.data["node"]["product_version"] = "4.3.0"
     result, fake = run(fake)
     assert result["version"] == "4.3.0"
-    assert check(result, "version")["status"] == "attention"
-    assert [row[0] for row in fake.calls] == ["manager_spec", "policy_spec", "node"]
+    assert check(result, "version")["status"] == "insufficient_data"  # no build in the fixture
+    assert check(result, "dns")["status"] == "normal"
+    assert check(result, "version")["risk_assessment"]["state"] == "insufficient"
+    assert all(key in ROUTES for key, _, _ in fake.calls)
 
 
 def test_backup_success_missing_is_insufficient_and_components_not_conflated():
@@ -299,7 +305,7 @@ def test_cluster_bound_certificate_and_duplicate_license_text_are_sanitized():
     assert "RAW-PRIVATE-SECRET" not in json.dumps(result)
 
 
-@pytest.mark.parametrize("kind,status", [("timeout", "collection_failed"), ("unsupported", "unsupported"), ("invalid_response", "collection_failed")])
+@pytest.mark.parametrize("kind,status", [("timeout", "collection_failed"), ("unsupported", "insufficient_data"), ("invalid_response", "collection_failed")])
 def test_each_collection_failure_has_its_own_kind_and_does_not_hide_other_data(kind, status):
     result, _ = run(FakeTransport(failures={"licenses": CollectionError(kind, "离线注入故障。", stage="license_read")}))
     assert check(result, "licenses")["status"] == status
@@ -327,7 +333,7 @@ def test_offline_replay_marks_checks_and_spec_evidence_is_inside_coverage():
     assert result["verified_pass_count"] == 0
 
 
-def test_large_spec_download_budget_is_route_local_and_skips_reference_original_failure():
+def test_large_spec_download_budget_is_route_local_and_fallback_preserves_failure():
     assert ROUTES["manager_spec"].timeout_seconds == 45
     assert ROUTES["policy_spec"].timeout_seconds == 45
     assert all(route.timeout_seconds is None for key, route in ROUTES.items() if not key.endswith("_spec"))
@@ -336,16 +342,17 @@ def test_large_spec_download_budget_is_route_local_and_skips_reference_original_
         "policy_spec": CollectionError("timeout", "Response exceeded total budget", stage="body_download", http_status=200),
     })
     result, fake = run(fake)
-    assert [call[0] for call in fake.calls] == ["manager_spec", "policy_spec"]
+    assert [call[0] for call in fake.calls[:2]] == ["manager_spec", "policy_spec"]
+    assert all(key in ROUTES for key, _, _ in fake.calls)
+    assert check(result, "dns")["status"] == "normal"
     assert len(result["errors"]) == 2
     for spec in result["coverage"]["interface_specifications"]:
         error = spec["errors"][0]
         assert (error["kind"], error["stage"], error["http_status"]) == ("timeout", "body_download", 200)
+        assert spec["read"] is False and spec["fallback"] == "built_in_read_routes"
     row = check(result, "version")
-    assert row["status"] == "collection_failed"
-    assert row["errors"][0]["stage"] == "specification_dependency"
-    assert row["errors"][0]["request_attempted"] is False
-    assert not row["sources"][0]["attempted"]
+    assert row["status"] == "normal" and row["sources"][0]["attempted"] is True
+    assert "程序内已核对" in row["sources"][0]["note"]
 
 
 def test_same_leaf_certificate_is_one_validity_fact_with_both_bindings_preserved():

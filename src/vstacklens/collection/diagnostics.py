@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import re
 import socket
 import ssl
 import traceback
@@ -38,14 +37,10 @@ def permission_failure(detail: Any) -> bool:
 
 
 def exception_details(exc: Exception, *, secrets: tuple[str, ...] = (), context: str = "") -> dict[str, Any]:
+    from vstacklens.application.artifact_safety import redact_credentials
+
     def redact(value: str) -> str:
-        for secret in sorted((item for item in secrets if item), key=len, reverse=True):
-            value = re.sub(re.escape(secret), "[REDACTED]", value, flags=re.IGNORECASE)
-        value = re.sub(r"(?i)\bauthorization[\"']?\s*[:=]\s*[\"']?(?:basic|bearer)\s+[^\s,\"';]+", "authorization=[REDACTED]", value)
-        value = re.sub(r"(?i)(https?://)[^\s/:]+:[^\s@]+@", r"\1[REDACTED]@", value)
-        value = re.sub(r"(?i)\bBearer\s+[^\s,'\";]+", "Bearer [REDACTED]", value)
-        value = re.sub(r"(?i)([\"']?\b(?:password|passwd|pwd|token|api[_-]?key|secret|cookie|authorization)\b[\"']?\s*[:=]\s*)(?:[\"'][^\"']*[\"']|[^\s,;\n]+)", r"\1[REDACTED]", value)
-        return value
+        return redact_credentials(value, *secrets)
 
     return {
         "context": redact(context),

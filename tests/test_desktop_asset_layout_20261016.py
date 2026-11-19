@@ -13,6 +13,7 @@ from vstacklens.desktop.widgets import RowSeparatorDelegate
 class AssetPage(QWidget,Layout3a2Mixin):
     def __init__(self,records):
         super().__init__()
+        self._asset_records=records
         self._asset_items=[SimpleNamespace(object_type=r["object_type"],object_type_label={"HostSystem":"ESXi","VirtualMachine":"VM"}[r["object_type"]],object_name=r["object_name"],location=r["path"],detail="已记录资产",run_id="run-isolated") for r in records]
         self.page=self._asset_center_page();QVBoxLayout(self).addWidget(self.page)
         self.resize(1020,600);self._populate_asset_table();self.show()
@@ -30,11 +31,9 @@ class AssetPage(QWidget,Layout3a2Mixin):
 
 
 def asset_page(monkeypatch,*,count=80):
-    import vstacklens.desktop.layout3a2 as module
     app=QApplication.instance() or QApplication([])
     records=[{"object_type":"HostSystem","object_name":f"host-{i:03d}-long-name","path":f"cluster-{79-i:03d}/host-{i:03d}","properties":{"cluster_name":"cluster","connection_state":"connected","host_version":"8.0","vm_count":1}} for i in range(count)]
     records.append({"object_type":"VirtualMachine","object_name":"vm-off","path":"cluster/vm","properties":{"host_name":"host-000-long-name","power_state":"poweredOff"}})
-    monkeypatch.setattr(module,"inventory",lambda *_:records)
     window=AssetPage(records);app.processEvents()
     return app,window
 
@@ -102,10 +101,8 @@ def test_empty_and_no_match_hide_stale_detail(monkeypatch):
 
 
 def test_duplicate_names_keep_record_state_and_existing_stable_id(monkeypatch):
-    import vstacklens.desktop.layout3a2 as module
     app=QApplication.instance() or QApplication([])
     records=[{"object_type":"VirtualMachine","object_key":"vm-101","object_name":"shared-name","path":"z-cluster/shared-name","properties":{"power_state":"poweredOn"}},{"object_type":"VirtualMachine","object_key":"vm-102","object_name":"shared-name","path":"a-cluster/shared-name","properties":{"power_state":"poweredOff"}}]
-    monkeypatch.setattr(module,"inventory",lambda *_:records)
     window=AssetPage(records)
     try:
         window._select_asset_category("VM");app.processEvents()

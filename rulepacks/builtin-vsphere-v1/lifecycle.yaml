@@ -1,0 +1,36 @@
+# 日期为对应主版本的生命周期，技术指导日期仅作参考。
+# 7.0 的技术指导适用 VMware 原有合约约定，判定统一使用一般支持结束日期。
+matrix: https://support.broadcom.com/group/ecx/productlifecycle
+products:
+  vCenter: &vsphere
+    "6.0":
+      general_support_end: "2020-03-12"
+      technical_guidance_end: "2022-03-12"
+      sources:
+      - https://knowledge.broadcom.com/external/article/318892
+    "6.5": &legacy
+      general_support_end: "2022-10-15"
+      technical_guidance_end: "2023-11-15"
+      sources:
+      - https://knowledge.broadcom.com/external/article/326984
+      - https://blogs.vmware.com/cloudprovider/2023/05/upgrade-now-vsphere-6-5-and-6-7-are-ending-technical-guidance-in-november.html
+    "6.7": *legacy
+    "7.0":
+      general_support_end: "2025-10-02"
+      technical_guidance_end: "2027-04-02"
+      sources:
+      - https://knowledge.broadcom.com/external/article/415405
+      - https://ftpdocs.broadcom.com/cadocs/0/contentimages/Product_EOTG_Dates.pdf
+    "8.0":
+      general_support_end: "2027-10-11"
+      technical_guidance_end: "2029-10-11"
+      sources:
+      - https://knowledge.broadcom.com/external/article/459135
+      - https://ftpdocs.broadcom.com/cadocs/0/contentimages/Product_EOTG_Dates.pdf
+    "9.0":
+      general_support_end: "2027-09-17"
+      technical_guidance_end: null
+      sources:
+      - https://blogs.vmware.com/cloud-foundation/2026/10/13/customer-favorite-capabilities-accelerating-your-path-to-vcf-9-1-1/
+      - https://knowledge.broadcom.com/external/article/410435
+  ESXi: *vsphere

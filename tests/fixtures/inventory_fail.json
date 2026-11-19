@@ -8,6 +8,7 @@
       "properties": {
         "connected": true,
         "version": "6.7.0",
+        "lifecycle_collection_date": "2026-06-04",
         "build_current": false,
         "red_alarm_count": 2,
         "active_red_alarms": [
@@ -172,6 +173,19 @@
           1500,
           9000
         ],
+        "vmkernel_consistency_issue_count": 1,
+        "vmkernel_vsan_mismatch": false,
+        "vmkernel_consistency_issues": [
+          {
+            "network": "Management Network",
+            "dimension": "mtu",
+            "vsan": false,
+            "observations": [
+              {"host": "esxi-01.lab.local", "device": "vmk0", "value": 1500},
+              {"host": "esxi-02.lab.local", "device": "vmk0", "value": 9000}
+            ]
+          }
+        ],
         "vmotion_vmk_count": 0,
         "vmkernel_adapters": [
           {
@@ -237,14 +251,28 @@
         "affected_switches": [],
         "affected_uplinks": [],
         "vmkernel_mtu_values": [
+          9000,
           1500
+        ],
+        "vmkernel_consistency_issue_count": 1,
+        "vmkernel_vsan_mismatch": false,
+        "vmkernel_consistency_issues": [
+          {
+            "network": "Management Network",
+            "dimension": "mtu",
+            "vsan": false,
+            "observations": [
+              {"host": "esxi-01.lab.local", "device": "vmk0", "value": 1500},
+              {"host": "esxi-02.lab.local", "device": "vmk0", "value": 9000}
+            ]
+          }
         ],
         "vmotion_vmk_count": 1,
         "vmkernel_adapters": [
           {
             "device": "vmk0",
             "portgroup": "Management Network",
-            "mtu": 1500
+            "mtu": 9000
           },
           {
             "device": "vmk1",
@@ -285,6 +313,7 @@
         "attached_host_count": 0,
         "datastore_multipath_applicable": true,
         "datastore_multipath_issue_count": 1,
+        "datastore_paths_degraded": true,
         "datastore_active_path_count": 1,
         "datastore_total_path_count": 2,
         "datastore_path_issue_detail": [

@@ -7,7 +7,7 @@ from typing import Any
 from vstacklens.deep.contracts import DeepDataset, DeepRuleDefinition, ThresholdRegistry
 from vstacklens.deep.policies import default_threshold_registry
 
-ANALYZER_REVISION = "vstacklens-deep-analysis/2.0-stage1"
+ANALYZER_REVISION = "vstacklens-deep-analysis/2.9-graded-observation-windows"
 
 
 def fingerprint(payload: Any) -> str:

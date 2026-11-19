@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections import Counter
 from typing import Any
 
 from vstacklens.core.context import RunContext
@@ -14,6 +15,7 @@ from vstacklens.rules.data_quality_gate import DataQualityGate
 from vstacklens.rules.parameters import RuleParameterResolver
 from vstacklens.rules.plugins import HclCompatibilityPlugin, PluginRegistry, ServerCompatibilityPlugin, VsanCompatibilityPlugin
 from vstacklens.rules.severity_policy import SeverityPolicyEngine
+from vstacklens.rules.plugins.vsphere_lifecycle import VsphereLifecyclePlugin, esxi_version_groups
 
 
 class RuleExecutor:
@@ -28,20 +30,33 @@ class RuleExecutor:
             self.plugins.register(HclCompatibilityPlugin.name, HclCompatibilityPlugin(hcl_store))
             self.plugins.register(VsanCompatibilityPlugin.name, VsanCompatibilityPlugin(hcl_store))
             self.plugins.register(ServerCompatibilityPlugin.name, ServerCompatibilityPlugin(hcl_store))
+            self.plugins.register(VsphereLifecyclePlugin.name, VsphereLifecyclePlugin())
 
     def execute(self, run: RunContext, inventory: CanonicalInventory, rules: list[RuleDefinition]) -> list[dict[str, Any]]:
+        from vstacklens.inventory.vm_roles import nsx_manager_asset_keys, resource_role_evidence
+        vms = [obj.model_dump() for obj in inventory.by_type('VirtualMachine')]
+        managers = nsx_manager_asset_keys(vms)
+        identities = Counter(row['object_key'] for row in vms)
+        resource_roles = {row['object_key']: role for row in vms
+                          if identities[row['object_key']] == 1 and (role := resource_role_evidence(row, managers))}
         results: list[dict[str, Any]] = []
         for rule in rules:
-            for target in inventory.by_type(rule.object_type):
-                results.append(self._execute_one(run, rule, target))
+            targets = inventory.by_type(rule.object_type)
+            if rule.condition.plugin_name == VsphereLifecyclePlugin.name and rule.object_type == "HostSystem":
+                targets = esxi_version_groups(targets)
+            for target in targets:
+                results.append(self._execute_one(run, rule, target, resource_roles=resource_roles))
         return results
 
-    def _execute_one(self, run: RunContext, rule: RuleDefinition, target: CanonicalObject) -> dict[str, Any]:
+    def _execute_one(self, run: RunContext, rule: RuleDefinition, target: CanonicalObject, *, resource_roles=None) -> dict[str, Any]:
         now = utc_now_iso()
         parameters = self.parameters.resolve(rule)
         ctx = dict(target.properties)
         ctx.update(parameters)
         ctx["object"] = target.properties
+        from vstacklens.inventory.vm_roles import RESOURCE_RULE_IDS
+        product_scope = (resource_roles or {}).get(target.object_key) if rule.rule_id in RESOURCE_RULE_IDS else None
+        ctx['_product_resource_exempt'] = bool(product_scope)
         try:
             data_quality = self.data_quality.evaluate(rule, target)
             if self._not_applicable(rule, target, ctx):
@@ -49,9 +64,8 @@ class RuleExecutor:
                 risk_level = None
                 data_quality = DataQuality.COMPLETE
             elif self._confirmed_unassigned_license(rule, target):
-                # The existing HOST-023 predicate and first severity clause are
-                # already conclusive for a verified unassigned host. Expiry is
-                # inapplicable; preserve None rather than inventing zero days.
+                # A verified unassigned entity has no expiry to evaluate.
+                # The first severity clause uses the bound assignment evidence.
                 status = RuleResultStatus.FAILED
                 risk_level = self.severity.resolve(rule, ctx).value
             elif data_quality in {DataQuality.MISSING, DataQuality.PERMISSION_DENIED, DataQuality.API_ERROR, DataQuality.UNSUPPORTED_VERSION}:
@@ -95,6 +109,8 @@ class RuleExecutor:
             current_value = self._resolve_current_value(rule, target)
             expected_value = rule.evidence_schema.get("expected_value")
             evidence = self.evidence.build(run, rule, target, current_value, expected_value, data_quality, parameters)
+            if product_scope:
+                evidence['applicability'] = {'policy': 'product-resource-applicability/1', **product_scope}
             error_message = "Neither fail_when nor pass_when matched" if status == RuleResultStatus.ERROR else None
         except Exception as exc:  # noqa: BLE001 - M1 stores rule errors as rule_results
             status = RuleResultStatus.ERROR
@@ -130,11 +146,16 @@ class RuleExecutor:
 
     @staticmethod
     def _confirmed_unassigned_license(rule: RuleDefinition, target: CanonicalObject) -> bool:
-        if rule.rule_id != "VSL-HOST-023":
+        if rule.rule_id not in {"VSL-HOST-023", "VSL-VC-006"}:
+            return False
+        host = rule.rule_id == "VSL-HOST-023"
+        if host and target.properties.get("connection_state") != "connected":
             return False
         from vstacklens.collection.license_state import verified_state
-        state = verified_state(target.properties, True, target.object_key)
-        return state.get("query_status") == "success" and state.get("assignment_status") == "unassigned" and state.get("assigned") is False
+        state = verified_state(target.properties, host, target.object_key)
+        assigned_key = "host_license_assigned" if host else "license_assigned"
+        return (target.properties.get(assigned_key) is False and state.get("query_status") == "success"
+                and state.get("assignment_status") == "unassigned" and state.get("assigned") is False)
 
     def _resolve_current_value(self, rule: RuleDefinition, target: CanonicalObject) -> Any:
         path = rule.evidence_schema.get("current_value_path")
@@ -143,10 +164,12 @@ class RuleExecutor:
         return target.properties.get(str(path))
 
     def _not_applicable(self, rule: RuleDefinition, target: CanonicalObject, ctx: dict[str, Any]) -> bool:
+        if target.object_type == 'VirtualMachine' and ctx.get('_product_resource_exempt') is True:
+            return True
         if rule.condition.not_applicable_when and self.expression.evaluate(rule.condition.not_applicable_when, ctx):
             return True
         if rule.object_type != "VirtualMachine":
             return False
         if rule.data_source.source_domain != "performance":
             return False
-        return target.properties.get("power_state") != "poweredOn"
+        return target.properties.get("power_state") not in (None, "", "poweredOn")

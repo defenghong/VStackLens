@@ -3,8 +3,9 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
-from typing import Any
+from typing import Any, Callable
 
+from vstacklens.db.inspection_scope import NON_DIAGNOSTIC_RUN, connection_path, run_scope
 from vstacklens.db.repositories import actionable_risk_total
 
 
@@ -57,6 +58,19 @@ class HistoryComparisonBuilder:
     桌面页面、HTML 报告和其它调用者都受同样约束。
     """
 
+    def __init__(
+        self,
+        *,
+        caliber_loader: Callable[[sqlite3.Connection, str], dict] | None = None,
+        summary_loader: Callable[[sqlite3.Connection, str], dict] | None = None,
+        environment_group=None,
+    ) -> None:
+        # A desktop refresh may already have reconstructed these exact runs for
+        # the overview. Other callers retain connection-local reconstruction.
+        self._caliber_loader = caliber_loader
+        self._summary_loader = summary_loader
+        self._environment_group = environment_group
+
     def build(
         self,
         conn: sqlite3.Connection,
@@ -64,6 +78,7 @@ class HistoryComparisonBuilder:
         comparison_run_id: str | None = None,
     ) -> dict[str, Any]:
         self._caliber_cache = {}
+        self._summary_cache = {}
         latest = self._latest_successful_run(conn)
         if latest is None:
             return self._empty(STATE_EMPTY, SUMMARY_EMPTY, [])
@@ -117,8 +132,8 @@ class HistoryComparisonBuilder:
                 baseline,
             )
 
-        first = self._caliber(conn, baseline["run_id"])
-        second = self._caliber(conn, comparison["run_id"])
+        first = self._summary(conn, baseline["run_id"])
+        second = self._summary(conn, comparison["run_id"])
         if first["state"] != "complete" or second["state"] != "complete":
             return self._non_comparable(conn, "legacy_caliber", "旧口径：当次证据不完整，不与新口径混合对比。", options, environment_label, comparison, baseline)
         baseline_risks = self._risk_counts(conn, baseline["run_id"])
@@ -238,7 +253,12 @@ class HistoryComparisonBuilder:
         """
         conditions = ["LOWER(r.run_status) IN ('success', 'completed')"]
         params: list[Any] = []
-        if vcenter_id is not None:
+        if self._environment_group is not None:
+            predicate, selected = run_scope(connection_path(conn), vcenter_id, self._environment_group)
+            conditions.append(predicate)
+            conditions.append(NON_DIAGNOSTIC_RUN)
+            params.extend(selected)
+        elif vcenter_id is not None:
             conditions.append("r.vcenter_id = ?")
             params.append(vcenter_id)
         if run_id is not None:
@@ -251,7 +271,7 @@ class HistoryComparisonBuilder:
             JOIN sites s ON s.site_id = r.site_id
             JOIN vcenters v ON v.vcenter_id = r.vcenter_id
             WHERE {' AND '.join(conditions)}
-            ORDER BY COALESCE(r.finished_at, r.updated_at, r.created_at) DESC
+            ORDER BY COALESCE(r.finished_at, r.updated_at, r.created_at) DESC, r.run_id DESC
         """
         if limit is not None:
             sql += f" LIMIT {int(limit)}"
@@ -301,51 +321,39 @@ class HistoryComparisonBuilder:
         risks = self._risk_counts(conn, row["run_id"])
         score = ""
         prefix = f"{time_text} · {environment}" if environment else time_text
-        caliber = self._caliber(conn, row["run_id"])
+        caliber = self._summary(conn, row["run_id"])
         if caliber["state"] != "complete":
             return f"{prefix} · 旧口径"
         return f"{prefix} · 问题类别 {caliber['problem_count']} · 去重对象 {caliber['affected_total']} · {caliber['health']['label']}"
 
     def _environment_label(self, row: sqlite3.Row) -> str:
+        if self._environment_group is not None:
+            return self._environment_group.display_name
         host = self._row_text(row, "vcenter_host")
         name = self._row_text(row, "vcenter_name")
         if host and name and name != host:
             return f"{host}（{name}）"
         return host or name or "未记录 vCenter 环境"
 
-    def _same_environment(
-        self,
-        conn: sqlite3.Connection,
-        left: sqlite3.Row,
-        right: sqlite3.Row,
-    ) -> bool:
-        """判断两条巡检是否属于同一个 vCenter 环境。
-
-        vCenter 地址变化但 instanceUuid 相同的候选情况只做记录，不在此处合并
-        vcenters 表（需要独立的迁移设计）。
-        """
-        if str(left["vcenter_id"] or "") != str(right["vcenter_id"] or ""):
+    def _same_environment(self, conn: sqlite3.Connection, left: sqlite3.Row, right: sqlite3.Row) -> bool:
+        """Only a validated browsing group may bridge archive IDs. Conflicting UUIDs never compare."""
+        group = self._environment_group
+        if group is None:
+            if str(left["vcenter_id"] or "") != str(right["vcenter_id"] or ""):
+                return False
+        elif not all(group.contains(row["run_id"]) and row["vcenter_id"] in group.member_ids for row in (left, right)):
             return False
-        left_uuid = self._instance_uuid(conn, left["run_id"])
-        right_uuid = self._instance_uuid(conn, right["run_id"])
-        if not self._is_instance_uuid(left_uuid) or not self._is_instance_uuid(right_uuid):
-            # 任一侧没有可靠的 instanceUuid 时，保留 vcenter_id 这一层边界。
-            return True
-        return left_uuid.lower() == right_uuid.lower()
-
-    def _instance_uuid(self, conn: sqlite3.Connection, run_id: str) -> str:
-        row = conn.execute(
+        rows = conn.execute(
             """
-            SELECT object_key
-            FROM inventory_objects
-            WHERE run_id = ? AND object_type = 'vCenter'
-              AND object_key IS NOT NULL AND TRIM(object_key) != ''
-            ORDER BY LENGTH(object_key) DESC, object_key
-            LIMIT 1
+            SELECT DISTINCT object_key FROM inventory_objects
+            WHERE run_id IN (?,?) AND object_type='vCenter' AND object_key IS NOT NULL
             """,
-            (run_id,),
-        ).fetchone()
-        return str(row["object_key"]).strip() if row else ""
+            (left["run_id"], right["run_id"]),
+        )
+        identities = {row[0].strip().lower() for row in rows if self._is_instance_uuid(row[0])}
+        if group is not None and self._is_instance_uuid(group.instance_uuid):
+            identities.add(group.instance_uuid.strip().lower())
+        return len(identities) <= 1
 
     def _is_instance_uuid(self, value: str) -> bool:
         return bool(INSTANCE_UUID_PATTERN.match(str(value or "").strip()))
@@ -371,13 +379,21 @@ class HistoryComparisonBuilder:
         from vstacklens.application.caliber_reader import load_connection
         cache = getattr(self, "_caliber_cache", {})
         if run_id not in cache:
-            cache[run_id] = load_connection(conn, run_id)
+            cache[run_id] = (self._caliber_loader(conn, run_id) if self._caliber_loader
+                             else load_connection(conn, run_id))
         self._caliber_cache = cache
         return cache[run_id]
 
     def _risk_counts(self, conn: sqlite3.Connection, run_id: str) -> dict[str, int]:
-        caliber = self._caliber(conn, run_id)
+        caliber = self._summary(conn, run_id)
         return {level: int(caliber["counts"].get(level, 0) or 0) for level in (*RISK_LEVELS, OPTIMIZATION_LEVEL)}
+
+    def _summary(self, conn: sqlite3.Connection, run_id: str) -> dict:
+        if self._summary_loader is None:
+            return self._caliber(conn, run_id)
+        if run_id not in self._summary_cache:
+            self._summary_cache[run_id] = self._summary_loader(conn, run_id)
+        return self._summary_cache[run_id]
 
     def _asset_counts(self, conn: sqlite3.Connection, run_id: str) -> dict[str, int]:
         rows = conn.execute(
@@ -410,10 +426,11 @@ class HistoryComparisonBuilder:
         return result
 
     def _risk_item(self, row: sqlite3.Row) -> dict[str, Any]:
+        from vstacklens.reports.customer_names import customer_issue_name
         definition = self._json(row["definition_json"] if "definition_json" in row.keys() else None)
         evidence = self._json(row["evidence_json"] if "evidence_json" in row.keys() else None)
         report_fields = definition.get("report_fields", {})
-        title = report_fields.get("finding_title_zh") or report_fields.get("title_zh") or row["rule_name"] or "未命名风险"
+        title = customer_issue_name(row["rule_id"], row["rule_name"])
         current = evidence.get("current_value_zh") or evidence.get("current_value") or row["observed_value"]
         expected = evidence.get("expected_value_zh") or evidence.get("expected_value") or row["expected_value"]
         return {

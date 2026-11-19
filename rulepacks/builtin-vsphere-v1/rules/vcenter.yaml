@@ -83,35 +83,40 @@ rules:
   - show_in_executed_matrix
 - schema_version: 1.0
   rule_id: VSL-VC-002
-  rule_name: vCenter 6.7 legacy version
+  rule_name: vCenter general support lifecycle
   category: vcenter
   object_type: vCenter
-  risk_level: P3
-  health_impact: none
+  risk_level: P2
+  health_impact: attention
   confidence_level: high
   enabled: true
-  rule_version: 1.0.0
+  rule_version: 1.2.0
   applicable_versions:
-  - vSphere 6.7 legacy
+  - vSphere 6.x
+  - vSphere 7.x
+  - vSphere 8.x
+  - vSphere 9.x
   data_source:
     type: pyvmomi
     source_domain: config
     api_paths:
     - version
+    - lifecycle_collection_date
     object_path: inventory.vcenters
     sampling:
       required: false
   condition:
-    type: safe_expression
-    fail_when: version starts_with '6.7'
-    pass_when: version not starts_with '6.7'
+    type: plugin
+    plugin_name: vsphere_lifecycle
   severity_policy:
-    type: fixed
+    type: threshold
     default_level: P3
-    rules: []
+    rules:
+    - when: lifecycle_expired == True
+      level: P2
   evidence_schema:
     current_value_path: version
-    expected_value: 7.x/8.x/9.x
+    expected_value: 一般支持剩余超过一年
     required_fields:
     - run_id
     - vcenter_id
@@ -124,16 +129,16 @@ rules:
     - data_quality
     - confidence_reason
   report_fields:
-    check_name_zh: vCenter 生命周期管理
-    finding_title_zh: vCenter 版本处于存量生命周期阶段
-    plain_summary_zh: 检查 vCenter 生命周期管理，确认配置或运行状态是否符合建议基线。
-    failed_summary_zh: 发现vCenter 版本处于存量生命周期阶段。
-    title_zh: vCenter 版本处于 6.7 存量阶段
-    summary_zh: 当前 vCenter 运行在 6.7 legacy 版本。
-    business_impact_zh: 生命周期和兼容性风险增加，后续扩容、升级和厂商支持可能受限。
-    technical_impact_zh: 新版本修复、硬件兼容性和安全补丁可能无法获得。
-    consequence_zh: 长期运行可能增加安全、稳定性和升级失败风险。
-    remediation_zh: 完成兼容性评估后规划升级路径。
+    check_name_zh: vCenter 一般支持期限
+    finding_title_zh: vCenter 版本支持期限需关注
+    plain_summary_zh: 按巡检采集日期核对一般支持结束日期。
+    failed_summary_zh: vCenter 一般支持已结束或将在一年内结束。
+    title_zh: vCenter 版本支持期限需关注
+    summary_zh: vCenter 一般支持已结束或将在一年内结束。
+    business_impact_zh: 后续扩容、升级和厂商支持可能受限。
+    technical_impact_zh: 一般支持结束后获取常规修复和安全补丁的能力可能受限。
+    consequence_zh: 长期运行可能增加安全和稳定性风险。
+    remediation_zh: 建议核对兼容性，规划升级到仍在一般支持期的版本。
   remediation:
     owner_role: virtualization_admin
     remediation_effort: high
@@ -142,11 +147,11 @@ rules:
     verification_method: manual_check
     steps_zh:
     - 核对 vCenter、ESXi、硬件和备份系统兼容性
-    - 升级前备份 VCSA 并确认回退方案
-    - 制定升级窗口和升级实施计划
+    - 确认维护窗口、备份及回退方案
+    - 制定并验证升级计划
   references:
-  - title: vCenter lifecycle
-    url: https://knowledge.broadcom.com/
+  - title: Broadcom 产品生命周期
+    url: https://support.broadcom.com/group/ecx/productlifecycle
   report:
     section: vCenter
     tags:
@@ -169,7 +174,7 @@ rules:
   health_impact: attention
   confidence_level: high
   enabled: true
-  rule_version: 1.0.0
+  rule_version: 1.1.0
   applicable_versions:
   - vSphere 6.7 legacy
   - vSphere 7.x
@@ -345,7 +350,7 @@ rules:
   health_impact: attention
   confidence_level: high
   enabled: true
-  rule_version: 1.0.0
+  rule_version: 1.1.0
   applicable_versions:
   - vSphere 6.7 legacy
   - vSphere 7.x
@@ -361,19 +366,23 @@ rules:
       required: false
   condition:
     type: safe_expression
-    fail_when: license_days_remaining <= 30
-    pass_when: license_days_remaining > 30
+    fail_when: license_assigned == false or license_is_evaluation == true or license_days_remaining <= 30
+    pass_when: license_is_evaluation != true and license_days_remaining > 30
   severity_policy:
     type: threshold
     default_level: P2
     rules:
-    - when: license_days_remaining <= 0
+    - when: license_assigned == false
       level: P1
+    - when: license_days_remaining < 0
+      level: P1
+    - when: license_is_evaluation == true
+      level: P2
     - when: license_days_remaining <= 30
       level: P2
   evidence_schema:
     current_value_path: license_days_remaining
-    expected_value: '> 30'
+    expected_value: 已分配正式授权，剩余有效期超过 30 天
     required_fields:
     - run_id
     - vcenter_id
@@ -387,11 +396,11 @@ rules:
     - confidence_reason
   report_fields:
     check_name_zh: vCenter License 状态
-    finding_title_zh: vCenter License 即将过期
+    finding_title_zh: vCenter 授权状态异常
     plain_summary_zh: 检查 vCenter License 状态，确认配置或运行状态是否符合建议基线。
-    failed_summary_zh: 发现vCenter License 即将过期。
-    title_zh: vCenter License 即将过期
-    summary_zh: License 已过期或接近过期。
+    failed_summary_zh: vCenter 授权未分配、处于评估版或剩余有效期不足。
+    title_zh: vCenter 授权状态异常
+    summary_zh: vCenter 授权未分配、处于评估版、已过期或将在 30 天内到期。
     business_impact_zh: 许可连续性和合规风险增加。
     technical_impact_zh: 部分功能、扩容或支持能力可能受到限制。
     consequence_zh: 可能引发授权合规、支持和功能可用性问题。
@@ -415,6 +424,88 @@ rules:
     - license
   scoring:
     dimension: compliance
+    weight: 1.0
+  implementation_status: implemented
+  execution_mode: default_enabled
+  scoring_eligible: true
+  report_visibility:
+  - show_in_rule_catalog
+  - show_in_executed_matrix
+- schema_version: 1.0
+  rule_id: VSL-VC-016
+  rule_name: vCenter active yellow alarms
+  category: vcenter
+  object_type: vCenter
+  risk_level: P3
+  health_impact: none
+  confidence_level: high
+  enabled: true
+  rule_version: 1.1.0
+  applicable_versions:
+  - vSphere 6.7 legacy
+  - vSphere 7.x
+  - vSphere 8.x
+  - vSphere 9.x
+  data_source:
+    type: pyvmomi
+    source_domain: alarm
+    api_paths:
+    - yellow_alarm_count
+    object_path: inventory.vcenters
+    sampling:
+      required: false
+  condition:
+    type: safe_expression
+    fail_when: yellow_alarm_count > 0
+    pass_when: yellow_alarm_count == 0
+  severity_policy:
+    type: fixed
+    default_level: P3
+    rules: []
+  evidence_schema:
+    current_value_path: yellow_alarm_count
+    expected_value: 0
+    required_fields:
+    - run_id
+    - vcenter_id
+    - object_key
+    - object_name
+    - object_path
+    - collected_at
+    - collector_version
+    - rule_version
+    - data_quality
+    - confidence_reason
+  report_fields:
+    check_name_zh: vCenter 黄色活动告警
+    finding_title_zh: vCenter 存在黄色活动告警
+    plain_summary_zh: 检查 vCenter 黄色活动告警，核对管理对象的配置或运行状态。
+    failed_summary_zh: vCenter 存在黄色活动告警。
+    title_zh: vCenter 存在黄色活动告警
+    summary_zh: vCenter 或其管理对象存在黄色活动告警。
+    business_impact_zh: 管理对象可能处于需要关注的状态。
+    technical_impact_zh: 黄色告警提示对象可能存在配置或运行风险。
+    consequence_zh: 持续告警可能影响受管对象的运行。
+    remediation_zh: 逐项检查告警根因，确认恢复后清理已解决告警。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: false
+    rollback_required: false
+    verification_method: manual_check
+    steps_zh:
+    - 在 vCenter 中查看黄色活动告警列表
+    - 定位告警关联对象和根因
+    - 完成修复后清理已恢复的告警
+  references:
+  - title: vSphere monitoring
+    url: https://techdocs.broadcom.com/
+  report:
+    section: vCenter
+    tags:
+    - alarm
+  scoring:
+    dimension: availability
     weight: 1.0
   implementation_status: implemented
   execution_mode: default_enabled

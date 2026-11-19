@@ -1,0 +1,310 @@
+# 知识规则表 v0 - 主机领域（代号 A 编写，2026-11-07）
+# KB-HOST-001 由已确认样例转写，判断和等级未改；其余为新增。
+
+- id: KB-HOST-001
+  title: ESXi 内存盘写满
+  domain: host
+  class: A
+  sources:
+    - event
+    - log:vobd
+  match:
+    event_ids:
+      - esx.problem.visorfs.ramdisk.full
+      - vob.visorfs.ramdisk.full
+    log_regex: 'ramdisk (?:''|\()(?P<object>[^'')]+)(?:''|\)) is full'
+    value_unit: count
+    health_checks: []
+    config: {}
+  group_by: host+object
+  still_present: recent
+  evaluator: presence
+  params: {}
+  levels:
+    - {level: P3, when: "object_name_in(['vsantraces', 'vsantraceFailover'])"}
+    - {level: P2, when: "count >= 1"}
+  exclude: []
+  meaning: ESXi 放在内存里的某个临时分区写满了，用到这个分区的系统服务写不进文件。
+  advice: 清理这个分区里的大文件，一般是残留的诊断包或跟踪文件；如果反复写满，查清是哪个第三方组件在持续写入。升级 ESXi 前必须先处理，否则升级可能失败。
+  kb: [412036, 326990, 395531]
+  versions: ""
+  fixed_in: ""
+  verified: true
+  note: log_regex 用来从事件消息或 vobd 行里取内存盘名（object）。样例写的是 tmp/root/var 等系统分区 P2、vsantraces 类 P3；这里把 vsantraces 以外的都按 P2（如 upgradescratch、etc），因为 KB 里这些写满都会导致升级失败或主机失联。
+  overlap: ""
+
+- id: KB-HOST-002
+  title: 系统数据分区空间不足或丢失
+  domain: host
+  class: A
+  sources:
+    - event
+    - log:vobd
+  match:
+    event_ids:
+      - esx.problem.osdata.partition.full
+      - vob.user.osdata.partition.full
+      - esx.problem.scratch.partition.full
+      - vob.user.scratch.partition.full
+      - esx.problem.osdata.path.notfound
+    log_regex: ""
+    value_unit: count
+    health_checks: []
+    config: {}
+  group_by: host
+  still_present: recent
+  evaluator: presence
+  params: {}
+  levels:
+    - {level: P2, when: "count >= 1"}
+  exclude: []
+  meaning: ESXi 用来放日志、跟踪文件和临时数据的系统数据分区剩余空间已经不到 5%，或者主机找不到配置好的这个分区。继续下去，日志写不进去，系统服务可能出错。
+  advice: 登录主机查看系统数据分区里占空间的文件（常见的是遗留的内存转储文件和诊断包）并清理；如果是分区找不到，检查承载它的本地盘或启动设备是否正常，必要时重新指定到可靠的本地盘上。
+  kb: [313162, 415804, 401080]
+  versions: ESXi 8.0（7.0 U3 有类似事件）
+  fixed_in: ""
+  verified: true
+  note: 标准巡检的容量检查只看数据存储，不覆盖系统数据分区；如果实际已覆盖，本条改为只补建议。
+  overlap: ""
+
+- id: KB-HOST-003
+  title: 系统数据分区放在不可靠设备上
+  domain: host
+  class: A
+  sources:
+    - event
+    - log:vobd
+  match:
+    event_ids:
+      - esx.problem.scratch.on.usb
+      - vob.user.osdata.notsupported.on.device
+      - vob.user.scratch.notsupported.on.device
+      - vob.user.osdata.on.vmfs
+    log_regex: ""
+    value_unit: count
+    health_checks: []
+    config: {}
+  group_by: host
+  still_present: persistent
+  evaluator: presence
+  params: {}
+  levels:
+    - {level: P3, when: "count >= 1"}
+  exclude: []
+  meaning: 主机的系统数据分区放在了 SD 卡、U 盘这类容易损坏的设备上，或者放在了跑业务的共享数据存储上。前者一旦卡坏或掉线，主机会失去日志和临时空间；后者可能被业务数据挤满。
+  advice: 给主机加一块可靠的本地盘（如服务器自带的启动用固态盘模块），在维护窗口把系统数据分区迁过去；不要把它放在业务数据存储上。
+  kb: [313162]
+  versions: ESXi 8.0
+  fixed_in: ""
+  verified: true
+  note: 这是配置隐患，但由 ESXi 自己以事件报出，所以收为 A 类；如果标准巡检已经检查启动设备类型，改为只补建议。
+  overlap: ""
+
+- id: KB-HOST-004
+  title: 主机管理服务崩溃
+  domain: host
+  class: A
+  sources:
+    - event
+  match:
+    event_ids:
+      - esx.problem.hostd.core.dumped
+    log_regex: '(?P<object>/bin/hostd\S*) crashed \((?P<value>\d+) time\(s\) so far\)'
+    value_unit: count
+    health_checks: []
+    config: {}
+  group_by: host
+  still_present: recent
+  evaluator: count
+  params: {}
+  levels:
+    - {level: P2, when: "count >= 2 or max >= 3"}
+    - {level: P3, when: "count >= 1"}
+  exclude: []
+  meaning: 主机上的管理服务异常退出并生成了内存转储。每次崩溃，vCenter 和这台主机的连接都会断开一会儿，期间无法管理这台主机。
+  advice: 把主机上的转储文件和日志包交给原厂分析；对照崩溃时间，看是否和备份、第三方硬件管理工具、存储插件的操作重合，这些是常见诱因；同时确认 ESXi 已打到当前大版本的最新补丁。
+  kb: [317897, 344759, 404722, 345446, 445090, 317894]
+  versions: ""
+  fixed_in: ""
+  verified: true
+  note: log_regex 用于从事件消息里取进程名和"累计崩溃次数"（value）；只取 vCenter 事件，不取 vobd，避免和 vob.uw.core.dumped 重复。
+  overlap: ""
+
+- id: KB-HOST-005
+  title: 主机系统进程反复崩溃
+  domain: host
+  class: A
+  sources:
+    - event
+  match:
+    event_ids:
+      - esx.problem.application.core.dumped
+      - esx.problem.application.core.dumped.encrypted
+    log_regex: 'An application \((?P<object>[^)]+)\) running on ESXi host has crashed \((?P<value>\d+) time\(s\) so far\)'
+    value_unit: count
+    health_checks: []
+    config: {}
+  group_by: host+object
+  still_present: recent
+  evaluator: count
+  params: {}
+  levels:
+    - {level: P2, when: "count >= 3 or max >= 5"}
+    - {level: P3, when: "count >= 2 or max >= 2"}
+  exclude: []
+  meaning: 主机上的某个系统进程多次异常退出。进程一般会自动拉起，但反复崩溃说明有缺陷或资源问题，相应功能（如域认证、虚拟卷、网络代理）会间歇失效。
+  advice: 按进程名判断归属：VMware 自带组件的，收集转储文件和日志包给原厂；第三方或硬件厂商组件的，联系对应厂商升级。同时留意转储文件占用系统分区空间，分析完及时清理。
+  kb: [318664, 414668]
+  versions: ""
+  fixed_in: ""
+  verified: true
+  note: 只崩溃一次且累计次数为 1 的不报（进程已自动恢复）。hostd 由 KB-HOST-004 单独处理，这里的事件 ID 不含 hostd。NSX 组件（nsx-*、nestdb 等）的崩溃也会命中，NSX 领域如另有规则，按进程名排除即可。
+  overlap: ""
+
+- id: KB-HOST-006
+  title: 内存故障导致虚拟机被强制关机
+  domain: host
+  class: A
+  sources:
+    - event
+    - log:vobd
+  match:
+    event_ids:
+      - esx.problem.vm.kill.unexpected.forcefulPageRetire.64.2
+      - vob.vm.kill.unexpected.forcefulPageRetire.64
+    log_regex: ""
+    value_unit: count
+    health_checks: []
+    config: {}
+  group_by: host
+  still_present: recent
+  evaluator: presence
+  params: {}
+  levels:
+    - {level: P1, when: "count >= 1"}
+  exclude: []
+  meaning: 主机的某块物理内存出现了硬件错误，ESXi 为了防止数据被写坏，把正在使用这块内存的虚拟机强制关机了。
+  advice: 按主机日志里的内存错误信息，请服务器厂商定位并更换故障内存条；更换前尽量把重要虚拟机迁走，避免再次被强制关机。
+  kb: [404366]
+  versions: ""
+  fixed_in: ""
+  verified: true
+  note: 和 KB-HOST-007 常一起出现，两条都报。
+  overlap: ""
+
+- id: KB-HOST-007
+  title: 主机报告硬件机器检查错误
+  domain: host
+  class: A
+  sources:
+    - log:vobd
+  match:
+    event_ids: []
+    log_regex: '\[vob\.cpu\.mce\.log\d*\] MCE bank \d+: status:'
+    value_unit: count
+    health_checks: []
+    config: {}
+  group_by: host
+  still_present: recent
+  evaluator: count
+  params: {}
+  levels:
+    - {level: P2, when: "count >= 10"}
+    - {level: P3, when: "count >= 3"}
+  exclude: []
+  meaning: CPU 或内存控制器向 ESXi 报告了硬件错误。少量可纠正错误不会马上出事，但持续出现通常是内存条、CPU 或主板在劣化，严重时主机会无响应或宕机。
+  advice: 导出服务器带外管理口的硬件事件日志，连同主机日志一起交给服务器厂商诊断；先升级服务器固件，问题仍在就更换对应的内存条或 CPU。
+  kb: [449212, 394262, 388421, 404366]
+  versions: ""
+  fixed_in: ""
+  verified: true
+  note: 1～2 条不报（偶发可纠正错误）。门槛是我们定的，KB 未给数值。
+  overlap: ""
+
+- id: KB-HOST-008
+  title: 主机异常断电或重启
+  domain: host
+  class: A
+  sources:
+    - event
+  match:
+    event_ids:
+      - esx.audit.host.poweroff.reason.unavailable
+    log_regex: ""
+    value_unit: count
+    health_checks: []
+    config: {}
+  group_by: host
+  still_present: recent
+  evaluator: count
+  params: {}
+  levels:
+    - {level: P2, when: "count_7d >= 2"}
+    - {level: P3, when: "count >= 1"}
+  exclude: []
+  meaning: 主机在没有人执行关机或重启、也没有系统崩溃的情况下断电或重启了，上面的虚拟机随之中断。这类情况多数是硬件或供电问题。
+  advice: 导出服务器带外管理口的硬件事件日志，查看断电时刻前后的电源、电压、温度和 CPU 告警；核对机房供电和电源模块；交给服务器厂商分析，必要时更换故障部件。
+  kb: [398713, 431539, 443634, 451864, 456043]
+  versions: ""
+  fixed_in: ""
+  verified: true
+  note: 仅使用 vCenter 的异常断电事件，普通启动或重启不入组。同一次断电的 vobd 记录不另计。仅最近 7 天的次数参与升至 P2，较早记录保留为历史关注。
+  overlap: ""
+
+- id: KB-HOST-009
+  title: 主机被硬件电源信号关机
+  domain: host
+  class: A
+  sources:
+    - log:vobd
+  match:
+    event_ids: []
+    log_regex: '\[vob\.user\.hostd\.host\.poweroff\.reason\] Reason for power off: <Reason for reboot: The host is being powered off through Advanced Configuration and Power Interface \(ACPI\)\.>'
+    value_unit: count
+    health_checks: []
+    config: {}
+  group_by: host
+  still_present: state:host_not_connected
+  evaluator: presence
+  params: {}
+  levels:
+    - {level: P2, when: "count >= 1"}
+  exclude: []
+  meaning: 主机不是通过 vSphere 关机的，而是收到了硬件层面的关机信号，比如有人按了电源键，或者带外管理口、机柜电源管理发出了关机指令。
+  advice: 先核实当时有没有人在机房或通过带外管理口做过关机操作；如果没有，查看带外管理口的操作日志和硬件事件日志，排查电源键、主板或管理口故障。
+  kb: [437912, 445029, 446592]
+  versions: ""
+  fixed_in: ""
+  verified: true
+  note: 只匹配 vob 行，不匹配同一时刻的 esx.audit.hostd.host.poweroff.reason（那个事件 ID 也用于正常的人工关机，需要按原因文字过滤）。v0.2：本条是主机整体故障的归并锚点（见格式说明第四轮补充）。
+  overlap: ""
+
+- id: KB-HOST-010
+  title: 主机账号因登录失败被锁定
+  domain: host
+  class: A
+  sources:
+    - event
+  match:
+    event_ids:
+      - esx.audit.account.locked
+    log_regex: 'Remote access for ESXi local user account ''(?P<object>[^'']+)'' has been locked for \d+ seconds after (?P<value>\d+) failed login attempts'
+    value_unit: count
+    health_checks: []
+    config: {}
+  group_by: host+object
+  still_present: recent
+  evaluator: count
+  params: {}
+  levels:
+    - {level: P2, when: "max >= 1000"}
+    - {level: P3, when: "count >= 3 or max >= 50"}
+  exclude: []
+  meaning: 这个主机本地账号因为连续登录失败被临时锁定。失败次数很大时，通常是某个监控、备份或脚本还在用旧密码不停重试，也可能是有人在暴力猜密码。
+  advice: 按主机日志里的来源地址找出反复登录的设备或程序，更新它保存的密码或停用它；来源不明的，在防火墙上限制能访问主机管理口的地址范围。
+  kb: [312772, 340038, 326765]
+  versions: ""
+  fixed_in: ""
+  verified: true
+  note: log_regex 用于从事件消息里取账号名和累计失败次数（value）。只取 vCenter 事件；vobd 里同一次锁定会记 2～3 行（两个 vob 加一个 esx.audit），不取。
+  overlap: ""

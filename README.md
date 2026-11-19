@@ -1,47 +1,128 @@
 # VStackLens
 
-VStackLens 0.2.8 is a local VMware vSphere inspection and reporting framework with a command-line interface and an optional Windows desktop app.
+Local VMware/vSphere inspection engine, customer HTML/Word/PDF report pipeline, and offline Windows desktop entry point.
 
-## Features
+## Current Scope
 
-- Run rule-based vSphere inspections from the CLI or Windows desktop app.
-- Keep local environment profiles and run batch or scheduled inspections.
-- Analyze VMware support bundles locally.
-- Generate offline HTML, Word, and PDF reports.
-- Run deeper health, risk, performance, and hardware-compatibility checks when the required evidence and datasets are available.
-- Keep inspection databases and reports on the local machine.
+- Current builtin vSphere rulepack: 67 real default-executable rules.
+- The customer delivery outputs are offline HTML, Word `.docx`, and PDF reports.
+- CLI remains the primary automation entry point for delivery engineers and scripted validation.
+- The desktop UI is the local Windows entry point for customer-operated vCenter inspections and standalone VMware support bundle log analysis.
+- No SaaS backend, web login system, or PowerPoint generation is provided by this local standard inspection workflow.
 
-Core inspection and report generation run locally. Online HCL data retrieval is an explicit user action.
+## Report Outputs
 
-## Quick start
+Every customer delivery run writes a local report directory that can be opened offline by double-clicking `index.html`.
 
-Requires Python 3.12 or later.
+```text
+report-package/
+  index.html
+  assets/
+    report.css
+    report.js
+  data/
+    customer_report_payload.json
+```
 
-    python -m venv .venv
-    .\.venv\Scripts\python.exe -m pip install -e '.[desktop]'
-    .\.venv\Scripts\python.exe -m vstacklens.cli desktop
+The delivery package does not expose debug JSON such as raw inspection results, rule catalog dumps, or internal execution metadata.
 
-See available CLI commands with:
+When Word output is enabled, the `.docx` report is generated alongside the HTML report package. The Word report covers the core customer handoff content but does not include the HTML report's interactive filters.
 
-    .\.venv\Scripts\python.exe -m vstacklens.cli --help
+Standalone log analysis writes a separate HTML report directory and Word `.docx` report. Log analysis reports are stored independently from virtualization health inspection results.
 
-## HCL and VCG data
+## Commands
 
-VStackLens includes code for downloading and importing HCL/VCG data. We cannot include Broadcom VMware data bundles or test fixtures copied from those datasets because we do not have permission to redistribute them. The download and import code remains in this project; links to Broadcom's official data sources are below.
+```powershell
+python -m vstacklens.cli init-db --db .\data\vstacklens.db
+python -m vstacklens.cli validate-rules --rulepack .\rulepacks\builtin-vsphere-v1
+python -m vstacklens.cli run-mock --db .\data\vstacklens.db --rulepack .\rulepacks\builtin-vsphere-v1 --fixture .\tests\fixtures\inventory_fail.json --report-dir .\out\report-package --docx-out .\out\report.docx --zip-report
+```
 
-You can obtain data directly from Broadcom through these official channels:
+Generate a vCenter customer HTML report package and Word report:
 
-- **vSAN HCL:** [download the JSON data](https://vvs.broadcom.com/service/vsan/all.json); see Broadcom's [HCL download and upload instructions](https://knowledge.broadcom.com/external/article/373209/downloadupload-hcl-data-for-vcf.html).
-- **VCG bundle:** follow Broadcom's [instructions for downloading the VCG database](https://knowledge.broadcom.com/external/article/405839). The VCG download requires Broadcom client credentials for an authorized environment.
+```powershell
+python -m vstacklens.cli run-vcenter `
+  --db .\data\real-vcenter.db `
+  --vcenter vcsa01.example.com `
+  --username administrator@vsphere.local `
+  --password-prompt `
+  --customer-name "未指定客户" `
+  --site-name "未指定站点" `
+  --rulepack .\rulepacks\builtin-vsphere-v1 `
+  --report-dir .\out\report-package `
+  --docx-out .\out\report.docx `
+  --zip-report
+```
 
-Obtain and use the data under your own Broadcom access and applicable terms, then import it locally. Without an authorized local dataset, data-dependent compatibility checks can report unavailable; they must not be interpreted as a compatibility pass.
+Use `--customer-name` and `--site-name` to set the report heading for a customer handoff. If they are omitted, VStackLens uses safe placeholders: `未指定客户` and `未指定站点`. CLI validation should prefer normal TLS verification; only add `--ssl-no-verify` in a test environment or when the customer explicitly approves it.
 
-The bundled VMware PowerCLI and Typst runtimes are also not included. Obtain and provision third-party runtimes under their own terms if you build a desktop package.
+## Desktop vCenter Inspection
 
-## Tests
+Install the optional desktop dependency before launching the UI:
 
-The included test fixtures use synthetic or sanitized data. We cannot include vendor data bundles or fixtures copied from them because we do not have permission to redistribute those materials.
+```powershell
+python -m pip install -e ".[desktop]"
+python -m vstacklens.cli desktop
+```
 
-## License
+In the desktop app, a customer only needs to enter:
 
-The project code is licensed under GNU GPL-3.0-only. Commercial use is allowed under the GPL terms; if you distribute a modified version, you must provide its corresponding source under GPL-3.0-only. See LICENSE for the full terms.
+- vCenter 地址
+- 用户名
+- 密码
+- 客户名称
+- 报告名称
+- 报告输出目录
+
+The desktop app normalizes an IP or host name to the vCenter HTTPS API endpoint. Standard desktop inspections verify certificates; certificate failures do not automatically downgrade verification.
+
+Desktop inspections use the full vSphere SDK / pyVmomi collection path. If SDK access is unavailable, VStackLens generates a connection diagnostic report with customer-readable guidance instead of producing an inventory inspection report.
+
+After a desktop inspection completes, the report center opens available HTML, Word and PDF reports. PowerPoint is not an export format.
+
+The environment archive reuses existing customer/site/vCenter identifiers. Register or edit an environment, then open its assets, risks, history or reports with its scope retained. Disabling a profile blocks new inspections but preserves history. Historical collection results are not live connection status. Passwords remain session-only; switching inspection targets clears the previous password.
+
+The inspection center also provides serial batch standard inspections from environment profiles. Each target needs separate session credentials and produces independent HTML, Word and PDF reports. Cross-customer duplicate addresses and unknown/changed remote identity are blocked. Progress completion is not delivery success; collection, analysis and delivery are shown separately. Cancel and window close stop later targets and wait for cooperative shutdown. Interrupted batches are recorded but never automatically resumed. Batch operation does not save or overwrite the single-target desktop form.
+
+## Desktop VMware Log Analysis
+
+Log analysis is an independent first-level desktop module. It is not a subflow of vCenter inspection and does not reuse the online vCenter inspection entry point.
+
+For log analysis, a customer only needs to provide:
+
+- VMware support bundle ZIP log package
+- Problem description
+- Customer name
+- Report name
+- Report output directory
+
+The log analysis workflow does not connect to vCenter and does not ask for a vCenter username or password. Its output is an independent HTML / Word log analysis report and is not written into `inspection_runs`, `inventory_objects`, `findings`, or the health inspection report table.
+
+Desktop defaults do not depend on the current working directory:
+
+- SQLite database: `%LOCALAPPDATA%\VStackLens\data\vstacklens-desktop.db`
+- Reports: `%LOCALAPPDATA%\VStackLens\reports`
+- Desktop config: `%LOCALAPPDATA%\VStackLens\config\desktop_config.json`
+- Rulepack: bundled `rulepacks\builtin-vsphere-v1`
+
+Desktop information architecture in M3:
+
+- Dashboard
+- 环境档案
+- 巡检中心
+- 日志分析
+- 风险中心
+- 资产中心
+- 历史对比
+- 报告中心
+- 健康基线
+- 系统设置
+- 关于软件
+
+Capacity, performance, network, storage, and security checks are not separate first-level desktop modules. They are capability areas inside the `巡检中心` module. Log analysis is separate from those inspection capabilities.
+
+The UI calls `InspectionService` only. It does not directly operate collectors, rule executors, scoring, or report builders.
+
+## 未上传的内容
+
+本仓库不含 Broadcom 兼容性数据（VCG/vSAN HCL）和 KB 索引，程序里可在线下载或本地导入 HCL；部分依赖真实样本的测试已移除。打包和运行依赖这些数据的测试前，请在本地补齐有权使用的数据和运行依赖。

@@ -7,7 +7,7 @@ rules:
   risk_level: P4
   confidence_level: medium
   enabled: true
-  rule_version: 1.0.0
+  rule_version: 1.1.0
   applicable_versions: &id001
   - vSphere 6.7 legacy
   - vSphere 7.x
@@ -32,15 +32,17 @@ rules:
   parameters: {}
   condition:
     type: safe_expression
-    fail_when: evc_enabled == False
-    pass_when: evc_enabled == True
+    fail_when: evc_enabled == false or evc_host_mode_mismatch == true
+    pass_when: evc_enabled == true and evc_host_mode_mismatch != true
   severity_policy:
-    type: fixed
+    type: threshold
     default_level: P4
-    rules: []
+    rules:
+    - when: evc_host_mode_mismatch == true
+      level: P3
   evidence_schema:
     current_value_path: evc_enabled
-    expected_value: true
+    expected_value: 已启用且主机 EVC 模式一致
     required_fields: &id002
     - run_id
     - vcenter_id
@@ -322,7 +324,7 @@ rules:
   health_impact: none
   confidence_level: medium
   enabled: true
-  rule_version: 1.0.0
+  rule_version: 1.1.0
   applicable_versions: *id001
   implementation_status: implemented
   execution_mode: default_enabled
@@ -336,6 +338,7 @@ rules:
     type: pyvmomi
     source_domain: config
     api_paths:
+    - connection_state
     - esxi_shell_running
     object_path: inventory.host
     sampling:
@@ -343,6 +346,8 @@ rules:
   parameters: {}
   condition:
     type: safe_expression
+    not_applicable_when: connection_state not in [null, '', 'connected']
+    unavailable_when: connection_state == ''
     fail_when: esxi_shell_running == True
     pass_when: esxi_shell_running == False
   severity_policy:
@@ -391,11 +396,11 @@ rules:
   rule_name: 主机物理网卡链路降速或断链
   category: host
   object_type: HostSystem
-  risk_level: P2
+  risk_level: P3
   health_impact: attention
   confidence_level: medium
   enabled: true
-  rule_version: 1.0.0
+  rule_version: 1.1.0
   applicable_versions: *id001
   implementation_status: implemented
   execution_mode: default_enabled
@@ -419,9 +424,11 @@ rules:
     fail_when: physical_nic_link_issue_count > 0
     pass_when: physical_nic_link_issue_count == 0
   severity_policy:
-    type: fixed
-    default_level: P2
-    rules: []
+    type: threshold
+    default_level: P3
+    rules:
+    - when: physical_nic_link_p2 != false
+      level: P2
   evidence_schema:
     current_value_path: physical_nic_link_issue_count
     expected_value: 0
@@ -434,7 +441,7 @@ rules:
     failed_summary_zh: 发现ESXi 主机物理网卡链路异常。
     summary_zh: 主机物理网卡存在断链或降速，可能影响管理、业务、vMotion 或存储网络可用性。
     business_impact_zh: 链路异常可能导致虚拟机网络抖动、迁移失败、存储访问性能下降或冗余能力降低。
-    technical_impact_zh: 物理网卡 linkDown 或链路速率低于预期时，上层 vSwitch、PortGroup、VMkernel 网络和存储网络都可能受影响。
+    technical_impact_zh: 物理网卡断链时检查同一交换机的剩余上联，链路降速时核对协商速率与配置。
     consequence_zh: 可能导致网络单点、业务性能下降、vMotion 失败或存储访问异常。
     remediation_zh: 检查物理交换机端口、网线、光模块、网卡驱动固件和链路协商配置，恢复链路冗余和速率。
   remediation:
@@ -468,7 +475,7 @@ rules:
   health_impact: attention
   confidence_level: medium
   enabled: true
-  rule_version: 1.0.0
+  rule_version: 1.1.0
   applicable_versions: *id001
   implementation_status: implemented
   execution_mode: default_enabled
@@ -492,9 +499,11 @@ rules:
     fail_when: storage_path_dead_count > 0
     pass_when: storage_path_dead_count == 0
   severity_policy:
-    type: fixed
+    type: threshold
     default_level: P2
-    rules: []
+    rules:
+    - when: host_storage_paths_all_down == true
+      level: P1
   evidence_schema:
     current_value_path: storage_path_dead_count
     expected_value: 0
@@ -534,13 +543,14 @@ rules:
     weight: 1.0
 - schema_version: 1.0
   rule_id: VSL-NET-004
-  rule_name: VMkernel 网卡 MTU 不一致
+  rule_name: 同集群 VMkernel 配置不一致
   category: network
   object_type: HostSystem
-  risk_level: P4
+  risk_level: P3
+  health_impact: attention
   confidence_level: medium
   enabled: true
-  rule_version: 1.0.0
+  rule_version: 1.2.0
   applicable_versions: *id001
   implementation_status: implemented
   execution_mode: default_enabled
@@ -554,37 +564,42 @@ rules:
     type: pyvmomi
     source_domain: config
     api_paths:
-    - vmkernel_mtu_values
+    - connection_state
+    - vmkernel_consistency_issue_count
     object_path: inventory.network
     sampling:
       required: false
   parameters: {}
   condition:
     type: safe_expression
-    fail_when: count_distinct(vmkernel_mtu_values) > 1
-    pass_when: count_distinct(vmkernel_mtu_values) <= 1
+    not_applicable_when: connection_state not in [null, '', 'connected']
+    unavailable_when: connection_state == ''
+    fail_when: vmkernel_consistency_issue_count > 0
+    pass_when: vmkernel_consistency_issue_count == 0
   severity_policy:
-    type: fixed
-    default_level: P4
-    rules: []
+    type: threshold
+    default_level: P3
+    rules:
+    - when: vmkernel_vsan_mismatch == true
+      level: P2
   evidence_schema:
-    current_value_path: vmkernel_mtu_values
-    expected_value: single MTU value
+    current_value_path: vmkernel_consistency_issue_count
+    expected_value: 同集群同一网络的 MTU、VLAN 和网卡绑定一致
     required_fields: *id002
   report_fields:
     false_positive_notes_zh: 不同用途 VMkernel 网卡允许使用不同 MTU，例如管理网络 1500、vMotion 或存储网络 9000。
     exception_guidance_zh: 确认 MTU 差异符合网络分区设计，并记录对应业务网络、交换机端到端 MTU 和负责人。
     when_to_ignore_zh: 不同服务网络按设计采用不同 MTU，且端到端连通性验证通过时可忽略。
-    title_zh: VMkernel 网卡 MTU 不一致
-    check_name_zh: VMkernel MTU 配置
-    finding_title_zh: VMkernel MTU 配置不一致
-    plain_summary_zh: 检查 VMkernel MTU 配置，确认配置或运行状态是否符合建议基线。
-    failed_summary_zh: 发现VMkernel MTU 配置不一致。
-    summary_zh: 主机 VMkernel 网卡 MTU 配置不一致，可能影响 vMotion、iSCSI、NFS 或 vSAN 等网络流量。
-    business_impact_zh: MTU 不一致可能导致迁移失败、存储网络异常或性能不稳定。
-    technical_impact_zh: 端到端 Jumbo Frame 场景要求 VMkernel、虚拟交换机和物理交换机 MTU 一致，否则可能出现分片或丢包。
-    consequence_zh: 可能导致 vMotion 中断、存储访问延迟、网络丢包或性能下降。
-    remediation_zh: 统一相关 VMkernel、vSwitch/vDS 和物理交换机端口 MTU 配置，并进行连通性验证。
+    title_zh: 同集群 VMkernel 配置不一致
+    check_name_zh: 同集群 VMkernel 配置一致性
+    finding_title_zh: 同集群 VMkernel 配置不一致
+    plain_summary_zh: 比较同集群主机上同一 VMkernel 网络的 MTU、VLAN 和网卡绑定。
+    failed_summary_zh: 同集群主机上同一 VMkernel 网络的 MTU、VLAN 或网卡绑定存在差异。
+    summary_zh: 同集群主机上同一 VMkernel 网络的配置存在差异。
+    business_impact_zh: 配置差异可能影响迁移或存储访问。
+    technical_impact_zh: MTU、VLAN 或网卡绑定差异可能影响端到端连通性或链路切换。
+    consequence_zh: 可能导致迁移中断、存储访问异常或网络丢包。
+    remediation_zh: 按网络设计核对同一网络在各主机上的 MTU、VLAN 和网卡绑定，并验证连通性。
   remediation:
     owner_role: network_admin
     remediation_effort: medium
@@ -592,9 +607,9 @@ rules:
     rollback_required: false
     verification_method: command_check
     steps_zh:
-    - 识别 MTU 不一致的 VMkernel 网卡。
-    - 核对对应 vSwitch/vDS 和物理交换机端口 MTU。
-    - 按业务网络规划统一 MTU。
+    - 按明细定位配置有差异的 VMkernel 接口。
+    - 核对端口组、虚拟交换机和物理端口配置。
+    - 按网络设计修正经确认的配置差异。
     - 使用 vmkping 或迁移测试验证端到端连通性，并复跑巡检规则。
   references:
   - title: VMware vSphere Documentation
@@ -1149,7 +1164,7 @@ rules:
   health_impact: none
   confidence_level: medium
   enabled: true
-  rule_version: 1.0.0
+  rule_version: 1.1.0
   applicable_versions: *id001
   implementation_status: implemented
   execution_mode: default_enabled
@@ -1170,7 +1185,7 @@ rules:
   parameters: {}
   condition:
     type: safe_expression
-    not_applicable_when: is_template == True
+    not_applicable_when: is_template == True or is_system_vm == True
     fail_when: needs_consolidation == True
     pass_when: needs_consolidation == False
   severity_policy:

@@ -19,16 +19,17 @@ from vstacklens.core.ids import new_id
 from vstacklens.core.time import utc_now_iso
 from vstacklens.db.connection import connect, init_db
 from vstacklens.deep.backup import backup_before_migration
-from vstacklens.products.model import TargetRef, sanitize_public
+from vstacklens.products.model import TargetRef
+from vstacklens.application.artifact_safety import credential_field, credential_reasons
 
 
 _LOCK = threading.RLock()
 _TABLES = {"product_targets", "integrated_runs", "integrated_target_runs", "product_checks", "integrated_reports"}
 _PRODUCTS = {"nsx", "avi"}
 _STATUSES = {"normal", "abnormal", "attention", "not_deployed", "not_applicable", "permission_denied", "unsupported", "collection_failed", "insufficient_data", "cancelled"}
-_SENSITIVE_KEYS = {"password", "passwords", "passwd", "pwd", "passphrase", "keypassphrase", "secret", "secrets", "secretvalues", "credentials", "authorization", "proxyauthorization", "cookie", "cookies", "setcookie", "session", "sessionid", "sessiontoken", "csrftoken", "accesstoken", "refreshtoken", "token", "apikey", "licensekey", "licensekeys", "privatekey", "pem", "certificatepem", "pemencoded", "certificatechain", "raw", "rawjson", "rawresponse", "rawevidence", "payload", "requestdata", "resourcedata", "requestheaders", "responseheaders"}
+_UNPROJECTED_FIELDS = {'pem', 'certificatepem', 'pemencoded', 'certificatechain', 'raw', 'rawjson', 'rawresponse',
+                       'rawevidence', 'payload', 'requestdata', 'resourcedata', 'requestheaders', 'responseheaders'}
 _MODULE_FIELDS = {"product", "target_id", "target_name", "target_address", "target_identity", "customer_id", "site_id", "version", "build", "started_at", "completed_at", "collection_state", "analysis_state", "delivery_state", "checks", "inventory", "native_alerts", "limitations", "errors", "request_metrics", "transport_security", "verification_level", "status_summary", "verification_summary", "verified_pass", "verified_pass_count", "valid_check_count", "summary", "counts", "coverage", "completeness", "check_counts", "experimental", "observed_normal_count", "valid_data"}
-_SECRET_TEXT = re.compile(r"-----BEGIN [^-]*(?:PRIVATE KEY|CERTIFICATE)|(?:authorization\s*[:=]\s*(?:basic|bearer)\s+\S+)|(?:\b(?:password|passwd|api_key|license_key|session_id|access_token)\s*[:=]\s*\S+)", re.IGNORECASE)
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS product_targets (
@@ -129,8 +130,8 @@ def ensure_product_schema(db):
             conn.executescript("BEGIN IMMEDIATE;" + _SCHEMA + "COMMIT;")
 
 
-def _public(value):
-    """Reject accidental raw/secret fields before sanitizing printable values."""
+def _public(value, *, secrets=()):
+    """Validate the projected schema and credential boundary without editing data."""
     def reject(item, depth=0):
         if depth > 32:
             raise ValueError("公共巡检数据嵌套过深，未持久化。")
@@ -139,21 +140,22 @@ def _public(value):
                 if not isinstance(key, str):
                     raise ValueError("公共巡检数据字段名无效，未持久化。")
                 normalized = re.sub(r"[^a-z0-9]", "", key.casefold())
-                if normalized in _SENSITIVE_KEYS or normalized.endswith(("password", "privatekey", "licensekey", "passphrase", "secret", "token")):
-                    raise ValueError("检测到敏感或原始响应字段，未持久化。")
+                if normalized in _UNPROJECTED_FIELDS:
+                    raise ValueError('结果含未投影的接口响应字段。')
+                if credential_field(key) or credential_reasons(key, secrets):
+                    raise ValueError('结果含凭据字段。')
                 reject(child, depth + 1)
         elif isinstance(item, (list, tuple)):
             for child in item:
                 reject(child, depth + 1)
         elif isinstance(item, str):
-            if _SECRET_TEXT.search(item):
-                raise ValueError("检测到认证信息或完整证书内容，未持久化。")
+            if credential_reasons(item, secrets):
+                raise ValueError('结果含凭据值。')
         elif item is not None and not isinstance(item, (bool, int, float)):
             raise ValueError("公共巡检数据包含未投影对象，未持久化。")
     reject(value)
-    result = sanitize_public(value)
-    json.dumps(result, ensure_ascii=False, allow_nan=False)
-    return result
+    json.dumps(value, ensure_ascii=False, allow_nan=False)
+    return value
 
 
 def _json(value):
@@ -176,11 +178,23 @@ def _endpoint(address):
 
 
 def _target(row, *, vcenter=False):
-    return TargetRef(target_id=row["vcenter_id"] if vcenter else row["target_id"], product="vcenter" if vcenter else row["product"],
-        customer_id=row["customer_id"], site_id=row["site_id"], name=row["name"], host=row["host"], port=row["port"],
-        username=row["username"] or "", customer_name=row["customer_name"], site_name=row["site_name"],
+    identity = {} if vcenter else json.loads(row["identity_json"] or "{}")
+    owner = identity.pop("_desktop_owner_vcenter_id", None)
+    return TargetRef(
+        target_id=row["vcenter_id"] if vcenter else row["target_id"],
+        product="vcenter" if vcenter else row["product"],
+        customer_id=row["customer_id"],
+        site_id=row["site_id"],
+        name=row["name"],
+        host=row["host"],
+        port=row["port"],
+        username=(row["username"] or "") if vcenter else "",
+        customer_name=row["customer_name"],
+        site_name=row["site_name"],
         enabled=row["status"] == "active" if vcenter else bool(row["enabled"]),
-        identity={} if vcenter else json.loads(row["identity_json"] or "{}"))
+        identity=identity,
+        owner_vcenter_id=owner,
+    )
 
 
 def _targets(conn, *, product=None, customer_id=None, include_vcenter=True):
@@ -208,52 +222,101 @@ def list_targets(db, *, product=None, customer_id=None, include_vcenter=True):
         return _targets(conn, product=product, customer_id=customer_id, include_vcenter=include_vcenter)
 
 
-def save_target(db, *, product, name, address, customer_name, site_name="未指定站点", customer_id=None, target_id=None, username="", identity=None):
+def save_target(
+    db, *, product, name, address, customer_name="", site_name="未指定站点", customer_id=None,
+    target_id=None, username="", identity=None, owner_vcenter_id=None,
+):
     if product not in _PRODUCTS:
         raise ValueError("新产品档案仅支持 NSX 或 AVI，vCenter 使用现有档案入口。")
-    name, customer_name, site_name = name.strip(), customer_name.strip(), site_name.strip() or "未指定站点"
-    if not name or not customer_name:
-        raise ValueError("请填写目标名称和客户归属。")
+    name = name.strip()
+    if not name:
+        raise ValueError("请填写目标名称。")
     host, port = _endpoint(address)
-    clean_identity = _public(identity) if identity is not None else None
-    if clean_identity is not None and not isinstance(clean_identity, dict):
+    supplied_identity = _public(identity) if identity is not None else None
+    if supplied_identity is not None and not isinstance(supplied_identity, dict):
         raise ValueError("目标身份信息必须是公共字段对象。")
+    owner_key = "_desktop_owner_vcenter_id"
+    if supplied_identity is not None and owner_key in supplied_identity:
+        raise ValueError("设备身份不能指定所属 vCenter。")
     with _write(db) as conn:
         _require_schema(conn)
         conn.execute("BEGIN IMMEDIATE")
-        previous = conn.execute("SELECT * FROM product_targets WHERE target_id=?", (target_id,)).fetchone() if target_id else None
-        if target_id and previous is None:
-            raise ValueError("产品目标档案不存在。")
-        if previous and previous["product"] != product:
-            raise ValueError("不能更改已有目标的产品类型。")
-        if customer_id:
-            customer = conn.execute("SELECT customer_id FROM customers WHERE customer_id=?", (customer_id,)).fetchone()
-            if not customer:
-                raise ValueError("所选客户不存在。")
+        previous = None
+        if target_id:
+            previous = conn.execute("SELECT * FROM product_targets WHERE target_id=?", (target_id,)).fetchone()
+            if previous is None:
+                raise ValueError("产品目标档案不存在。")
+            if previous["product"] != product:
+                raise ValueError("不能更改已有目标的产品类型。")
+        existing_identity = json.loads(previous["identity_json"]) if previous else {}
+        existing_owner = existing_identity.pop(owner_key, None)
+        if existing_owner and owner_vcenter_id and existing_owner != owner_vcenter_id:
+            raise ValueError("不能更改已有目标的所属 vCenter。")
+        owner_id = existing_owner or owner_vcenter_id
+        now = utc_now_iso()
+        if owner_id:
+            parent = conn.execute(
+                "SELECT customer_id,site_id,status FROM vcenters WHERE vcenter_id=?", (owner_id,),
+            ).fetchone()
+            if parent is None or (not previous and parent["status"] != "active"):
+                raise ValueError("所选 vCenter 不存在或已停用。")
+            if customer_id is not None and customer_id != parent["customer_id"]:
+                raise ValueError("所选 vCenter 与客户归属不一致。")
+            customer_id, site_id = parent["customer_id"], parent["site_id"]
         else:
-            rows = conn.execute("SELECT customer_id FROM customers WHERE customer_name=?", (customer_name,)).fetchall()
-            if len(rows) > 1:
-                raise ValueError("存在同名客户，请选择具体客户。")
-            customer_id = rows[0][0] if rows else new_id("cus")
-            if not rows:
-                now = utc_now_iso()
-                conn.execute("INSERT INTO customers VALUES (?,?,?,?,?)", (customer_id, customer_name, "active", now, now))
+            customer_id, site_id = _legacy_target_scope(conn, customer_id, customer_name, site_name, now)
         if previous and previous["customer_id"] != customer_id:
             raise ValueError("不能把已有目标移至其他客户；请为另一客户建立独立档案。")
-        site = conn.execute("SELECT site_id FROM sites WHERE customer_id=? AND site_name=?", (customer_id, site_name)).fetchone()
-        site_id, now = (site[0] if site else new_id("site")), utc_now_iso()
-        if not site:
-            conn.execute("INSERT INTO sites VALUES (?,?,?,?,?,?)", (site_id, customer_id, site_name, "active", now, now))
-        duplicate = conn.execute("SELECT target_id FROM product_targets WHERE customer_id=? AND site_id=? AND product=? AND host=? COLLATE NOCASE AND port=? AND target_id!=?", (customer_id, site_id, product, host, port, target_id or "")).fetchone()
+        duplicate = conn.execute(
+            "SELECT target_id FROM product_targets WHERE customer_id=? AND site_id=? AND product=? "
+            "AND host=? COLLATE NOCASE AND port=? AND target_id!=?",
+            (customer_id, site_id, product, host, port, target_id or ""),
+        ).fetchone()
         if duplicate:
             raise ValueError("该客户和站点已有相同产品地址，请编辑原档案，不会自动合并。")
+        stored_identity = dict(existing_identity if supplied_identity is None else supplied_identity)
+        if owner_id:
+            stored_identity[owner_key] = owner_id
         if previous:
-            clean_identity = clean_identity if clean_identity is not None else json.loads(previous["identity_json"])
-            conn.execute("UPDATE product_targets SET name=?,site_id=?,host=?,port=?,username=?,identity_json=?,updated_at=? WHERE target_id=?", (name, site_id, host, port, "", _json(clean_identity), now, target_id))
+            conn.execute(
+                "UPDATE product_targets SET name=?,site_id=?,host=?,port=?,username='',identity_json=?,updated_at=? "
+                "WHERE target_id=?",
+                (name, site_id, host, port, _json(stored_identity), now, target_id),
+            )
         else:
             target_id = new_id(product)
-            conn.execute("INSERT INTO product_targets(target_id,product,customer_id,site_id,name,host,port,username,enabled,identity_json,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", (target_id, product, customer_id, site_id, name, host, port, "", 1, _json(clean_identity or {}), now, now))
+            conn.execute(
+                "INSERT INTO product_targets(target_id,product,customer_id,site_id,name,host,port,username,"
+                "enabled,identity_json,created_at,updated_at) VALUES (?,?,?,?,?,?,?,'',1,?,?,?)",
+                (target_id, product, customer_id, site_id, name, host, port, _json(stored_identity), now, now),
+            )
     return target_id
+
+
+def _legacy_target_scope(conn, customer_id, customer_name, site_name, now):
+    customer_name = customer_name.strip()
+    site_name = site_name.strip() or "未指定站点"
+    if customer_id:
+        if not conn.execute("SELECT 1 FROM customers WHERE customer_id=?", (customer_id,)).fetchone():
+            raise ValueError("所选客户不存在。")
+    else:
+        if not customer_name:
+            raise ValueError("请选择所属 vCenter 或客户。")
+        rows = conn.execute("SELECT customer_id FROM customers WHERE customer_name=?", (customer_name,)).fetchall()
+        if len(rows) > 1:
+            raise ValueError("存在同名客户，请选择具体客户。")
+        customer_id = rows[0][0] if rows else new_id("cus")
+        if not rows:
+            conn.execute("INSERT INTO customers VALUES (?,?,?,?,?)", (customer_id, customer_name, "active", now, now))
+    site = conn.execute("SELECT site_id FROM sites WHERE customer_id=? AND site_name=?", (customer_id, site_name))
+    row = site.fetchone()
+    if row:
+        return customer_id, row[0]
+    site_id = new_id("site")
+    conn.execute(
+        "INSERT INTO sites VALUES (?,?,?,?,?,?)", (site_id, customer_id, site_name, "active", now, now),
+    )
+    return customer_id, site_id
 
 
 def set_target_enabled(db, target_id, enabled):
@@ -264,38 +327,100 @@ def set_target_enabled(db, target_id, enabled):
             raise ValueError("产品目标档案不存在，vCenter 使用原有档案入口。")
 
 
-def _snapshot(target):
+def _snapshot(target, *, customer_name=None):
     if not is_dataclass(target):
         raise ValueError("目标必须使用 TargetRef。")
-    fields = {key: value for key, value in asdict(target).items() if key in {"target_id", "product", "customer_id", "site_id", "name", "host", "port", "customer_name", "site_name", "enabled", "identity"}}
+    keys = {
+        "target_id", "product", "customer_id", "site_id", "name", "host", "port",
+        "customer_name", "site_name", "enabled", "identity",
+    }
+    fields = {key: value for key, value in asdict(target).items() if key in keys}
+    if target.owner_vcenter_id:
+        fields["owner_vcenter_id"] = target.owner_vcenter_id
+    if customer_name is not None:
+        fields["customer_name"] = customer_name.strip()
     return _public(fields)
 
 
 def create_run(db, run_id, targets, title):
+    canonical, _ = _create_run(db, run_id, targets, title)
+    return canonical
+
+
+def saved_document_title(db, run_id):
+    with _read(db) as conn:
+        row = conn.execute(
+            "SELECT r.title, json_extract(t.target_json,'$.document_title') "
+            "FROM integrated_runs r LEFT JOIN integrated_target_runs t ON t.run_id=r.run_id AND t.ordinal=0 "
+            "WHERE r.run_id=?", (run_id,)
+        ).fetchone()
+    if row is None:
+        raise ValueError("未找到已保存的综合任务")
+    return row[1] or row[0]
+
+
+def create_report_run(db, run_id, targets, title, customer_name):
+    """Freeze the display identity in the same transaction as the target records."""
+    return _create_run(db, run_id, targets, title, generate_title=True, customer_name=customer_name)
+
+
+def _create_run(db, run_id, targets, title, *, generate_title=False, customer_name=None):
     targets = list(targets)
     if not run_id or not targets or len({target.target_id for target in targets}) != len(targets):
         raise ValueError("综合任务需要唯一任务标识和不重复的产品目标。")
+    checked_keys = ("product", "customer_id", "site_id", "name", "host", "port", "username", "identity",
+                    "owner_vcenter_id")
     with _write(db) as conn:
         _require_schema(conn)
         conn.execute("BEGIN IMMEDIATE")
-        canonical = {target.target_id: target for target in _targets(conn)}
-        snapshots = []
+        by_id = {target.target_id: target for target in _targets(conn)}
+        canonical = []
         for target in targets:
-            current = canonical.get(target.target_id)
+            current = by_id.get(target.target_id)
             if not current or not current.enabled:
                 raise ValueError("所选目标不存在或已停用。")
-            if any(getattr(current, key) != getattr(target, key) for key in ("product", "customer_id", "site_id", "name", "host", "port", "username", "identity")):
+            if any(getattr(current, key) != getattr(target, key) for key in checked_keys):
                 raise ValueError("所选目标档案已变化，请刷新后重新选择。")
-            snapshots.append(_snapshot(current))
-        if len({target["customer_id"] for target in snapshots}) != 1:
+            canonical.append(current)
+        if len({target.customer_id for target in canonical}) != 1:
             raise ValueError("同一综合任务必须属于同一客户，请分别执行不同客户的巡检。")
-        site_ids, now = {target["site_id"] for target in snapshots}, utc_now_iso()
-        conn.execute("INSERT INTO integrated_runs(run_id,customer_id,site_id,title,state,started_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)", (run_id, snapshots[0]["customer_id"], next(iter(site_ids)) if len(site_ids) == 1 else None, str(_public(str(title))), "running", now, now, now))
-        for ordinal, target in enumerate(snapshots):
-            conn.execute("INSERT INTO integrated_target_runs(run_id,target_id,product,ordinal,target_json,updated_at) VALUES (?,?,?,?,?,?)", (run_id, target["target_id"], target["product"], ordinal, _json(target), now))
-    # Execution may use the same canonical refs whose public snapshots were
-    # frozen, rather than reusing caller-supplied mutable metadata.
-    return [canonical[target.target_id] for target in targets]
+        centers = [target for target in canonical if target.product == "vcenter"]
+        center_ids = {target.target_id for target in centers}
+        if center_ids and any(t.owner_vcenter_id and t.owner_vcenter_id not in center_ids for t in canonical):
+            raise ValueError("附加产品不属于所选 vCenter 环境。")
+        document_title = title
+        if generate_title:
+            from datetime import datetime
+            from vstacklens.application.report_names import (
+                next_environment_title,
+            )
+            stamp = datetime.now().astimezone()
+            center = (centers or canonical)[0]
+            customer = center.customer_name if customer_name is None else customer_name.strip()
+            title = next_environment_title(
+                conn, center.target_id, customer, center.name or center.host, now=stamp,
+                products=[t.product for t in canonical],
+            )
+            document_title = title
+        title = str(_public(str(title)))
+        site_ids = {target.site_id for target in canonical}
+        site_id = next(iter(site_ids)) if len(site_ids) == 1 else None
+        now = utc_now_iso()
+        conn.execute(
+            "INSERT INTO integrated_runs(run_id,customer_id,site_id,title,state,started_at,created_at,updated_at) "
+            "VALUES (?,?,?,?,?,?,?,?)",
+            (run_id, canonical[0].customer_id, site_id, title, "running", now, now, now),
+        )
+        for ordinal, target in enumerate(canonical):
+            snapshot = _snapshot(target, customer_name=customer_name)
+            if generate_title and ordinal == 0:
+                snapshot["document_title"] = str(_public(str(document_title)))
+            conn.execute(
+                "INSERT INTO integrated_target_runs(run_id,target_id,product,ordinal,target_json,updated_at) "
+                "VALUES (?,?,?,?,?,?)",
+                (run_id, target.target_id, target.product, ordinal, _json(snapshot), now),
+            )
+    return canonical, title
 
 
 def save_module(db, run_id, module, legacy_run_id=None):

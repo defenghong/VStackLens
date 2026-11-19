@@ -4,7 +4,7 @@ import sqlite3
 import threading
 import time
 from collections.abc import Callable
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import TypeVar
 
@@ -53,6 +53,28 @@ def is_database_locked_error(exc: BaseException) -> bool:
         return False
     message = str(exc).lower()
     return "database is locked" in message or "database table is locked" in message or "database schema is locked" in message
+
+
+@contextmanager
+def friendly_write_transaction(db_path: Path, *, timeout_ms: int = 1000):
+    """Short, bounded UI write with a Chinese error and full rollback."""
+    from vstacklens.db.maintenance import DatabaseBusyError
+    conn = connect(Path(db_path))
+    try:
+        conn.execute(f'PRAGMA busy_timeout = {max(0, int(timeout_ms))}')
+        conn.execute('BEGIN IMMEDIATE')
+        yield conn
+        conn.commit()
+    except sqlite3.OperationalError as exc:
+        conn.rollback()
+        if is_database_locked_error(exc):
+            raise DatabaseBusyError('巡检正在写入，请稍后再试。') from exc
+        raise
+    except BaseException:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
 
 
 def with_db_retry(

@@ -10,7 +10,7 @@ from docx.enum.table import WD_ROW_HEIGHT_RULE
 from docx.enum.section import WD_SECTION_START
 from docx.enum.style import WD_STYLE_TYPE
 from docx.text.run import Run
-from vstacklens.reports.document_word import WordDocumentWriter,_font,_bookmark,_field
+from vstacklens.reports.document_word import WordDocumentWriter, _bookmark, _cell_segments, _field, _font
 from vstacklens.reports.document_model import COLORS,NAVY,INK,NEUTRAL
 from vstacklens.reports.document_visual import format_reference
 
@@ -135,7 +135,7 @@ class VisualWordWriter(WordDocumentWriter):
             self.cp(c,'需优先处理的问题',bold=True)
             for r in d['opening']['priorities']:
                 p=c.add_paragraph();p.paragraph_format.space_after=Pt(5);p.paragraph_format.line_spacing=1.15
-                _font(p.add_run(r['level']+'  '),10.5,True,COLORS[r['level']]);_font(p.add_run(r['title']+f' · {r["objects"]} 个受影响对象'))
+                _font(p.add_run(r['level']+'  '),10.5,True,COLORS[r['level']]);_font(p.add_run(r['title']+' · '+r.get('affected_text',f'{r["objects"]} 个受影响对象')))
         if d['opening']['more']:self.cp(c,d['opening']['more'])
         self.cp(c,d['opening']['statistics'])
         self.page_break()
@@ -149,7 +149,14 @@ class VisualWordWriter(WordDocumentWriter):
         p.paragraph_format.left_indent=Pt(63);p.paragraph_format.first_line_indent=Pt(-63)
         p.paragraph_format.tab_stops.clear_all()
         p.paragraph_format.tab_stops.add_tab_stop(Pt(63));p.paragraph_format.keep_with_next=True
-        _font(p.add_run(label+'：'),bold=True);_font(p.add_run('\t'+text));return p
+        _font(p.add_run(label + '：'), bold=True)
+        _font(p.add_run('\t'))
+        for content, atomic in _cell_segments(text):
+            run = p.add_run(content)
+            _font(run)
+            if atomic:
+                self._fit_value_run(run._r.get_or_add_rPr(), content, self.width - 63)
+        return p
 
     def reference(self,text,letter=''):
         text=format_reference(text,'word')
@@ -304,7 +311,7 @@ class VisualWordWriter(WordDocumentWriter):
             if subtitle:self.paragraph(subtitle,color=NEUTRAL,keep=True)
             if s['kind']=='overview':
                 self.scope();self.table({'id':'overview','title':s['title'],'weights':[1,5,1],'headers':['等级','问题类别','受影响对象'],
-                  'rows':[{'id':'ov'+str(j),'key':'ov'+str(j),'cells':[r['level'],r['title'],str(r['objects'])]} for j,r in enumerate(s['rows'])]})
+                  'rows':[{'id':'ov'+str(j),'key':'ov'+str(j),'cells':[r['level'],r['title'],r.get('affected_text',str(r['objects']))]} for j,r in enumerate(s['rows'])]})
             elif s['kind']=='problems':
                 for p in s['items']:self.problem(p)
             elif s['kind']=='checklist':

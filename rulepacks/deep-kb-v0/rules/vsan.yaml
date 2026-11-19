@@ -1,0 +1,596 @@
+# 知识规则表 v0 —— vSAN（子代理 C 编写，2026-11-07）
+# KB-VSAN-001～002 为已确认样例转写（判断和等级未改；002 按 11-07 拍板只留日志部分，健康检查部分移到 021）；
+# KB-VSAN-003～011 为事件/日志规则；KB-VSAN-012～021 为健康检查说明（overlap: DS-020，加载器不另出发现）。
+# 事件约定：event_ids 同时列 esx.problem.* 与 vob.* 两种写法；vobd.log 里按 log_regex 匹配方括号内的事件名。
+
+- id: KB-VSAN-001
+  title: vSAN 磁盘不健康或永久错误
+  domain: vsan
+  class: A
+  sources:
+    - event
+    - log:vobd
+  match:
+    event_ids:
+      - esx.problem.vob.vsan.lsom.diskunhealthy
+      - esx.problem.vob.vsan.lsom.diskerror
+      - esx.problem.vob.vsan.pdl.offline
+      - vob.vsan.lsom.diskunhealthy
+      - vob.vsan.lsom.diskerror
+      - vob.vsan.pdl.offline
+    log_regex: '\[(?:esx\.problem\.)?vob\.vsan\.(?:lsom\.diskunhealthy|lsom\.diskerror|pdl\.offline)\] (?:vSAN device|Device) (?P<object>\S+)'
+  group_by: host+device
+  still_present: state:device_present
+  evaluator: presence
+  params: {}
+  levels:
+    - {level: P1, when: "count >= 1"}
+  exclude: []
+  meaning: vSAN 认定某块盘已经不能正常服务。上面的数据要靠其他副本保护，此时集群的冗余度已经下降。
+  advice: 尽快更换这块盘；更换前确认 vSAN 对象全部是健康状态，或重建已经完成；如果厂商工具显示这块盘正常，同时检查背板、线缆和阵列卡固件。
+  kb: [391710, 326859]
+  versions: ""
+  fixed_in: ""
+  verified: true
+  note: "样例原样转写。新增 vob.* 写法和 vobd 正则只是补数据来源（vCenter 事件保留期短时靠 vobd 兜底），判断和等级未改。object 为 vSAN 设备 UUID，不是 naa 号；同一块盘 vobd 里常同时有 vob.* 与 esx.problem.vob.* 两行，presence 不受影响。"
+  overlap: ""
+
+- id: KB-VSAN-002
+  title: vSAN 性能数据缺失（证书问题）
+  domain: vsan
+  class: A
+  sources:
+    - log:vsan
+  match:
+    log_regex: 'statscollector::RetrieveRemoteStats\] Error happened during RetrieveRemoteStats of hostIps \[(?P<object>[^\]]*)\].*(?:SSLCertVerificationError|CERTIFICATE_VERIFY_FAILED)'
+  group_by: host+object
+  still_present: recent
+  evaluator: presence
+  params: {}
+  levels:
+    - {level: P2, when: "task_failed(enter_maintenance)"}
+    - {level: P3, when: "count >= 1"}
+  exclude: []
+  meaning: 主机之间做 SSL 校验失败，导致性能数据缺失。这种情况下主机还可能进不了维护模式。
+  advice: 在 vCenter 中为这台主机续订证书，然后重启 vsan-health 服务。
+  kb: [326981, 326431]
+  versions: vSAN 全部版本
+  fixed_in: ""
+  verified: true
+  note: "样例判断和等级未改；标题由样例的 23 字缩到 20 字以内。按 11-07 拍板拆分：本条只保留日志部分并定级，健康检查部分改为 KB-VSAN-021（overlap DS-020）。日志是收集方主机写的，object 是日志里的 hostIps，即未上报数据的那台主机，task_failed(enter_maintenance) 应按这台主机判断。"
+  overlap: ""
+
+- id: KB-VSAN-003
+  title: vSAN 磁盘因 I/O 故障离线修复
+  domain: vsan
+  class: A
+  sources:
+    - event
+    - log:vobd
+  match:
+    event_ids:
+      - esx.problem.vob.vsan.lsom.devicerepair
+      - vob.vsan.lsom.devicerepair
+    log_regex: '\[(?:esx\.problem\.)?vob\.vsan\.lsom\.devicerepair\] (?:vSAN device|Device) (?P<object>[0-9A-Fa-f#-]+)'
+  group_by: host+device
+  still_present: recent
+  evaluator: presence
+  params: {}
+  levels:
+    - {level: P2, when: "count >= 1"}
+  exclude: []
+  meaning: 这块盘连续出现读写失败，vSAN 先把它下线做修复。修复期间盘上的数据只能靠其他副本访问，冗余度临时下降；修不好会转成永久错误。
+  advice: 用服务器管理口（iDRAC、iLO 等）查这块盘和阵列卡的告警，核对阵列卡驱动与固件是否在兼容列表内；同一块盘反复进入修复状态时，按故障盘提前更换。
+  kb: [326859, 421180, 413903]
+  versions: vSAN 7.x、8.x
+  fixed_in: ""
+  verified: true
+  note: "如果同一设备之后又出现 KB-VSAN-001 的永久错误，以 001 的 P1 为准；加载器可按同主机同设备合并。"
+  overlap: ""
+
+- id: KB-VSAN-004
+  title: vSAN 磁盘 I/O 卡死被置为离线
+  domain: vsan
+  class: A
+  sources:
+    - event
+    - log:vobd
+  match:
+    event_ids:
+      - esx.problem.vob.vsan.lsom.stuckiooffline
+      - esx.problem.vob.vsan.lsom.stuckiopropagated
+      - vob.vsan.lsom.stuckiooffline
+      - vob.vsan.lsom.stuckiopropagated
+    log_regex: '\[(?:esx\.problem\.)?vob\.vsan\.lsom\.(?:stuckiooffline|stuckiopropagated)\] vSAN device (?P<object>\S+) (?:detected stuck I/O error|is under propagated stuck I/O error)'
+  group_by: host+device
+  still_present: recent
+  evaluator: presence
+  params: {}
+  levels:
+    - {level: P1, when: "count >= 1"}
+  exclude: []
+  meaning: 发给这块盘的 I/O 卡在盘或阵列卡里，超时后也撤不回来，vSAN 只好把这块盘（或整个磁盘组）下线，避免拖慢整个集群。下线后这部分数据的冗余度下降。
+  advice: 先把这台主机上的虚拟机迁走，再对主机做一次断电重启，然后收集阵列卡/NVMe 的驱动和固件日志找硬件厂商分析；核对驱动和固件版本是否在兼容列表内。主机如果是 ESXi 8.0 U3 且早于 8.0 U3e，还要安排升级，旧版本遇到这种情况可能紫屏。
+  kb: [326885, 412037, 398026, 385443]
+  versions: vSAN 6.7、7.0、8.0
+  fixed_in: ""
+  verified: true
+  note: "7.0 U3 及以后是把盘/磁盘组置为离线，更早版本是主机直接紫屏。stuckiotimeout（I/O 超时，可能演变为卡死）未收进本条，见报告。8.0 U3 的紫屏问题在 8.0 U3e 修复，这是另一个缺陷的修复版本，所以没写进 fixed_in。"
+  overlap: ""
+
+- id: KB-VSAN-005
+  title: vSAN 磁盘被判定即将故障
+  domain: vsan
+  class: A
+  sources:
+    - event
+    - log:vobd
+  match:
+    event_ids:
+      - esx.problem.vob.vsan.lsom.devicewithsmartfailure
+      - vob.vsan.lsom.devicewithsmartfailure
+      - vob.vsan.lsom.devicewithhighlatency
+      - esx.problem.vob.vsan.lsom.diskgrouplogcongested
+      - vob.vsan.lsom.diskgrouplogcongested
+    log_regex: '\[(?:esx\.problem\.)?vob\.vsan\.lsom\.(?:devicewithsmartfailure|devicewithhighlatency|diskgrouplogcongested)\] vSAN (?:device|diskgroup) (?P<object>\S+)'
+  group_by: host+device
+  still_present: recent
+  evaluator: presence
+  params: {}
+  levels:
+    - {level: P2, when: "count >= 1"}
+  exclude: []
+  meaning: vSAN 的坏盘预判机制发现这块盘（或磁盘组）SMART 报即将故障、写延迟长时间过高或日志区严重堆积，会主动把上面的数据迁走并卸载这块盘。迁移期间会占用其他盘的空间和带宽。
+  advice: 确认数据迁移已经完成、对象都是健康状态后再更换这块盘；同一槽位换盘后仍反复出现，查背板、线缆和阵列卡。迁移期间留意集群剩余容量是否够用。
+  kb: [395966, 412701, 443689, 438445, 326878]
+  versions: vSAN 7.x、8.x
+  fixed_in: ""
+  verified: true
+  note: "这几种情况通常紧接着会报磁盘不健康（KB-VSAN-001，P1），本条是补充原因说明。磁盘组日志堆积在 vSAN 8.x 原有架构（OSA）上出现。"
+  overlap: ""
+
+- id: KB-VSAN-006
+  title: vSAN 数据校验错误无法自动修复
+  domain: vsan
+  class: A
+  sources:
+    - event
+    - log:vobd
+  match:
+    event_ids:
+      - esx.problem.vob.vsan.dom.unrecoverableerror
+      - vob.vsan.dom.unrecoverableerror
+    log_regex: '\[(?:esx\.problem\.)?vob\.vsan\.dom\.unrecoverableerror\] vSAN detected an unrecoverable medium or checksum error for component (?P<component>\S+) on disk group (?P<object>[^\s.]+)'
+  group_by: host+object
+  still_present: persistent
+  evaluator: presence
+  params: {}
+  levels:
+    - {level: P1, when: "count >= 1"}
+  exclude: []
+  meaning: vSAN 读到的数据块有介质坏块或校验和对不上，而且没能用其他副本修好。受影响的虚拟磁盘在克隆、迁移、备份、合并快照时可能报错失败。
+  advice: 请硬件厂商检查对应磁盘组的盘和阵列卡，如果全集群多台主机都有，同时查内存纠错日志；不要自行删除对象，联系原厂支持清理受损组件。备份作业失败的虚拟机要优先确认最近一次可用备份。
+  kb: [397059, 397784, 326850, 415686]
+  versions: vSAN 7.x、8.x
+  fixed_in: ""
+  verified: true
+  note: "已修复的同类事件（dom.errorfixed / singlediskerrorfixed）是信息性记录，不收。"
+  overlap: ""
+
+- id: KB-VSAN-007
+  title: vSAN 磁盘组拥塞达到上限
+  domain: vsan
+  class: B
+  sources:
+    - log:vmkernel
+  match:
+    log_regex: 'LSOM (?P<kind>[A-Za-z]+) ?(?:Cong in (?:cdsr )?(?P<object>\S+) )?Congestion State: Exceeded\. Congestion Threshold: \d+ Current Congestion: (?P<cur>\d+)'
+  group_by: host+object
+  still_present: recent
+  evaluator: count
+  params: {}
+  levels:
+    - {level: P2, when: "count >= 10"}
+    - {level: P3, when: "count >= 3"}
+  exclude: []
+  meaning: vSAN 底层（缓存盘、日志区或内存）处理不过来，拥塞值顶到上限，vSAN 会人为放慢虚拟机写入，虚拟机会感觉存储变慢甚至短暂卡顿。偶尔一两次多见于重建、迁移高峰。
+  advice: 对照拥塞集中的时段，查是否有大量重建、数据迁移、备份或批量删除；同一磁盘组长期反复拥塞时，检查缓存盘的延迟和健康状态，以及阵列卡驱动和固件是否在兼容列表内。
+  kb: [326870, 438445, 421597, 418349]
+  versions: vSAN 6.x、7.x、8.x
+  fixed_in: ""
+  verified: true
+  note: "只取 vmkernel.log，不同时取 vCenter 事件 esx.problem.vsan.lsom.congestionthreshold，避免同一次拥塞计两次。拥塞阈值 200 是 KB 日志里的固定值，没有用作门槛；门槛按次数自定。旧版本日志没有对象号，object 为空时按主机计。"
+  overlap: ""
+
+- id: KB-VSAN-008
+  title: 主机失去全部 vSAN 网络
+  domain: vsan
+  class: A
+  sources:
+    - event
+    - log:vobd
+  match:
+    event_ids:
+      - esx.problem.vsan.no.network.connectivity
+      - vob.vsan.net.no.connectivity
+      - esx.audit.vsan.net.vnic.added
+      - vob.vsan.net.created
+    log_regex: '\[(?P<event>vob\.vsan\.net\.no\.connectivity|esx\.problem\.vsan\.no\.network\.connectivity|vob\.vsan\.net\.created|esx\.audit\.vsan\.net\.vnic\.added)\]'
+  group_by: host
+  still_present: state:vsan_vmk_missing
+  evaluator: pair
+  params:
+    start_ids: [esx.problem.vsan.no.network.connectivity, vob.vsan.net.no.connectivity]
+    clear_ids: [esx.audit.vsan.net.vnic.added, vob.vsan.net.created]
+  levels:
+    - {level: P1, when: "unresolved"}
+    - {level: P2, when: "count >= 1"}
+  exclude: []
+  meaning: 这台主机上最后一块承载 vSAN 流量的 vmk 网卡被删除或取消了 vSAN 用途，主机和集群其他成员断开，运行在上面的虚拟机可能卡死，集群会出现网络分区。
+  advice: 在主机的 VMkernel 适配器里给正确的 vmk 重新勾选 vSAN 流量；改网络或应用主机配置文件之前，先核对 vmk 的服务标记，迁移 vSAN 网卡时先加新的再删旧的。
+  kb: [400660, 435368, 429182]
+  versions: ""
+  fixed_in: ""
+  verified: true
+  note: "单独的 esx.audit.vsan.net.vnic.deleted（删掉一块但还有剩余）和 redundancy.lost 不收，见报告。计划内迁移若先删后加也会命中 P2，这是有意的：先删后加本身就会造成中断。"
+  overlap: ""
+
+- id: KB-VSAN-009
+  title: vSAN NVMe 盘超出预估寿命
+  domain: vsan
+  class: A
+  sources:
+    - event
+  match:
+    event_ids:
+      - esx.problem.vsan.health.ssd.endurance.error
+  group_by: host
+  still_present: state:device_present
+  evaluator: presence
+  params: {}
+  levels:
+    - {level: P2, when: "count >= 1"}
+  exclude: []
+  meaning: vSAN ESA 集群里有 NVMe 盘的写入量已经超过厂商给的寿命阈值，继续使用出故障的概率明显上升。
+  advice: 准备备盘，先把新盘加入存储池，再把这块旧盘上的数据安全迁出后下线；没有备盘就找硬件厂商申请更换。
+  kb: [326721]
+  versions: vSphere 8.0 U2 及以后（vSAN ESA）
+  fixed_in: ""
+  verified: true
+  note: "达到 90% 的预警事件 esx.problem.vsan.health.ssd.endurance.warning 没有收，见报告。事件消息里不带盘号，按主机计。"
+  overlap: ""
+
+- id: KB-VSAN-010
+  title: vSAN NVMe 盘只读或不可靠
+  domain: vsan
+  class: A
+  sources:
+    - event
+    - log:vobd
+  match:
+    event_ids:
+      - vob.vsan.lsom.readonlynvmediskhealthcriticalwarning
+      - vob.vsan.lsom.reliabilitynvmediskhealthcriticalwarning
+    log_regex: '\[vob\.vsan\.lsom\.(?:readonly|reliability)nvmediskhealthcriticalwarning\] NVMe critical health warning for disk (?P<object>\S+)'
+  group_by: host+device
+  still_present: state:device_present
+  evaluator: presence
+  params: {}
+  levels:
+    - {level: P1, when: "count >= 1"}
+  exclude: []
+  meaning: NVMe 盘自己报了严重健康告警，已经变成只读或被盘判定为不可靠。只读时写不进数据，vSAN 界面上这块盘仍可能显示正常，容易被忽略。
+  advice: 立即找硬件厂商检查并更换这块盘；更换前确认 vSAN 对象全部健康，必要时先把主机放进维护模式并选择确保数据可访问。
+  kb: [417677, 434866]
+  versions: vSAN 8.x
+  fixed_in: ""
+  verified: true
+  note: "只读事件在 vobd 原文逐字核对；可靠性下降事件只在 KB 的事件对照表里出现，没有日志原文。温度、备用电容失效两类告警没收，见报告。"
+  overlap: ""
+
+- id: KB-VSAN-011
+  title: vSAN 对象创建失败
+  domain: vsan
+  class: A
+  sources:
+    - event
+  match:
+    event_ids:
+      - vob.vsanprovider.object.creation.failed
+  group_by: host
+  still_present: recent
+  evaluator: count
+  params: {}
+  levels:
+    - {level: P2, when: "count >= 3"}
+    - {level: P3, when: "count >= 1"}
+  exclude: []
+  meaning: 在 vSAN 上新建虚拟机磁盘、交换文件等对象时失败，表现为部署虚拟机失败、虚拟机开不了机。常见原因是存储策略要求的主机数超过集群实际数量、策略用了不支持的功能，或 vSAN 授权过期。
+  advice: 先看 vSAN 授权是否到期；再核对出错虚拟机所用存储策略的容错级别和条带要求，与每个站点的主机数是否匹配；集群健康检查有红色项时先处理红色项。
+  kb: [391524, 419412, 449103, 412552]
+  versions: ""
+  fixed_in: ""
+  verified: true
+  note: "单次失败多见于新建虚拟机时选错策略，所以只给 P3。"
+  overlap: ""
+
+# ---------- 以下为 vSAN 健康检查说明（标准巡检 DS-020 已桥接，加载器不另出发现，只补含义、建议和 KB） ----------
+# 名称对齐依据：标准巡检和深度巡检共用 collection/pyvmomi_collector.py 第 3613-3630 行，异常项的 component 字段按
+# testName → name → label → title → id → testId → groupName → groupId 顺序取第一个非空值，正常情况下是英文显示名
+# （如 "vSAN object health"）。所以 health_checks 以显示名为主，另列 KB 里核对到的 com.vmware.vsan.health.test.* 完整 testId 作兜底；
+# esxcli 短名（objecthealth 等）采集里不会出现，已删除。显示名大小写在不同版本间不一致，加载器宜不区分大小写匹配。
+
+- id: KB-VSAN-012
+  title: vSAN 对象健康异常
+  domain: vsan
+  class: A
+  sources:
+    - vsan_health
+  match:
+    health_checks:
+      - vSAN Object Health
+  group_by: cluster
+  still_present: persistent
+  evaluator: health_status
+  params: {}
+  levels:
+    - {level: P1, when: 'status == "red"'}
+    - {level: P2, when: 'status == "yellow"'}
+  exclude: []
+  meaning: 集群里有虚拟机对象副本不全（冗余下降）或已经不可访问。不可访问的对象对应的虚拟机文件读写不了。
+  advice: 先看对象健康里各状态的数量，不可访问的优先处理；查同一时间是否有主机断开、磁盘故障或网络分区；正在重建的等重建完成再做维护操作，不要在冗余不足时再让其他主机进维护模式。
+  kb: [326929, 389599, 392542]
+  versions: ""
+  fixed_in: ""
+  verified: true
+  note: ""
+  overlap: DS-020
+
+- id: KB-VSAN-013
+  title: vSAN 集群网络分区
+  domain: vsan
+  class: A
+  sources:
+    - vsan_health
+  match:
+    health_checks:
+      - vSAN Cluster Partition
+      - com.vmware.vsan.health.test.clusterpartition
+      - Hosts with connectivity issues
+      - com.vmware.vsan.health.test.hostconnectivity
+  group_by: cluster
+  still_present: persistent
+  evaluator: health_status
+  params: {}
+  levels:
+    - {level: P1, when: 'status == "red"'}
+    - {level: P2, when: 'status == "yellow"'}
+  exclude: []
+  meaning: vSAN 主机之间不能互通，集群被分成几块各自为政，分区外主机上的数据访问不到，虚拟机可能不可访问。
+  advice: 检查分区主机的 vSAN vmk 是否还在、IP 和 VLAN 是否正确、交换机端口是否正常；停电或交换机维护后出现的，先确认所有交换机都已恢复。
+  kb: [318839, 326428, 392542, 435368, 326617]
+  versions: ""
+  fixed_in: ""
+  verified: true
+  note: ""
+  overlap: DS-020
+
+- id: KB-VSAN-014
+  title: vSAN 网络连通或巨帧检查失败
+  domain: vsan
+  class: A
+  sources:
+    - vsan_health
+  match:
+    health_checks:
+      - Hosts small ping test (connectivity check)
+      - Hosts large ping test (MTU check)
+      - 'vSAN: Basic (unicast) connectivity check'
+      - 'vSAN: MTU check (ping with large packet size)'
+      - com.vmware.vsan.health.test.network.smallping
+      - com.vmware.vsan.health.test.network.largeping
+  group_by: cluster
+  still_present: persistent
+  evaluator: health_status
+  params: {}
+  levels:
+    - {level: P2, when: 'status == "red"'}
+    - {level: P3, when: 'status == "yellow"'}
+  exclude: []
+  meaning: vSAN 网卡之间小包或大包互 ping 不通。大包不通通常是两端或中间交换机的 MTU 设置不一致，大流量时会丢包、重传，存储变慢。
+  advice: 逐跳核对 vSAN vmk、虚拟交换机和物理交换机端口的 MTU 是否一致；小包也不通时按网络分区处理。
+  kb: [326823, 429182, 392542, 326617]
+  versions: ""
+  fixed_in: ""
+  verified: true
+  note: "小包不通通常同时触发网络分区检查（KB-VSAN-013，P1）。"
+  overlap: DS-020
+
+- id: KB-VSAN-015
+  title: vSAN 物理盘运行状态异常
+  domain: vsan
+  class: A
+  sources:
+    - vsan_health
+  match:
+    health_checks:
+      - Operation Health
+      - com.vmware.vsan.health.test.physdiskoverall
+  group_by: cluster
+  still_present: persistent
+  evaluator: health_status
+  params: {}
+  levels:
+    - {level: P1, when: 'status == "red"'}
+    - {level: P2, when: 'status == "yellow"'}
+  exclude: []
+  meaning: 有物理盘处于故障、不健康、正在迁出数据或检测到 I/O 卡死等非正常状态。
+  advice: 在健康检查里找到具体是哪块盘、什么状态，再对照本报告里对应的磁盘问题处理；需要换盘的，换盘前确认数据迁移或重建已完成。
+  kb: [326969, 392542, 326617]
+  versions: ""
+  fixed_in: ""
+  verified: true
+  note: ""
+  overlap: DS-020
+
+- id: KB-VSAN-016
+  title: vSAN 物理盘拥塞
+  domain: vsan
+  class: A
+  sources:
+    - vsan_health
+  match:
+    health_checks:
+      - Congestion
+  group_by: cluster
+  still_present: persistent
+  evaluator: health_status
+  params: {}
+  levels:
+    - {level: P2, when: 'status == "red"'}
+    - {level: P3, when: 'status == "yellow"'}
+  exclude: []
+  meaning: 某些磁盘组下层处理速度跟不上上层的 I/O，vSAN 正在给写入限速，虚拟机会感觉存储变慢。
+  advice: 查拥塞磁盘组所在主机当时是否有重建、迁移或大批量写入；长期拥塞时检查缓存盘延迟和阵列卡驱动固件。
+  kb: [326891, 326870, 392542]
+  versions: ""
+  fixed_in: ""
+  verified: true
+  note: ""
+  overlap: DS-020
+
+- id: KB-VSAN-017
+  title: vSAN 存储控制器不在兼容列表
+  domain: vsan
+  class: A
+  sources:
+    - vsan_health
+  match:
+    health_checks:
+      - SCSI controller is VMware certified
+      - Controller driver is VMware certified
+      - Controller firmware is VMware certified
+      - com.vmware.vsan.health.test.controlleronhcl
+      - com.vmware.vsan.health.test.controllerdriver
+      - com.vmware.vsan.health.test.controllerfirmware
+  group_by: cluster
+  still_present: persistent
+  evaluator: health_status
+  params: {}
+  levels:
+    - {level: P2, when: 'status == "red"'}
+    - {level: P3, when: 'status == "yellow"'}
+  exclude: []
+  meaning: 阵列卡型号、驱动或固件版本不在 vSAN 兼容列表里。很多磁盘离线、I/O 卡死、性能抖动的问题最后都追到驱动和固件组合上，出问题时原厂支持也会先要求整改。
+  advice: 先确认兼容性数据库是最新的（离线环境要手动导入新库，旧库会误报）；仍不符合的，按兼容列表把驱动和固件成对升级到推荐版本，先在一台主机上验证。
+  kb: [319933, 326965, 326630, 326617]
+  versions: ""
+  fixed_in: ""
+  verified: true
+  note: "离线环境兼容性数据库过期会让这几项变黄，属误报来源。"
+  overlap: DS-020
+
+- id: KB-VSAN-018
+  title: 主机与 vCenter 时间不同步
+  domain: vsan
+  class: A
+  sources:
+    - vsan_health
+  match:
+    health_checks:
+      - Time Synchronization Across Hosts and VC
+      - Time is synchronized across hosts and VC
+  group_by: cluster
+  still_present: persistent
+  evaluator: health_status
+  params: {}
+  levels:
+    - {level: P2, when: 'status == "red"'}
+    - {level: P3, when: 'status == "yellow"'}
+  exclude: []
+  meaning: 有主机和 vCenter 的时间相差超过约 60 秒。时间偏差会影响证书校验、日志对时和 vSAN 的部分管理功能。
+  advice: 主机和 vCenter 都指向同一组可达的 NTP 服务器并启用服务；新加入的主机先校时再加入集群。
+  kb: [326424, 420270]
+  versions: ""
+  fixed_in: ""
+  verified: true
+  note: "健康检查名称在不同版本里有两种写法，两种都列上。"
+  overlap: DS-020
+
+- id: KB-VSAN-019
+  title: vSAN 后台服务未正常运行
+  domain: vsan
+  class: A
+  sources:
+    - vsan_health
+  match:
+    health_checks:
+      - vSAN daemon liveness
+  group_by: cluster
+  still_present: persistent
+  evaluator: health_status
+  params: {}
+  levels:
+    - {level: P1, when: 'status == "red"'}
+    - {level: P2, when: 'status == "yellow"'}
+  exclude: []
+  meaning: 某台主机上负责对象放置、修复和集群成员管理的 vSAN 后台进程没在运行。这时新建虚拟机、建带内存的快照、故障后的自动重建都可能做不了。
+  advice: 在健康检查里看是哪台主机哪个进程，登录主机重启该服务；反复停止的，收集主机日志找原厂分析。
+  kb: [318410, 392542]
+  versions: ""
+  fixed_in: ""
+  verified: true
+  note: ""
+  overlap: DS-020
+
+- id: KB-VSAN-020
+  title: vSAN 组件元数据异常
+  domain: vsan
+  class: A
+  sources:
+    - vsan_health
+  match:
+    health_checks:
+      - Component Metadata Health
+      - com.vmware.vsan.health.test.componentmetadata
+  group_by: cluster
+  still_present: persistent
+  evaluator: health_status
+  params: {}
+  levels:
+    - {level: P1, when: 'status == "red"'}
+    - {level: P2, when: 'status == "yellow"'}
+  exclude: []
+  meaning: vSAN 发现个别组件的元数据有问题。vSAN 不会因此自动下线这块盘，但个别情况下会进一步影响对应对象的可用性。
+  advice: 记下健康检查里列出的组件和所在盘，检查该盘和阵列卡的健康状态与驱动固件；持续存在的，联系原厂支持处理，不要自行删除组件。
+  kb: [327060, 392542, 326617]
+  versions: ""
+  fixed_in: ""
+  verified: true
+  note: ""
+  overlap: DS-020
+
+- id: KB-VSAN-021
+  title: vSAN 有主机未上报性能数据
+  domain: vsan
+  class: A
+  sources:
+    - vsan_health
+  match:
+    health_checks:
+      - All hosts contributing stats
+  group_by: cluster
+  still_present: persistent
+  evaluator: health_status
+  params: {}
+  levels:
+    - {level: P3, when: 'status == "red" or status == "yellow"'}
+  exclude: []
+  meaning: vSAN 性能服务里有主机没有上报性能数据，这些主机的性能图表会缺数据。常见原因是主机证书更换后主机之间 SSL 校验失败，也可能是主机防火墙规则没刷新。
+  advice: 在性能服务健康检查里看是哪几台主机；最近换过主机证书的，在 vCenter 中为这些主机续订证书，再重启 vsan-health 服务；也可在该主机上刷新防火墙规则后等待一个采集周期复查。
+  kb: [326431, 326981]
+  versions: vSAN 全部版本
+  fixed_in: ""
+  verified: true
+  note: "由 KB-VSAN-002 的健康检查部分拆出（11-07 拍板）。日志能确认是证书原因时由 002 定级。"
+  overlap: DS-020

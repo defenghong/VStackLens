@@ -5,7 +5,7 @@ import json
 import sqlite3
 import threading
 from vstacklens.db.connection import connect, init_db
-from vstacklens.deep.backup import backup_before_migration
+from vstacklens.db.maintenance import migration_backup as backup_before_migration
 from vstacklens.core.process_identity import OwnerState, owner_alive
 
 _SCHEMA_LOCK = threading.RLock()

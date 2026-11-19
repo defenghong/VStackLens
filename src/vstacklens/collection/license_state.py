@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 SCHEMA = "entity-license-v1"
-PERPETUAL_DAYS = 999999  # Compatibility only; requires explicit expiry evidence.
+PERPETUAL_DAYS = 999999  # Compatibility only; requires verified entitlement evidence.
 EXPIRY_KEYS = {"expirationdate", "expirydate", "expires"}
 PRODUCTS = {
     "vCenter": {"vmware virtualcenter server", "vmware vcenter server"},
@@ -16,6 +16,20 @@ KNOWN_PRODUCTS = set().union(*PRODUCTS.values()) | {"vmware vsan", "vmware vsan 
 
 def _properties(value: Any) -> list[tuple[str, Any]]:
     return [(str(p.key).casefold(), p.value) for p in (getattr(value, "properties", None) or [])]
+
+
+def expiry_property(key: str) -> bool:
+    return 'expir' in key.casefold() or key.casefold() == 'expires'
+
+
+def complete_perpetual_properties(state: dict[str, Any]) -> bool:
+    capture = state.get('property_capture') or {}
+    keys = capture.get('keys')
+    return (state.get('object_type') == 'vCenter' and state.get('is_evaluation') is False
+            and state.get('query_status') == 'success' and state.get('assigned') is True
+            and capture.get('status') == 'success' and capture.get('complete') is True
+            and isinstance(keys, list) and bool(keys)
+            and all(isinstance(key, str) and key.strip() and not expiry_property(key) for key in keys))
 
 
 def _date(value: Any) -> datetime | None:
@@ -118,7 +132,13 @@ def query_entity_license(content: Any, entity_id: str, object_type: str, instanc
             state["records"].append(record)
             assignment_props = _properties(assignment)
             try:
-                props = _properties(info)
+                raw_properties = getattr(info, 'properties', None)
+                props = [(str(p.key).casefold(), p.value) for p in (raw_properties or [])]
+                # pyVmomi also returns [] for an unset optional array. It is not
+                # proof that a complete server-side property list was received.
+                complete = bool(raw_properties) and all(isinstance(p.key, str) and p.key.strip() for p in raw_properties)
+                record['property_capture'] = {'status': 'success' if raw_properties is not None else 'missing',
+                                              'complete': complete, 'keys': sorted(key for key, _ in props)}
             except Exception as exc:
                 products = [str(v).strip().casefold() for k, v in assignment_props if k == "productname" and v]
                 record["product_names"] = products
@@ -140,7 +160,7 @@ def query_entity_license(content: Any, entity_id: str, object_type: str, instanc
                 if any(p in PRODUCTS[object_type] for p in products):
                     product_conflict = True
                 continue
-            candidates.append((info, assignment_props, record))
+            candidates.append((info, assignment_props, record, props))
     except Exception as exc:
         return {**state, "query_status": "read_failed", "expiration_state": "read_failed",
                 "error_type": type(exc).__name__, "reason": "分配记录或许可证字段读取失败"}
@@ -158,10 +178,10 @@ def query_entity_license(content: Any, entity_id: str, object_type: str, instanc
     state.update(assignment_status="assigned", assigned=True)
     if len(candidates) != 1 or unknown_product:
         return {**state, "reason": "目标产品的分配记录不唯一或不完整，无法确认到期状态"}
-    info, assignment_props, record = candidates[0]
+    info, assignment_props, record, props = candidates[0]
+    state['property_capture'] = record['property_capture']
     state.update(name=record["name"], edition=record["edition"], product_version=record["product_version"])
     try:
-        props = _properties(info)
         explicit_type = [str(v).casefold() for k, v in props if k == "licensetype"]
         # Evaluation data can also describe evaluation left on a paid assignment.
         # Presence of that object alone does not mean evaluation is active.
@@ -174,6 +194,13 @@ def query_entity_license(content: Any, entity_id: str, object_type: str, instanc
             active_eval = None
         evaluation = next((v for k, v in assignment_props if k == "evaluation"), None)
         expiry = expiration_state(info, evaluation, active_evaluation=active_eval is True)
+        state['is_evaluation'] = active_eval
+        absent_direct_expiry = not hasattr(info, 'expirationDate')
+        if (expiry['state'] == 'unknown' and absent_direct_expiry and complete_perpetual_properties(state)
+                and not any(expiry_property(key) for key, _ in assignment_props)):
+            expiry = {'state': 'perpetual', 'reason': '非评估版，完整授权属性列表无到期相关属性',
+                      'proof': [{'meaning': 'complete_vcenter_properties_without_expiry',
+                                 'source_path': 'LicenseInfo.properties', 'keys': list(state['property_capture']['keys'])}]}
     except Exception as exc:
         return {**state, "expiration_state": "read_failed", "error_type": type(exc).__name__, "reason": "授权类型读取失败"}
     state.update(is_evaluation=active_eval, expiration_state=expiry["state"], reason=expiry["reason"])
@@ -210,12 +237,17 @@ def verified_state(props: dict[str, Any], host: bool = False, object_key: str | 
         return {}
     if state.get("expiration_state") == "perpetual":
         proof = state.get("perpetual_evidence")
-        valid = isinstance(proof, list) and bool(proof) and all(
-            isinstance(p, dict) and p.get("meaning") == "explicit_no_expiration"
+        def valid_proof(p):
+            if not isinstance(p, dict):
+                return False
+            if p.get('meaning') == 'complete_vcenter_properties_without_expiry':
+                return (not host and complete_perpetual_properties(state)
+                        and p.get('source_path') == 'LicenseInfo.properties'
+                        and p.get('keys') == (state.get('property_capture') or {}).get('keys'))
+            return (p.get("meaning") == "explicit_no_expiration"
             and str(p.get("value", "")).strip().casefold() in {"never", "perpetual", "永久授权"}
-            and str(p.get("source_path", "")).rsplit(".", 1)[-1].casefold() in EXPIRY_KEYS
-            for p in proof
-        )
+            and str(p.get("source_path", "")).rsplit(".", 1)[-1].casefold() in EXPIRY_KEYS)
+        valid = isinstance(proof, list) and bool(proof) and all(valid_proof(p) for p in proof)
         if not valid:
             return {**state, "expiration_state": "unknown", "days_remaining": None,
                     "reason": "永久标记缺少明确到期字段依据"}

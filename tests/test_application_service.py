@@ -116,7 +116,9 @@ def test_service_saves_and_loads_model_profiles_and_privacy_level(tmp_path: Path
     assert loaded.model_config_profiles[0].available_models == ["deepseek-reasoner", "deepseek-chat"]
     assert loaded.model_config_profiles[0].api_key == "sk-secret-key"
     assert loaded.model_config_profiles[1].provider == "ollama"
-    assert payload["model_config_profiles"][0]["api_key"] == "sk-secret-key"
+    assert "api_key" not in payload["model_config_profiles"][0]
+    assert payload["model_config_profiles"][0]["api_key_protected"]
+    assert "sk-secret-key" not in json.dumps(payload)
     assert payload["security_privacy_level"] == "local-only"
 
 
@@ -287,7 +289,7 @@ def test_desktop_defaults_use_local_app_data_and_builtin_rulepack(monkeypatch, t
     assert config.rulepack_path == builtin_rulepack_path()
     assert config.rulepack_path.exists()
     assert config.port == 443
-    assert config.ssl_no_verify is False
+    assert config.ssl_no_verify is True
 
 
 def test_desktop_config_defaults_to_simple_vcenter_connection() -> None:
@@ -302,7 +304,7 @@ def test_desktop_config_defaults_to_simple_vcenter_connection() -> None:
 
     assert config.vcenter == "10.0.0.10"
     assert config.port == 443
-    assert config.ssl_no_verify is False
+    assert config.ssl_no_verify is True
 
 
 def test_first_run_initializes_user_writable_workspace_without_password(monkeypatch, tmp_path: Path) -> None:
@@ -348,17 +350,17 @@ def test_artifact_safety_scan_detects_customer_visible_sensitive_terms(tmp_path:
 
     findings = scan_artifacts([report, payload, docx_path, zip_path])
     reasons = "\n".join(item.reason for item in findings)
-    sanitized = sanitize_text("password=secret token=abc Authorization: Bearer aaa C:\\Users\\admin\\project D:\\ExampleProject\\repo\\src\\vstacklens\\x.py traceback")
+    sanitized = sanitize_text("password=secret token=abc Authorization: Bearer aaa C:\\Users\\admin\\project <本机路径> traceback")
 
     assert findings
     for expected in ("Authorization", "P4", "期望值", "PDF", "本机源码", "TimeoutError", "本机 Python", "traceback", "凭据"):
         assert expected in reasons
     assert "secret" not in sanitized
-    assert "token" not in sanitized
+    assert "token=[已隐藏]" in sanitized
     assert "Authorization" not in sanitized
     assert "Bearer" not in sanitized
     assert "C:\\Users" not in sanitized
-    assert "D:\\ExampleProject" not in sanitized
+    assert "<本机路径>" not in sanitized
     assert "src\\vstacklens" not in sanitized
     assert "traceback" not in sanitized
 
@@ -386,9 +388,9 @@ def test_service_validates_rulepack_for_desktop_rulepack_page() -> None:
     result = service.validate_rulepack(RULEPACK)
 
     assert result.valid
-    assert result.rule_count == 67
+    assert result.rule_count == 85
     assert "评估基线校验通过" in result.message
-    assert "67" not in result.message
+    assert "85" not in result.message
 
 
 def test_service_runs_vcenter_pipeline_and_reads_report_history(monkeypatch, tmp_path: Path) -> None:
@@ -477,11 +479,11 @@ def test_service_runs_vcenter_pipeline_and_reads_report_history(monkeypatch, tmp
     } <= set(progress_messages)
 
 
-def test_certificate_verify_failure_stops_without_disabling_verification(monkeypatch, tmp_path: Path) -> None:
+def test_connection_uses_global_no_verify_and_continues_collection(monkeypatch, tmp_path: Path) -> None:
     ssl_modes: list[bool] = []
 
     class CertificateFallbackCollector:
-        def __init__(self, host, username, password, port=443, ssl_verify=False, timeout=8.0):  # noqa: ANN001
+        def __init__(self, host, username, password, port=443, ssl_verify=False, timeout=8.0, *, retry_attempts=0, cancel_requested=None):  # noqa: ANN001
             self.ssl_verify = ssl_verify
 
         def precheck(self) -> None:
@@ -490,7 +492,7 @@ def test_certificate_verify_failure_stops_without_disabling_verification(monkeyp
                 raise ssl.SSLCertVerificationError("certificate verify failed C:\\Users\\admin\\site-packages token=abc")
 
         def collect(self, context, plan, progress=None):
-            raise AssertionError("collection must not run after certificate verification failed")
+            return MockCollector(FIXTURE).collect(context, plan)
 
     monkeypatch.setattr("vstacklens.application.inspection_runner.PyVmomiCollector", CertificateFallbackCollector)
     service = InspectionService(config_path=tmp_path / "desktop_config.json")
@@ -506,26 +508,18 @@ def test_certificate_verify_failure_stops_without_disabling_verification(monkeyp
     )
 
     result = service.run_vcenter_inspection(config)
-    payload_text = (result.report_dir / "data" / "customer_report_payload.json").read_text(encoding="utf-8")
-    payload = json.loads(payload_text)
-    diagnostics_text = (result.report_dir / "engineering_diagnostics.md").read_text(encoding="utf-8")
-
-    assert ssl_modes == [True]
+    assert ssl_modes == [False]
     assert result.report_path.exists()
-    assert "vCenter 证书未通过可信链校验" not in payload_text
+    assert result.stage != "connection_failed"
+    payload = json.loads((result.report_dir / "data" / "customer_report_payload.json").read_text(encoding="utf-8"))
     assert payload["report_context"]["environment_info"]["security_warnings"] == []
-    assert "不校验证书模式下继续" not in diagnostics_text
-    raw_error = json.loads((result.report_dir / "collection_diagnostics.json").read_text(encoding="utf-8"))[0]
-    assert raw_error["category"] == "certificate_verification_failed"
-    for forbidden in ("secret", "token=abc", "C:\\Users", "site-packages", "Traceback"):
-        assert forbidden not in diagnostics_text
 
 
 def test_certificate_verify_success_does_not_retry_or_warn(monkeypatch, tmp_path: Path) -> None:
     ssl_modes: list[bool] = []
 
     class VerifiedCollector:
-        def __init__(self, host, username, password, port=443, ssl_verify=False, timeout=8.0):  # noqa: ANN001
+        def __init__(self, host, username, password, port=443, ssl_verify=False, timeout=8.0, *, retry_attempts=0, cancel_requested=None):  # noqa: ANN001
             self.ssl_verify = ssl_verify
 
         def precheck(self) -> None:
@@ -550,7 +544,7 @@ def test_certificate_verify_success_does_not_retry_or_warn(monkeypatch, tmp_path
     result = service.run_vcenter_inspection(config)
     payload = json.loads((result.report_dir / "data" / "customer_report_payload.json").read_text(encoding="utf-8"))
 
-    assert ssl_modes == [True]
+    assert ssl_modes == [False]
     assert payload["report_context"]["environment_info"]["security_warnings"] == []
 
 
@@ -558,7 +552,7 @@ def test_auth_failure_does_not_trigger_certificate_no_verify_retry(monkeypatch, 
     ssl_modes: list[bool] = []
 
     class AuthFailingCollector:
-        def __init__(self, host, username, password, port=443, ssl_verify=False, timeout=8.0):  # noqa: ANN001
+        def __init__(self, host, username, password, port=443, ssl_verify=False, timeout=8.0, *, retry_attempts=0, cancel_requested=None):  # noqa: ANN001
             self.ssl_verify = ssl_verify
 
         def precheck(self) -> None:
@@ -583,13 +577,12 @@ def test_auth_failure_does_not_trigger_certificate_no_verify_retry(monkeypatch, 
     )
 
     result = service.run_vcenter_inspection(config)
-    payload_text = (result.report_dir / "data" / "customer_report_payload.json").read_text(encoding="utf-8")
+    diagnostics_text = result.report_path.read_text(encoding="utf-8")
 
-    assert ssl_modes == [True]
-    assert "用户名或密码错误" not in payload_text
-    assert "collection_mode" not in payload_text
-    assert "connection_diagnostics" not in payload_text
-    assert "wrong" not in payload_text
+    assert ssl_modes == [False]
+    assert result.stage == "connection_failed" and result.docx_path is None and result.pdf_path is None
+    assert not (result.report_dir / "data" / "customer_report_payload.json").exists()
+    assert "wrong" not in diagnostics_text
 
 
 def test_platform_dashboard_reads_score_risk_and_asset_stats(monkeypatch, tmp_path: Path) -> None:
@@ -826,7 +819,7 @@ def test_service_connection_failure_still_generates_customer_report(monkeypatch,
     ssl_modes: list[bool] = []
 
     class FailingCollector:
-        def __init__(self, host, username, password, port=443, ssl_verify=False, timeout=8.0):  # noqa: ANN001
+        def __init__(self, host, username, password, port=443, ssl_verify=False, timeout=8.0, *, retry_attempts=0, cancel_requested=None):  # noqa: ANN001
             self.ssl_verify = ssl_verify
 
         def precheck(self) -> None:
@@ -852,46 +845,38 @@ def test_service_connection_failure_still_generates_customer_report(monkeypatch,
 
     result = service.run_vcenter_inspection(config)
     history = service.list_report_history(config.db_path)
-    payload_text = (result.report_dir / "data" / "customer_report_payload.json").read_text(encoding="utf-8")
-    payload = json.loads(payload_text)
-    env_info = payload["report_context"]["environment_info"]
+    payload_text = result.report_path.read_text(encoding="utf-8")
 
     assert result.report_path.exists()
     assert history[0].run_status == "failed"
     assert history[0].report_path == result.report_path
-    assert result.docx_path and result.docx_path.is_file()
+    assert result.docx_path is None
     assert result.pdf_path is None
-    assert result.pdf_error and "不生成基于空数据的客户 PDF" in result.pdf_error
+    assert result.pdf_error is None
     assert not list(result.report_dir.glob("*.pdf"))
     assert result.state == InspectionState.FAILED
-    assert result.stage == "delivery_failed"
+    assert result.stage == "connection_failed"
     assert service.get_progress(config.db_path, result.run_id).state == InspectionState.FAILED
-    diagnostics = json.loads((result.report_dir / "collection_diagnostics.json").read_text(encoding="utf-8"))
-    assert diagnostics[0]["category"] == "timeout"
-    assert "10060" in diagnostics[0]["message"]
-    engineering = (result.report_dir / "engineering_diagnostics.md").read_text(encoding="utf-8")
-    assert "未采集到 vCenter 清单数据" in engineering
-    assert "连接 vCenter 超时" in engineering
+    diagnostics = result.connection_diagnostic
+    assert diagnostics["category"] == "port_unreachable"
+    assert "10060" in diagnostics["detail"]
+    assert "未采集环境清单" in payload_text
+    assert "连接 vCenter 超时" in payload_text
     with connect(config.db_path) as conn:
         report_states = {row["report_type"]: dict(row) for row in conn.execute(
             "SELECT report_type, report_status, error_message FROM reports WHERE run_id = ?", (result.run_id,)
         )}
     assert report_states["html_package"]["report_status"] == "success"
-    assert report_states["docx"]["report_status"] == "success"
-    assert report_states["pdf"]["report_status"] == "failed"
-    assert "不生成基于空数据" in report_states["pdf"]["error_message"]
-    assert env_info == {"security_warnings": []}
-    assert "连接 vCenter 超时" not in payload_text
-    assert "collection_mode" not in payload_text
+    assert set(report_states) == {"html_package"}
     assert "wrong" not in payload_text
-    assert ssl_modes == [True]
+    assert ssl_modes == [False]
 
 
 def test_service_sdk_failure_does_not_attempt_rest_and_runs_connection_rule_only(monkeypatch, tmp_path: Path) -> None:
     ssl_modes: list[bool] = []
 
     class FailingCollector:
-        def __init__(self, host, username, password, port=443, ssl_verify=False, timeout=8.0):  # noqa: ANN001
+        def __init__(self, host, username, password, port=443, ssl_verify=False, timeout=8.0, *, retry_attempts=0, cancel_requested=None):  # noqa: ANN001
             self.ssl_verify = ssl_verify
 
         def precheck(self) -> None:
@@ -919,9 +904,7 @@ def test_service_sdk_failure_does_not_attempt_rest_and_runs_connection_rule_only
     )
 
     result = service.run_vcenter_inspection(config)
-    payload_text = (result.report_dir / "data" / "customer_report_payload.json").read_text(encoding="utf-8")
-    payload = json.loads(payload_text)
-    env_info = payload["report_context"]["environment_info"]
+    payload_text = result.report_path.read_text(encoding="utf-8")
     with connect(config.db_path) as conn:
         rule_results = [
             row["rule_id"]
@@ -931,12 +914,12 @@ def test_service_sdk_failure_does_not_attempt_rest_and_runs_connection_rule_only
             ).fetchall()
         ]
 
-    assert env_info == {"security_warnings": []}
+    assert result.stage == "connection_failed"
     assert rule_results == ["VSL-VC-001"]
-    assert "connection_diagnostics" not in payload_text
-    assert "collection_mode" not in payload_text
+    assert "SDK 接口不可用" in payload_text
+    assert "建议" in payload_text
     assert "secret" not in payload_text
-    assert ssl_modes == [True]
+    assert ssl_modes == [False]
 
 
 def test_winerror_10060_is_customer_readable_chinese() -> None:
@@ -1237,7 +1220,8 @@ def test_report_center_reads_new_old_and_incomplete_report_packages(monkeypatch,
     assert len(current_items) == 1
     assert current_items[0].report_type == "HTML · Word · PDF"
     assert current_items[0].report_path == result.report_path
-    assert (result.report_dir / "VStackLens-PDF-Report.pdf").is_file()
+    assert result.pdf_path.is_file()
+    assert result.pdf_path.stem == result.report_path.stem == result.report_dir.name
     assert service._report_item_path_key(current_items[0]) == str(result.report_dir.resolve()).casefold()
     assert old_dir not in dirs
     assert clean_dir in dirs

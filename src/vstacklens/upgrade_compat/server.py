@@ -19,11 +19,13 @@ class ServerCompatibilityResult:
 
 
 def match_server_model(store: HclStore, model: str | None, target_release: str) -> ServerCompatibilityResult:
+    from vstacklens.upgrade_compat.classification import normalized_server_model
     raw_model = str(model or "").strip()
-    normalized = _normalize_model(raw_model)
+    lookup_model = normalized_server_model(raw_model)
+    normalized = _normalize_model(lookup_model)
     if not normalized:
         return ServerCompatibilityResult("SERVER_UNKNOWN_MODEL", "主机 SMBiosModel 未采集", raw_model)
-    candidates = store.get_server_models(raw_model, source="vcg")
+    candidates = store.get_server_models(lookup_model, source="vcg")
     if not candidates:
         return ServerCompatibilityResult("SERVER_UNKNOWN_MODEL", "VCG server 类别未找到主机型号", raw_model)
     # get_server_models already favors exact SMBIOS/model equality; retain only

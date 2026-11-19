@@ -137,7 +137,7 @@ class DocxReportV2Engine(DocxReportEngine):
         style.font.color.rgb = color
 
     def _configure_header_footer(self, section: Any, report: ReportData) -> None:
-        customer = self._clean(report.customer_info.customer_name or "未指定客户")
+        customer = self._clean(report.customer_info.customer_name)
         header = section.header.paragraphs[0]
         header.alignment = WD_ALIGN_PARAGRAPH.LEFT
         header.paragraph_format.space_after = Pt(0)

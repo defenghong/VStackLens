@@ -17,6 +17,8 @@ class LocalResourceMonitor:
         self._stopped = False
         self._lock = threading.Lock()
         self._samples: list[tuple[float, dict[str, Any]]] = []
+        self._refreshed_rss: tuple[float, int | None] | None = None
+        self._boundary_peak_rss = 0
 
     def _sample(self) -> None:
         sampled_at = time.monotonic()
@@ -53,6 +55,7 @@ class LocalResourceMonitor:
     def latest_sample(self) -> dict[str, Any]:
         with self._lock:
             samples = list(self._samples[-2:])
+            refreshed = self._refreshed_rss
         if not samples:
             return {"status": "unavailable"}
         latest = dict(samples[-1][1])
@@ -64,11 +67,28 @@ class LocalResourceMonitor:
                 one_core = max(cpu, 0.0) / elapsed * 100.0
                 latest["cpu_percent_of_one_core"] = one_core
                 latest["cpu_percent_of_machine"] = one_core / max(os.cpu_count() or 1, 1)
+        if refreshed and refreshed[0] >= samples[-1][0]:
+            latest["rss_bytes"] = refreshed[1]
+            if refreshed[1] is not None:
+                latest["status"] = "ok"
         return latest
+
+    def refresh_rss(self) -> None:
+        """Resample at a step boundary without shortening the CPU interval."""
+        sampled_at = time.monotonic()
+        try:
+            sample = self.sampler()
+            rss = sample.get("rss_bytes") if sample.get("status") == "ok" else None
+        except Exception:
+            rss = None
+        with self._lock:
+            self._refreshed_rss = (sampled_at, rss)
+            self._boundary_peak_rss = max(self._boundary_peak_rss, int(rss or 0))
 
     def _summary(self) -> dict[str, Any]:
         with self._lock:
             samples = list(self._samples)
+            boundary_peak_rss = self._boundary_peak_rss
         valid = [(at, item) for at, item in samples if item.get("status") == "ok"]
         if not valid:
             return {"status": "unavailable", "sample_count": len(samples), "reason": "no successful local resource samples"}
@@ -90,7 +110,7 @@ class LocalResourceMonitor:
             "peak_cpu_percent_of_one_core": round(peak_cpu, 2),
             "peak_cpu_percent_of_machine": round(peak_cpu / cpu_count, 2),
             "logical_cpu_count": cpu_count,
-            "peak_rss_bytes": max(rss_values),
+            "peak_rss_bytes": max(boundary_peak_rss, max(rss_values)),
             "disk_read_bytes": max(int(last.get("read_bytes") or 0) - int(first.get("read_bytes") or 0), 0),
             "disk_write_bytes": max(int(last.get("write_bytes") or 0) - int(first.get("write_bytes") or 0), 0),
             "source": "local process sampler",
@@ -98,14 +118,34 @@ class LocalResourceMonitor:
 
 
 class LatchedResourceGuard:
-    """Keep a resource stop decision active for the rest of one collection run."""
+    """Latch memory for the active step, and other stops for the entire run."""
 
-    def __init__(self, check: Callable[[], str | None]) -> None:
+    def __init__(
+        self, check: Callable[[], str | None], *,
+        refresh_rss: Callable[[], None] | None = None,
+        cancelled: Callable[[], bool] | None = None,
+    ) -> None:
         self.check = check
+        self.refresh_rss = refresh_rss
+        self.cancelled = cancelled
         self.reason: str | None = None
+        self._lock = threading.Lock()
+
+    def _check(self) -> str | None:
+        if self.cancelled and self.cancelled():
+            self.reason = "cancelled"
+        if self.reason is None:
+            self.reason = self.check()
+        return self.reason
 
     def __call__(self) -> str | None:
-        if self.reason:
-            return self.reason
-        self.reason = self.check()
-        return self.reason
+        with self._lock:
+            return self._check()
+
+    def begin_step(self) -> str | None:
+        with self._lock:
+            if self.reason == "memory_limit_exceeded":
+                self.reason = None
+            if self.reason is None and self.refresh_rss:
+                self.refresh_rss()
+            return self._check()

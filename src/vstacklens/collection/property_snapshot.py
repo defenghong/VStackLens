@@ -63,13 +63,13 @@ class PropertySnapshot(StubAdapterAccessorMixin):
         cancelled: Callable[[], bool] | None = None,
         warning: Callable[[dict], None] | None = None,
         batch_size: int = 32,
-        max_cached_properties: int = 8192,
+        max_cached_properties: int | None = None,
     ) -> None:
         if not _supported_stub(raw_stub):
             raise TypeError("Property snapshot requires an ordinary vCenter SOAP SDK adapter")
         if not 1 <= batch_size <= 32:
             raise ValueError("Property snapshot batch_size must be between 1 and 32")
-        if max_cached_properties < 1:
+        if max_cached_properties is not None and max_cached_properties < 1:
             raise ValueError("max_cached_properties must be positive")
         self._raw = raw_stub
         self._paths = _normalise_paths(cache_paths_by_type)
@@ -77,6 +77,8 @@ class PropertySnapshot(StubAdapterAccessorMixin):
         self._warning = warning
         self._batch_size = batch_size
         self._max_cached_properties = max_cached_properties
+        self._planned_objects: set[tuple] = set()
+        self._planned_properties = 0
         self._cache: dict[tuple, object] = {}
         self._observations: list[dict] = []
         self._counts: Counter = Counter()
@@ -94,7 +96,7 @@ class PropertySnapshot(StubAdapterAccessorMixin):
 
     @property
     def counters(self) -> dict:
-        return dict(self._counts, cached_properties=len(self._cache), closed=self._closed)
+        return dict(self._counts, cached_properties=len(self._cache), cache_capacity=self._cache_capacity(), closed=self._closed)
 
     @property
     def observations(self) -> list[dict]:
@@ -109,6 +111,7 @@ class PropertySnapshot(StubAdapterAccessorMixin):
 
     def close(self) -> None:
         self._cache.clear()
+        self._planned_objects.clear()
         self._closed = True
 
     def _ensure_active(self) -> None:
@@ -204,12 +207,17 @@ class PropertySnapshot(StubAdapterAccessorMixin):
             obj, path, source=source, status=status, acquired_at=acquired_at,
             fault_type=type(fault).__name__ if fault else None))
 
+    def _cache_capacity(self) -> int:
+        if self._max_cached_properties is not None:
+            return self._max_cached_properties
+        return self._planned_properties + max(64, self._planned_properties // 4)
+
     def _store(self, obj, path, value, source, acquired_at) -> None:
         identity = self._identity(obj)
         if identity is None or path not in self._paths_for(obj):
             return
         key = (*identity, path)
-        if key not in self._cache and len(self._cache) >= self._max_cached_properties:
+        if key not in self._cache and len(self._cache) >= self._cache_capacity():
             self._counts["capacity_bypasses"] += 1
             return
         try:
@@ -237,13 +245,14 @@ class PropertySnapshot(StubAdapterAccessorMixin):
         raise RuntimeError("SOAP adapter returned a non-exception fault")
 
     def InvokeAccessor(self, mo, info):
+        # Cache values belong to this scope. Callers copy before editing.
         self._ensure_active()
         identity = self._identity(mo)
         cacheable = identity is not None and info.name in self._paths_for(mo)
         key = (*identity, info.name) if cacheable else None
         if key is not None and key in self._cache:
             self._counts["cache_hits"] += 1
-            return self._clone(self._cache[key])
+            return self._cache[key]
         self._counts["accessor_misses"] += 1
         try:
             value = StubAdapterAccessorMixin.InvokeAccessor(self, mo, info)
@@ -257,7 +266,7 @@ class PropertySnapshot(StubAdapterAccessorMixin):
         if cacheable:
             self._store(mo, info.name, value, "soap_accessor", _utc_now())
             if key in self._cache:
-                return self._clone(self._cache[key])
+                return self._cache[key]
         return value
 
     def prefetch(self, property_collector, objects: Iterable[ManagedObject],
@@ -280,9 +289,13 @@ class PropertySnapshot(StubAdapterAccessorMixin):
             if identity is None:
                 self._warn("foreign_object_not_prefetched", obj)
                 continue
+            eligible = self._paths_for(obj)
+            object_id = identity[3:]
+            if self._max_cached_properties is None and object_id not in self._planned_objects:
+                self._planned_objects.add(object_id)
+                self._planned_properties += len(eligible)
             paths = tuple(path for path in self._paths_for(obj, requested_paths)
-                          if path in self._paths_for(obj)
-                          and (*identity, path) not in self._cache)
+                          if path in eligible and (*identity, path) not in self._cache)
             if paths and identity not in seen:
                 seen.add(identity)
                 groups.setdefault((type(obj), paths), []).append(obj)

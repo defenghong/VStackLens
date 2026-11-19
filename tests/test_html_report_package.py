@@ -3,6 +3,8 @@ import re
 import zipfile
 from pathlib import Path
 
+import pytest
+
 from vstacklens.cli import cmd_run_mock
 from vstacklens.db.connection import connect
 from vstacklens.reports.context_builder import ReportContextBuilder
@@ -16,6 +18,21 @@ from vstacklens.rules.schema_validator import SchemaValidator
 ROOT = Path(__file__).resolve().parents[1]
 RULEPACK = ROOT / "rulepacks" / "builtin-vsphere-v1"
 FIXTURE = ROOT / "tests" / "fixtures" / "inventory_fail.json"
+
+
+def _assert_customer_wording(text, names):
+    for name in sorted(names, key=len, reverse=True):
+        if name:
+            text = text.replace(name, "客户对象")
+    for blocked in ("未确认", "缺字段", "不合规", "collected", "Health", "Capacity", "Network", "Resync", "Storage Policy"):
+        assert blocked not in text
+
+
+def registered_html(db_path):
+    with connect(Path(db_path)) as conn:
+        row = conn.execute("SELECT file_path FROM reports WHERE report_type='html_package' AND report_status='success' ORDER BY created_at DESC LIMIT 1").fetchone()
+    assert row is not None
+    return Path(row['file_path'])
 
 
 def test_run_mock_generates_five_chapter_offline_html_package(tmp_path: Path) -> None:
@@ -35,12 +52,14 @@ def test_run_mock_generates_five_chapter_offline_html_package(tmp_path: Path) ->
     )()
     cmd_run_mock(args)
 
-    index_path = report_dir / "index.html"
-    script_path = report_dir / "assets" / "report.js"
-    css_path = report_dir / "assets" / "report.css"
-    payload_path = report_dir / "data" / "customer_report_payload.json"
+    index_path = registered_html(args.db)
+    generated = index_path.parent
+    assert index_path.stem == generated.name
+    script_path = generated / "assets" / "report.js"
+    css_path = generated / "assets" / "report.css"
+    payload_path = generated / "data" / "customer_report_payload.json"
     assert index_path.exists() and script_path.exists() and css_path.exists() and payload_path.exists()
-    assert report_dir.with_suffix(".zip").exists()
+    assert (generated.parent / (generated.name + '.zip')).exists()
     index = index_path.read_text(encoding="utf-8")
     script = script_path.read_text(encoding="utf-8")
     css = css_path.read_text(encoding="utf-8")
@@ -54,8 +73,11 @@ def test_run_mock_generates_five_chapter_offline_html_package(tmp_path: Path) ->
     assert all(label in index for label in ("结论", "环境详情", "问题详情", "已通过的检查", "附录"))
     for removed in ("历史对比", "整改跟踪", "Storage Policy 分类", "免责声明"):
         assert removed not in index + script + css + public_data_text
-    for blocked in ("未确认", "缺字段", "不合规", "collected", "Health", "Capacity", "Network", "Resync", "Storage Policy"):
-        assert blocked not in index + script + css + public_data_text
+    fixture = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    names = {row["object_name"] for row in fixture["objects"]}
+    names.update(adapter["portgroup"] for row in fixture["objects"]
+                 for adapter in row.get("properties", {}).get("vmkernel_adapters", ()) if adapter.get("portgroup"))
+    _assert_customer_wording(index + script + css + public_data_text, names)
     # The restored inline SVG ring declares its XML namespace; that URI is
     # not an external resource. Permit only this exact xmlns attribute.
     import re
@@ -68,10 +90,17 @@ def test_run_mock_generates_five_chapter_offline_html_package(tmp_path: Path) ->
     assert compatibility_payload['document']==embedded_payload and compatibility_payload['title']
 
 
+def test_customer_object_names_do_not_disable_the_report_wording_check():
+    _assert_customer_wording("端口组 Management Network 的 MTU 为 1500 字节", {"Management Network"})
+    with pytest.raises(AssertionError):
+        _assert_customer_wording("Management Network 的 Network configuration failed", {"Management Network"})
+
+
 def test_single_page_problem_summary_uses_full_title_and_existing_copy() -> None:
     assert 'return `<tr><td class="problem-risk-${esc(item.level)}">${esc(item.level)}</td><td>${esc(item.title)}' in SINGLE_PAGE_REPORT_JS
     assert "summarySentence(item.current)" in SINGLE_PAGE_REPORT_JS
-    assert "见对应问题的处理建议" in SINGLE_PAGE_REPORT_JS
+    assert "见对应问题的处理建议" not in SINGLE_PAGE_REPORT_JS
+    assert 'summarySentence(item.remediation || "")' in SINGLE_PAGE_REPORT_JS
     assert "${esc(x.remediation)}" in SINGLE_PAGE_REPORT_JS
     assert HtmlReportPackageBuilder()._clean_customer_text("停止 TSM-SSH 服务") == "停止 SSH 服务"
 
@@ -220,7 +249,7 @@ def test_single_page_certificate_dates_group_by_cluster_and_flag_three_months() 
     assert not hosts[0]["expired"] and not hosts[0]["imminent"]
     assert hosts[1]["remainingDays"]==89 and hosts[1]["remainingLabel"]=="89 天" and hosts[1]["imminent"]
     assert hosts[1]["dateDerived"] and hosts[1]["expiresOn"]=="2026-12-22"
-    assert "vCenter 永久授权" in certificates["licenses"]
+    assert "vCenter 资料不足" in certificates["licenses"]
 
 
 def test_single_page_certificate_and_problem_markup_has_requested_structure() -> None:
@@ -520,11 +549,11 @@ def _legacy_run_mock_generates_customer_delivery_report_package_and_zip_without_
     run_comparison = report_context["remediation_tracking"]
     risk_groups = report_context["risk_group_summary"]
 
-    assert len(rule_catalog) == 67
+    assert len(rule_catalog) == 85
     assert len(inspection_results) > len(findings)
     assert all("raw_evidence" in item for item in findings)
     assert any(item.get("source_path") or item.get("threshold") for item in findings)
-    assert report_context["rule_catalog_summary"] == {"total": 67, "executable": 67, "implemented": 67}
+    assert report_context["rule_catalog_summary"] == {"total": 85, "executable": 85, "implemented": 85}
     assert "critical_pass_summary" not in report_context
     with connect(Path(args.db)) as conn:
         conn.execute(
@@ -535,7 +564,7 @@ def _legacy_run_mock_generates_customer_delivery_report_package_and_zip_without_
         )
         run_id = conn.execute("SELECT run_id FROM inspection_runs ORDER BY created_at DESC LIMIT 1").fetchone()["run_id"]
         stale_context = ReportContextBuilder().build(conn, run_id)
-    assert stale_context["rule_catalog_summary"] == {"total": 67, "executable": 67, "implemented": 67}
+    assert stale_context["rule_catalog_summary"] == {"total": 85, "executable": 85, "implemented": 85}
     assert "VSL-OLD-999" not in {rule["rule_id"] for rule in stale_context["rule_catalog"]}
     assert report_context["remediation_tracking"]["summary"] == {"new": 0, "existing": 0, "resolved": 0, "reopened": 0, "exception": 0}
     assert run_comparison["summary"] == report_context["remediation_tracking"]["summary"]
@@ -550,7 +579,8 @@ def _legacy_run_mock_generates_customer_delivery_report_package_and_zip_without_
     assert {"VSL-CL-007", "VSL-HOST-016", "VSL-VM-022"} <= executed_rule_ids
     assert {"VSL-CL-009", "VSL-CL-016", "VSL-VM-016", "VSL-VM-017", "VSL-VM-021"} <= executed_rule_ids
     assert {"VSL-CL-010", "VSL-HOST-014", "VSL-DS-007", "VSL-VM-014", "VSL-SEC-002", "VSL-VC-015"} <= executed_rule_ids
-    assert not {"VSL-DS-003", "VSL-VC-003", "VSL-VC-007", "VSL-VSAN-001", "VSL-CAP-002"} & executed_rule_ids
+    assert not {"VSL-VC-003", "VSL-VC-007", "VSL-VSAN-001", "VSL-CAP-002"} & executed_rule_ids
+    assert "VSL-DS-003" in executed_rule_ids
     assert not {"VSL-NET-001", "VSL-NET-005", "VSL-NET-006", "VSL-NET-007", "VSL-NET-008", "VSL-NET-010", "VSL-NET-012"} & executed_rule_ids
 
     vc_alarm = next(item for item in findings if item["rule_id"] == "VSL-VC-004")
@@ -597,11 +627,13 @@ def test_run_mock_keeps_inspection_db_when_report_dir_is_reused(tmp_path: Path) 
     cmd_run_mock(args)
 
     assert db_path.exists()
-    generated = next(report_dir.glob("VStackLens-report-*"))
-    assert (generated / "index.html").exists()
+    index_path = registered_html(db_path)
+    generated = index_path.parent
+    assert generated.parent == report_dir and index_path.stem == generated.name
+    assert index_path.exists()
     assert (generated / "data" / "customer_report_payload.json").exists()
     assert stale_file.read_text(encoding="utf-8") == "stale"
-    with zipfile.ZipFile(generated.with_suffix(".zip")) as archive:
+    with zipfile.ZipFile(generated.parent / (generated.name + '.zip')) as archive:
         names = set(archive.namelist())
     assert not any(name.endswith("inspection.db") for name in names)
 
@@ -626,8 +658,9 @@ def test_run_mock_uses_customer_name_argument_in_report_payload(tmp_path: Path) 
 
     cmd_run_mock(args)
 
-    payload = json.loads((report_dir / "data" / "customer_report_payload.json").read_text(encoding="utf-8"))
-    embedded_payload = _embedded_payload((report_dir / "index.html").read_text(encoding="utf-8"))
+    index_path = registered_html(args.db)
+    payload = json.loads((index_path.parent / "data" / "customer_report_payload.json").read_text(encoding="utf-8"))
+    embedded_payload = _embedded_payload(index_path.read_text(encoding="utf-8"))
     assert payload['document']['customer'] == "客户 A"
     assert embedded_payload['customer'] == "客户 A"
 
@@ -816,7 +849,7 @@ def test_health_html_customer_presentation_filters_and_merges_findings(tmp_path:
         "esxi-01.lab.local",
         "Host connection",
         "虚拟机存在快照",
-        "虚拟机配置了资源限制",
+        "资源限制",
     ]:
         assert expected in visible_text
     assert "VMware Tools" not in visible_text
@@ -889,7 +922,7 @@ def test_customer_visible_check_names_are_neutral_and_titles_are_separate() -> N
 
     rules = [SchemaValidator().validate_rule(raw) for raw in RulePackLoader().load_raw(RULEPACK)]
 
-    assert len(rules) == 67
+    assert len(rules) == 85
     for rule in rules:
         check_name = rule.report_fields.check_name_zh
         finding_title = rule.report_fields.finding_title_zh

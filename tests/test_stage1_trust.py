@@ -225,7 +225,7 @@ def test_partial_standard_api_failures_keep_all_details_without_credentials():
     assert [item["category"] for item in details] == ["api_error", "timeout"]
     assert all(item["exception_repr"] and item["traceback"] for item in details)
     assert "dummy-secret" not in json.dumps(details)
-    assert "admin@offline" not in json.dumps(details)
+    assert "admin@offline" in details[0]["exception_repr"]
 
 
 def test_pdf_content_is_actually_scanned(tmp_path):
@@ -298,7 +298,7 @@ def test_service_replaying_old_dataset_never_imports_later_evidence(tmp_path):
     replay = service._analyze_dataset_object(old, tmp_path / "replayed-old", create_offline_package=False)
     assert old.model_dump_json() == original
     assert replay.analysis.diagnostic.finding_lifecycle_history["entries"][0]["status"] == "OPEN"
-    metric_files = list(tmp_path.glob("replayed-old.deep-dataset-*/history/metrics/*.ndjson"))
+    metric_files = list(replay.report_dir.parent.glob(replay.report_dir.name + ".deep-dataset-*/history/metrics/*.ndjson"))
     assert metric_files
     values = [json.loads(line)["value"] for path in metric_files for line in path.read_text(encoding="utf-8").splitlines()]
     assert 99 not in values

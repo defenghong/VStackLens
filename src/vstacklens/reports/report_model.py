@@ -157,7 +157,7 @@ class ReportData(BaseModel):
 
     def write_json(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(self.model_dump_json(indent=2), encoding="utf-8")
+        path.write_text(self.model_dump_json(), encoding="utf-8")
 
     @classmethod
     def json_schema_text(cls) -> str:
@@ -165,9 +165,12 @@ class ReportData(BaseModel):
 
 
 class ReportDataFactory:
-    def from_context(self, context: dict[str, Any]) -> ReportData:
+    def from_context(self, context: dict[str, Any], *, build_customer_view: bool = True) -> ReportData:
+        from vstacklens.application.report_names import frozen_document_title, read_identity
+
         run = context.get("run", {})
         scope = context.get("scope", {})
+        identity = read_identity(run.get("asset_summary_json"))
         risk = context.get("risk_summary", {})
         executive = context.get("executive_summary", {})
         score_breakdown = context.get("score_breakdown", {})
@@ -182,17 +185,25 @@ class ReportDataFactory:
                                len(critical_gaps) if context.get("rule_catalog") else None,
                                context.get("health_impact_summary") if "health_impact_summary" in context else None)
         findings = [FindingItem(**self._finding_payload(item)) for item in context.get("findings", [])]
-        exception_findings = [FindingItem(**self._finding_payload(item)) for item in context.get("exception_findings", [])]
+        exception_findings = [
+            FindingItem(**self._finding_payload(item)) for item in context.get("exception_findings", [])
+        ]
         remediation_plan = [RemediationItem(**item) for item in context.get("remediation_plan", [])]
         recommendations = self._recommendations(risk, context.get("unavailable_results", []))
+        report_info = ReportInfo(
+            report_id=f"report-{run.get('run_id', '')}",
+            generated_at=run.get("updated_at") or run.get("created_at") or "",
+            run_id=run.get("run_id", ""),
+        )
+        if identity is None:
+            customer_name = _customer_label(scope.get("customer_name"), "未指定客户")
+        else:
+            customer_name = identity["customer_name"]
+            report_info.report_title = frozen_document_title(identity)
         result = ReportData(
-            report_info=ReportInfo(
-                report_id=f"report-{run.get('run_id', '')}",
-                generated_at=run.get("updated_at") or run.get("created_at") or "",
-                run_id=run.get("run_id", ""),
-            ),
+            report_info=report_info,
             customer_info=CustomerInfo(
-                customer_name=_customer_label(scope.get("customer_name"), "未指定客户"),
+                customer_name=customer_name,
                 site_name=_customer_label(scope.get("site_name"), "未指定站点"),
                 vcenter=scope.get("vcenter_host") or "",
             ),
@@ -246,18 +257,48 @@ class ReportDataFactory:
                 "certificate_license_evidence": context.get("certificate_license_evidence", []),
             },
         )
-        result.caliber_inputs = {"object_results": context.get("object_results", []), "findings": [x.model_dump() for x in result.findings]}
-        exception_keys = {(x.rule_id, str(x.evidence.get("object_key") or x.object_name)) for x in result.exception_findings}
-        comparison=context.get('history_comparison') or {}
-        if comparison.get('state')=='ready' and comparison.get('baseline_run_id') and comparison.get('comparison_run_id'):
-            result.appendix['history_comparison']={key:comparison.get(key,'') for key in
-                ('state','baseline_run_id','comparison_run_id','summary_text')}
+        result.caliber_inputs = {
+            "object_results": context.get("object_results", []),
+            "findings": [item.model_dump() for item in result.findings],
+            "captured_at": run.get("started_at") or run.get("created_at") or "",
+        }
+        quality = environment_info.get('collection_quality') or {}
+        if quality.get('state') == 'partial' and quality.get('reason'):
+            result.report_presentation['collection_partial'] = str(quality['reason'])
+        exception_keys = {
+            (item.rule_id, str(item.evidence.get("object_key") or item.object_name))
+            for item in result.exception_findings
+        }
+        comparison = context.get("history_comparison") or {}
+        if (
+            comparison.get("state") == "ready"
+            and comparison.get("baseline_run_id")
+            and comparison.get("comparison_run_id")
+        ):
+            result.appendix["history_comparison"] = {
+                key: comparison.get(key, "")
+                for key in ("state", "baseline_run_id", "comparison_run_id", "summary_text")
+            }
         for row in result.caliber_inputs["object_results"]:
-            row["approved_exception"] = (row.get("rule_id"), str(row.get("object_key") or row.get("object_name"))) in exception_keys
-        from vstacklens.reports.customer_caliber import ensure_report
-        ensure_report(result, context)
-        from vstacklens.reports.customer_view import get_customer_problem_view
-        get_customer_problem_view(result, context)
+            object_key = str(row.get("object_key") or row.get("object_name"))
+            row["approved_exception"] = (row.get("rule_id"), object_key) in exception_keys
+        from vstacklens.reports.customer_caliber import document_projection_scope, ensure_report
+        if build_customer_view:
+            ensure_report(result, context)
+        else:
+            # The snapshot is local to this read. Reuse the existing read-only
+            # projection scope; its nested evidence is shared only while the
+            # projection runs, and calculate() creates the returned records.
+            import threading
+            yield_for_ui = threading.current_thread() is not threading.main_thread()
+            with document_projection_scope(result, context, yield_for_ui=yield_for_ui):
+                ensure_report(result, context, _share_readonly_evidence=True, _yield_for_ui=yield_for_ui)
+        # A read-only historical caliber lookup consumes only customer_caliber;
+        # it must not rebuild the separate presentation view as well. Normal
+        # report construction retains the existing full presentation behavior.
+        if build_customer_view:
+            from vstacklens.reports.customer_view import get_customer_problem_view
+            get_customer_problem_view(result, context)
         return result
 
     def _finding_payload(self, item: dict[str, Any]) -> dict[str, Any]:

@@ -5,13 +5,14 @@ from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
 import sqlite3
+from vstacklens.collection import tls_policy
 import json
 from urllib.parse import urlparse
 
 from vstacklens.application.connection_probe import normalize_vcenter_address
 from vstacklens.core.ids import new_id
 from vstacklens.core.time import utc_now_iso
-from vstacklens.db.connection import connect, init_db
+from vstacklens.db.connection import connect, init_db, friendly_write_transaction
 
 
 @dataclass(slots=True)
@@ -64,34 +65,67 @@ def list_archives(db: Path) -> list[EnvironmentArchiveItem]:
     if not Path(db).is_file():
         return []
     with closing(connect(Path(db))) as conn:
-        rows = conn.execute("""SELECT v.*,c.customer_name,s.site_name FROM vcenters v
-            JOIN customers c ON c.customer_id=v.customer_id JOIN sites s ON s.site_id=v.site_id
-            ORDER BY v.updated_at DESC,v.vcenter_id""").fetchall()
+        rows = conn.execute(
+            "SELECT v.*,c.customer_name,s.site_name FROM vcenters v "
+            "JOIN customers c ON c.customer_id=v.customer_id JOIN sites s ON s.site_id=v.site_id "
+            "ORDER BY v.updated_at DESC,v.vcenter_id"
+        ).fetchall()
         result = []
         for row in rows:
-            env = EnvironmentArchiveItem(row["vcenter_id"], row["name"], row["customer_id"], row["customer_name"],
-                row["site_id"], row["site_name"], row["host"], row["port"], row["username"] or "", bool(row["ssl_verify"]), row["status"] == "active")
-            env.task_count = conn.execute("SELECT COUNT(*) FROM inspection_runs WHERE vcenter_id=?", (env.environment_id,)).fetchone()[0]
-            snapshots = conn.execute("SELECT run_id,collected_at FROM inventory_snapshots WHERE vcenter_id=? AND object_count>0 ORDER BY collected_at DESC", (env.environment_id,)).fetchall()
-            env.last_collected_at = next((s["collected_at"] for s in snapshots if not _diagnostic_details(conn, s["run_id"])), "")
-            run = conn.execute("SELECT * FROM inspection_runs WHERE vcenter_id=? ORDER BY COALESCE(started_at,created_at) DESC,rowid DESC LIMIT 1", (env.environment_id,)).fetchone()
+            env = EnvironmentArchiveItem(
+                row["vcenter_id"], row["name"], row["customer_id"], row["customer_name"],
+                row["site_id"], row["site_name"], row["host"], row["port"], row["username"] or "",
+                tls_policy.verify_peer_certificate(), row["status"] == "active",
+            )
+            env.task_count = conn.execute(
+                "SELECT COUNT(*) FROM inspection_runs WHERE vcenter_id=?", (env.environment_id,)
+            ).fetchone()[0]
+            snapshots = conn.execute(
+                "SELECT run_id,collected_at FROM inventory_snapshots WHERE vcenter_id=? AND object_count>0 "
+                "ORDER BY collected_at DESC", (env.environment_id,)
+            ).fetchall()
+            env.last_collected_at = next(
+                (item["collected_at"] for item in snapshots if not _diagnostic_details(conn, item["run_id"])), ""
+            )
+            run = conn.execute(
+                "SELECT * FROM inspection_runs WHERE vcenter_id=? "
+                "ORDER BY COALESCE(started_at,created_at) DESC,rowid DESC LIMIT 1", (env.environment_id,)
+            ).fetchone()
             if run:
-                env.latest_run_id, env.latest_status = run["run_id"], run["run_status"]
-                counts = {r["result_status"]: r["c"] for r in conn.execute("SELECT result_status,COUNT(*) c FROM rule_results WHERE run_id=? GROUP BY result_status", (env.latest_run_id,))}
+                env.latest_run_id = run["run_id"]
+                env.latest_status = run["run_status"]
+                counts = {item["result_status"]: item["c"] for item in conn.execute(
+                    "SELECT result_status,COUNT(*) c FROM rule_results WHERE run_id=? GROUP BY result_status",
+                    (env.latest_run_id,),
+                )}
                 gaps = counts.get("unavailable", 0) + counts.get("error", 0)
-                env.collection_result = {"failed": "最近任务失败", "cancelled": "最近任务已取消", "running": "采集中", "pending": "等待执行"}.get(env.latest_status, "部分采集" if gaps else "采集完成" if counts else "未获得检查结果")
+                states = {"failed": "最近任务失败", "cancelled": "最近任务已取消", "running": "采集中", "pending": "等待执行"}
+                default = "部分采集" if gaps else "采集完成" if counts else "未获得检查结果"
+                env.collection_result = states.get(env.latest_status, default)
                 if gaps:
-                    env.collection_result += f"（{counts.get('unavailable',0)} 项不可用，{counts.get('error',0)} 项异常）"
-                diagnostic_only = _diagnostic_details(conn, env.latest_run_id)
-                if diagnostic_only:
-                    env.collection_result = "未采集到清单（仅诊断）：" + str(diagnostic_only.get("message") or "接口检查未成功")
+                    env.collection_result += f"（{counts.get('unavailable', 0)} 项不可用，{counts.get('error', 0)} 项异常）"
+                diagnostic = _diagnostic_details(conn, env.latest_run_id)
+                if diagnostic:
+                    env.collection_result = "连接失败 · 仅诊断：" + str(diagnostic.get("message") or "接口检查未成功")
                 labels = {"html_package": "HTML", "docx": "Word", "pdf": "PDF"}
-                reports = conn.execute("SELECT report_type,report_status,file_path FROM reports WHERE run_id=?", (env.latest_run_id,)).fetchall()
-                env.available_formats = [label for kind, label in labels.items() if any(r["report_type"] == kind and r["report_status"] == "success" and r["file_path"] and Path(r["file_path"]).is_file() for r in reports)]
+                reports = conn.execute(
+                    "SELECT report_type,report_status,file_path FROM reports WHERE run_id=?", (env.latest_run_id,)
+                ).fetchall()
+                available = {
+                    entry["report_type"] for entry in reports
+                    if entry["report_status"] == "success" and entry["file_path"] and Path(entry["file_path"]).is_file()
+                }
+                env.available_formats = [label for kind, label in labels.items() if kind in available]
                 env.report_result = " · ".join(env.available_formats) or "最近任务报告不可用"
-                if diagnostic_only and env.available_formats:
+                if diagnostic and env.available_formats:
                     env.report_result += "（连接诊断报告）"
-                if any(r["report_type"] in labels and (r["report_status"] != "success" or not r["file_path"] or not Path(r["file_path"]).is_file()) for r in reports):
+                if any(
+                    entry["report_type"] in labels and (
+                        entry["report_status"] != "success" or not entry["file_path"]
+                        or not Path(entry["file_path"]).is_file()
+                    )
+                    for entry in reports
+                ):
                     env.report_result += "（部分报告失败或文件缺失）"
             result.append(env)
         return result
@@ -113,8 +147,7 @@ def save_archive(db: Path, *, name: str, address: str, customer_name: str, site_
     db = Path(db)
     if not db.exists():
         init_db(db)
-    with closing(connect(db)) as conn, conn:
-        conn.execute("BEGIN IMMEDIATE")
+    with friendly_write_transaction(db) as conn:
         previous = conn.execute("SELECT * FROM vcenters WHERE vcenter_id=?", (environment_id,)).fetchone() if environment_id else None
         if environment_id and previous is None:
             raise ValueError("环境档案不存在，请刷新后重试。")
@@ -147,7 +180,7 @@ def save_archive(db: Path, *, name: str, address: str, customer_name: str, site_
 
 
 def set_enabled(db: Path, environment_id: str, enabled: bool):
-    with closing(connect(Path(db))) as conn, conn:
+    with friendly_write_transaction(Path(db)) as conn:
         changed = conn.execute("UPDATE vcenters SET status=?,updated_at=? WHERE vcenter_id=?", ("active" if enabled else "disabled", utc_now_iso(), environment_id))
         if changed.rowcount != 1:
             raise ValueError("环境档案不存在。")

@@ -15,7 +15,7 @@ from vstacklens.rules.rulepack_loader import RulePackLoader
 from vstacklens.rules.safe_expression import SafeExpressionEngine
 from vstacklens.reports.rule_provenance import recorded_rule, judgment_provenance, capture_rule
 
-VERSION = "customer-caliber-20261013-original-results"
+VERSION = "customer-caliber-20261115-host-members"
 LEVELS = ("P1", "P2", "P3")
 INTERNAL_BRIDGE_RULES = frozenset({"VSL-DS-020"})
 DENIED_RULES = frozenset({
@@ -23,13 +23,13 @@ DENIED_RULES = frozenset({
     "VSL-CL-011", "VSL-HOST-025", "VSL-DS-019", "VSL-VM-024", "VSL-NET-015",
 })
 REVISED_RULES = frozenset({"VSL-DS-001", "VSL-VM-001", "VSL-VM-007", "VSL-VM-022"})
-APPROVED_PROJECTION_VERSION = "approved-applicability-20261023-v1"
+APPROVED_PROJECTION_VERSION = "approved-applicability-v2"
 _RESULT_STATUSES = ("passed", "failed", "unavailable", "not_applicable", "error")
 _document_projection_scope = ContextVar('document_projection_scope', default=None)
 
 
 @contextmanager
-def document_projection_scope(report, context=None):
+def document_projection_scope(report, context=None, *, yield_for_ui=False):
     """Reuse a read-only projection during one synchronous document build.
 
     The public API outside this scope still returns an independent deep copy.
@@ -44,7 +44,7 @@ def document_projection_scope(report, context=None):
     # existing projection algorithm. Trusted document readers do not mutate
     # nested captured evidence; share it for this scope instead of cloning it
     # once per saved check. The public API below retains full isolation.
-    projection=_build_approved_projection(report,context,share_evidence=True)
+    projection=_build_approved_projection(report,context,share_evidence=True,yield_for_ui=yield_for_ui)
     records,findings,checklist=_projection_inputs(report,context)
     token=_document_projection_scope.set((report,projection,records,findings,checklist))
     try:
@@ -53,9 +53,29 @@ def document_projection_scope(report, context=None):
         _document_projection_scope.reset(token)
 
 
-def _projection_digest(value: Any) -> str:
-    return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True,
-                                     separators=(",", ":"), default=str).encode("utf-8")).hexdigest()
+def _projection_digest(value: Any, *, yield_for_ui: bool = False) -> str:
+    if not yield_for_ui:
+        return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True,
+                                         separators=(",", ":"), default=str).encode("utf-8")).hexdigest()
+    # JSONEncoder's streaming representation uses the same options and bytes
+    # as dumps, but gives the Qt event loop opportunities to run during large
+    # historical snapshots.
+    from time import sleep
+    encoder = json.JSONEncoder(ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
+    digest = hashlib.sha256()
+    pieces = []
+    size = 0
+    for piece in encoder.iterencode(value):
+        pieces.append(piece)
+        size += len(piece)
+        if size >= 32768:
+            digest.update(''.join(pieces).encode('utf-8'))
+            pieces.clear()
+            size = 0
+            sleep(0)
+    if pieces:
+        digest.update(''.join(pieces).encode('utf-8'))
+    return digest.hexdigest()
 
 
 def _projection_inputs(report, context: dict[str, Any] | None):
@@ -102,7 +122,7 @@ def approved_result_projection(report, context: dict[str, Any] | None = None) ->
     """Return an isolated, approved applicability view; never re-evaluate a rule.
 
     Original records, findings, evidence and captured rule definitions stay intact.
-    Asset names are deliberately absent from the applicability identity.
+    Names support approved role fallbacks only; they never join separate assets.
     """
     source_records, findings, source_checklist = _projection_inputs(report, context)
     current=_document_projection_scope.get()
@@ -114,15 +134,37 @@ def approved_result_projection(report, context: dict[str, Any] | None = None) ->
     return _build_approved_projection(report,context)
 
 
-def _build_approved_projection(report,context=None,*,share_evidence=False):
+def _recorded_run_id(report):
+    """A composite delivery ID is not the original standard inspection's ID."""
+    run_id = str(getattr(getattr(report, 'report_info', None), 'run_id', '') or '')
+    integration = getattr(report, 'integration_summary', {}) or {}
+    originals = integration.get('legacy_assessments') or []
+    if not integration.get('legacy_present') or integration.get('run_id') != run_id or len(originals) != 1:
+        return run_id
+    entry = originals[0]
+    saved = entry.get('report') or {}
+    captured = str((saved.get('report_info') or {}).get('run_id') or '')
+    if (captured and entry.get('legacy_run_id') == captured
+            and saved.get('caliber_inputs') == getattr(report, 'caliber_inputs', None)
+            and saved.get('asset_inventory') == getattr(report, 'asset_inventory', None)):
+        return captured
+    return run_id
+
+
+def _build_approved_projection(report,context=None,*,share_evidence=False,yield_for_ui=False):
     source_records,findings,source_checklist=_projection_inputs(report,context)
     originals = source_records or []
-    run_id = str(getattr(getattr(report, "report_info", None), "run_id", "") or "")
+    run_id = _recorded_run_id(report)
     assets = (getattr(report, "asset_inventory", {}) or {}).get("details", {}) or {}
+    from vstacklens.inventory.vm_roles import RESOURCE_RULE_IDS, nsx_manager_asset_keys, resource_role_evidence
+    managers = nsx_manager_asset_keys(assets.get('VirtualMachine', []) or [])
     limitations = []
     vc_by_uuid: dict[str, set[str]] = {}
     vcenter_ids = set()
-    for row in originals:
+    for index, row in enumerate(originals):
+        if yield_for_ui and index and index % 64 == 0:
+            from time import sleep
+            sleep(0)
         if str(row.get("run_id") or "") != run_id or not run_id:
             continue
         vc_id = str(row.get("vcenter_id") or "")
@@ -132,6 +174,7 @@ def _build_approved_projection(report,context=None,*,share_evidence=False):
             vc_by_uuid.setdefault(str(row["object_key"]), set()).add(vc_id)
 
     asset_index: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+    role_index = {}
     identity_inputs = []
     for kind in ("VirtualMachine", "ClusterComputeResource"):
         for asset in assets.get(kind, []) or []:
@@ -142,12 +185,14 @@ def _build_approved_projection(report,context=None,*,share_evidence=False):
             vc_uuid = str(observations.get("vcenter_instance_uuid") or "")
             asset_type = str(asset.get("object_type") or kind)
             key = str(asset.get("object_key") or "")
+            role = resource_role_evidence(asset, managers) if kind == 'VirtualMachine' else None
             identity_inputs.append({"object_type": asset_type, "object_key": key,
                                     "run_id": asset_run, "vcenter_id": asset_vc,
                                     "vcenter_instance_uuid": vc_uuid,
                                     "is_template": properties.get("is_template"),
                                     "ha_enabled": properties.get("ha_enabled"),
-                                    "drs_enabled": properties.get("drs_enabled")})
+                                    "drs_enabled": properties.get("drs_enabled"),
+                                    "resource_role": role})
             asset_runs = {str(value) for value in (asset.get("run_id"), observations.get("run_id")) if value}
             if not run_id or asset_runs != {run_id} or not key or asset_type != kind:
                 continue
@@ -159,10 +204,14 @@ def _build_approved_projection(report,context=None,*,share_evidence=False):
             if not asset_vc or asset_vc not in vcenter_ids:
                 continue
             asset_index.setdefault((asset_vc, asset_type, key), []).append(properties)
+            role_index.setdefault((asset_vc, asset_type, key), []).append(role)
 
     records = [dict(row) for row in originals] if share_evidence else deepcopy(originals)
     changes = []
     for position, row in enumerate(records):
+        if yield_for_ui and position and position % 64 == 0:
+            from time import sleep
+            sleep(0)
         evidence = row.get("evidence") or {}
         identity = (str(row.get("vcenter_id") or ""), str(row.get("object_type") or ""),
                     str(row.get("object_key") or ""))
@@ -185,6 +234,10 @@ def _build_approved_projection(report,context=None,*,share_evidence=False):
         if identity[1] == "VirtualMachine" and properties.get("is_template") is True:
             reason = "TEMPLATE_NOT_APPLICABLE"
             asset_evidence = {"is_template": True, "source_field": "config.template"}
+        elif identity[1] == 'VirtualMachine' and rule_id in RESOURCE_RULE_IDS:
+            role = role_index[identity][0]
+            if role:
+                reason, asset_evidence = 'PRODUCT_DEFINED_RESOURCE_NOT_APPLICABLE', role
         elif identity[1] == "ClusterComputeResource":
             if rule_id in {"VSL-CL-002", "VSL-CL-009"} and properties.get("ha_enabled") is False:
                 reason, asset_evidence = "HA_DISABLED_NOT_APPLICABLE", {"ha_enabled": False}
@@ -216,11 +269,15 @@ def _build_approved_projection(report,context=None,*,share_evidence=False):
     existing_ids = {str(item.get("rule_id") or "") for item in checklist}
     for rule_id, first in first_by_rule.items():
         if rule_id not in existing_ids:
-            entry = {"rule_id": rule_id, "rule_name": first.get("rule_name") or first.get("title") or rule_id}
+            from vstacklens.reports.customer_names import customer_issue_name
+            entry = {"rule_id": rule_id, "rule_name": customer_issue_name(rule_id, first.get("rule_name") or first.get("title"))}
             snapshot = first.get("rule_snapshot") or (first.get("evidence") or {}).get("rule_snapshot")
             if snapshot:
                 entry["rule_snapshot"] = deepcopy(snapshot)
             checklist.append(entry)
+    from vstacklens.reports.customer_names import customer_issue_name
+    for item in checklist:
+        item["rule_name"] = customer_issue_name(item.get("rule_id"), item.get("rule_name"))
     if source_records is not None:
         for item in checklist:
             counts = counts_by_rule.get(str(item.get("rule_id") or ""), Counter())
@@ -236,7 +293,7 @@ def _build_approved_projection(report,context=None,*,share_evidence=False):
 
     fingerprint = _projection_digest({"version": APPROVED_PROJECTION_VERSION, "run_id": run_id,
                                       "object_results": originals, "findings": findings,
-                                      "checklist": source_checklist, "asset_identity": identity_inputs})
+                                      "checklist": source_checklist, "asset_identity": identity_inputs}, yield_for_ui=yield_for_ui)
     return {"version": APPROVED_PROJECTION_VERSION,
             "source": {"run_id": run_id, "vcenter_ids": sorted(vcenter_ids),
                        "vcenter_instance_uuids": sorted(vc_by_uuid), "fingerprint": fingerprint,
@@ -282,8 +339,12 @@ def reportable_result(item: dict[str, Any]) -> bool:
     return rule_id not in DENIED_RULES and rule_id in RULE_TO_CATEGORY and rule_grade(item) in LEVELS
 
 
-def evaluate_revised(item: dict[str, Any], properties: dict[str, Any], *, reinterpret: bool = False, rules: dict | None = None) -> dict[str, Any]:
-    item = deepcopy(item)
+def evaluate_revised(item: dict[str, Any], properties: dict[str, Any], *, reinterpret: bool = False,
+                     rules: dict | None = None, _share_readonly_evidence: bool = False) -> dict[str, Any]:
+    # Only the private DB replay path owns all source rows exclusively. It may
+    # share the nested, read-only evidence while copying each mutable top level.
+    # Public callers and explicit reinterpretation keep deep-copy isolation.
+    item = dict(item) if _share_readonly_evidence and not reinterpret else deepcopy(item)
     item["judgment_provenance"] = judgment_provenance(item)
     if not reinterpret:
         item["caliber_evidence_incomplete"] = item["judgment_provenance"]["mode"] == "ORIGINAL_WITH_LIMITS"
@@ -354,7 +415,8 @@ def calculate(
     findings: list[dict[str, Any]], *, records: list[dict[str, Any]] | None = None,
     assets: dict[str, list[dict[str, Any]]] | None = None, status_summary: dict[str, int] | None = None,
     asset_total: int = 0, critical_gap_count: int | None = None, run_id: str = "",
-    reinterpret: bool = False, rules: dict | None = None,
+    reinterpret: bool = False, rules: dict | None = None, _share_readonly_evidence: bool = False,
+    _yield_for_ui: bool = False,
 ) -> dict[str, Any]:
     from vstacklens.reports.category_mapping import map_findings_to_categories
     from vstacklens.reports.health_status import assess_health
@@ -364,11 +426,15 @@ def calculate(
     evaluated = []
     result_rows = []
     incomplete = False
-    for original in source:
+    for index, original in enumerate(source):
+        if _yield_for_ui and index and index % 64 == 0:
+            from time import sleep
+            sleep(0)
         merged = {**original, **originals.get((str(original.get("rule_id")), object_key(original)), {})}
         if original.get("result_status"):
             merged["result_status"] = original["result_status"]
-        merged = evaluate_revised(merged, lookup.get(object_key(merged), {}), reinterpret=reinterpret, rules=rules)
+        merged = evaluate_revised(merged, lookup.get(object_key(merged), {}), reinterpret=reinterpret, rules=rules,
+                                  _share_readonly_evidence=_share_readonly_evidence)
         result_rows.append(merged)
         incomplete = incomplete or bool(merged.get("caliber_evidence_incomplete"))
         if merged.get("result_status", "failed") == "failed" and not merged.get("approved_exception"):
@@ -377,7 +443,7 @@ def calculate(
     for item in findings:
         if item.get("grade_source_rule_id") and not any(x.get("rule_id") == item.get("rule_id") and object_key(x) == object_key(item) for x in evaluated):
             evaluated.append(item)
-    mapping = map_findings_to_categories(evaluated)
+    mapping = map_findings_to_categories(evaluated, assets=assets)
     impacts = Counter(str(x.get("health_impact") or "none") for x in evaluated if x.get("rule_id") not in INTERNAL_BRIDGE_RULES)
     statuses = dict(status_summary or Counter(str(x.get("result_status", "failed")) for x in source))
     if records is not None:
@@ -415,7 +481,8 @@ def public_summary(caliber: dict[str, Any]) -> dict[str, Any]:
     return summary
 
 
-def ensure_report(report, context: dict[str, Any] | None = None) -> dict[str, Any]:
+def ensure_report(report, context: dict[str, Any] | None = None, *, _share_readonly_evidence: bool = False,
+                  _yield_for_ui: bool = False) -> dict[str, Any]:
     cached = getattr(report, "customer_caliber", {})
     projection = approved_result_projection(report, context)
     cached_projection = cached.get("approved_projection") or {}
@@ -453,7 +520,9 @@ def ensure_report(report, context: dict[str, Any] | None = None) -> dict[str, An
             assets=report.asset_inventory.get("details", {}),
             status_summary=report.environment_summary.result_status_summary,
             asset_total=int(report.asset_inventory.get("total", 0)),
-            critical_gap_count=report.appendix.get("critical_gap_count"), run_id=report.report_info.run_id,
+            critical_gap_count=report.appendix.get("critical_gap_count"), run_id=projection['source']['run_id'],
+            _share_readonly_evidence=_share_readonly_evidence,
+            _yield_for_ui=_yield_for_ui,
         )
         if has_projection:
             caliber["approved_projection"] = {

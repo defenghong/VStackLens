@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from pathlib import Path
+from qt_refresh_utils import wait_for_refresh
 
 import pytest
 
@@ -146,54 +147,90 @@ def test_selected_environment_reaches_formal_service_request_without_saved_passw
 
 
 def test_actual_widgets_route_all_entries_with_scope_and_clear_password(archives, tmp_path, qt_application_lifetime):
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QPushButton
+    from qt_refresh_utils import wait_for_exit
+    from vstacklens.desktop.app import MainWindow
+
     service, db, a, b, empty = archives
     first = mock_run(db, a, tmp_path / "a", failing=True, all_formats=False)
     second = mock_run(db, b, tmp_path / "b", all_formats=False)
-    service.save_config(DesktopInspectionConfig(db_path=db, rulepack_path=ROOT / "rulepacks/builtin-vsphere-v1", report_output_dir=tmp_path))
-    from vstacklens.desktop.app import MainWindow
-    from PySide6.QtWidgets import QPushButton
+    service.save_config(DesktopInspectionConfig(
+        db_path=db, rulepack_path=ROOT / "rulepacks/builtin-vsphere-v1", report_output_dir=tmp_path,
+    ))
     window = MainWindow(service=service)
+    app = qt_application_lifetime
+    window._plan_timer.stop()
     window.show()
-    for env, run in ((a, first), (b, second), (empty, None)):
-        row = next(i for i,e in enumerate(window._environment_archives) if e.environment_id == env)
-        for target in ("asset_center", "risk_center", "history_compare", "report_center"):
-            window.environment_table.setCurrentCell(row, 0)
-            window.environment_links[target].click()
-            assert window._environment_id == env
-            assert window._caliber_run_id == (run.run_id if run else None)
-            assert all(item.run_id == run.run_id for item in window._asset_items) if run else not window._asset_items
-            assert all(item.run_id == run.run_id for item in window._report_items) if run else not window._report_items
-        if not run:
-            window.risk_non_reported.setChecked(True)
-            assert not window._risk_items
-    window._select_inspection_environment(a)
-    window.password_input.setText("previous-session-secret")
-    window._select_inspection_environment(b)
-    assert not window.password_input.text()
-    assert window._current_config().environment_id == b
-    window.password_input.setText("session-for-old-address")
-    selected = next(e for e in service.list_environment_archives(db) if e.environment_id == b)
-    service.save_environment_archive(db, environment_id=b, name=selected.name, customer_name=selected.customer_name,
-        customer_id=selected.customer_id, site_name=selected.site_name, address="192.0.2.119")
-    window._refresh_all_data()
-    assert window.vcenter_input.text() == "192.0.2.119"
-    assert not window.password_input.text()
-    window.password_input.setText("same-target-session")
-    service.save_environment_archive(db, environment_id=b, name=selected.name, customer_name=selected.customer_name,
-        customer_id=selected.customer_id, site_name="更名后的站点", address="192.0.2.119")
-    window._refresh_all_data()
-    assert window.site_input.text() == "更名后的站点"
-    assert window.password_input.text() == "same-target-session"
-    window.go_to_module("inspection_center")
-    window._select_inspection_environment(a)
-    assert window._environment_id == a
-    assert window._caliber_run_id == first.run_id
-    assert "客户甲" in window.current_object_label.text()
-    assert window._connection_status_text("success") == "未实时检测"
-    assert not any("PPT" in button.text() for button in window.findChildren(QPushButton))
-    window.go_to_module("dashboard")
-    assert window._environment_id is None
-    window.close()
+    try:
+        wait_for_refresh(window, app)
+        for archive_id in (a, b, empty):
+            expected = {first.run_id, second.run_id} if archive_id != empty else set()
+            representative = b if expected else empty
+            latest = second.run_id if expected else None
+            for text, module in [
+                ("资产", "asset_center"), ("风险", "risk_center"),
+                ("历史对比", "history_compare"), ("报告", "report_center"),
+            ]:
+                window.go_to_module("vcenter_management")
+                app.processEvents()
+                row = next(
+                    r for r in range(window.environment_table.rowCount())
+                    if window.environment_table.item(r, 0).data(Qt.UserRole) == archive_id
+                )
+                window.environment_table.setCurrentCell(row, 0)
+                app.processEvents()
+                control = next(
+                    button for button in window._nov_environment_card.findChildren(QPushButton)
+                    if button.text() == text and button.isVisible()
+                )
+                control.click()
+                wait_for_refresh(window, app)
+                assert window._active_module == module and window._environment_id == representative
+                assert window._caliber_run_id == latest
+                assert {r.run_id for r in window._nov_history_rows} == expected
+                assert {r.run_id for r in window._report_items} == expected
+                if latest is None:
+                    assert not window._asset_items and not window._risk_items
+                else:
+                    assert window._asset_items and all(item.run_id == latest for item in window._asset_items)
+        window.go_to_module("inspection_center")
+        combo = window.inspection_environment_combo
+        combo.setCurrentIndex(combo.findData(empty))
+        wait_for_refresh(window, app)
+        window.password_input.setText("previous-session-secret")
+        combo.setCurrentIndex(combo.findData(b))
+        wait_for_refresh(window, app)
+        assert not window.password_input.text() and window._current_config().environment_id == b
+
+        window.password_input.setText("session-for-old-address")
+        selected = next(env for env in service.list_environment_archives(db) if env.environment_id == b)
+        fields = {
+            "environment_id": b, "name": selected.name, "customer_name": selected.customer_name,
+            "customer_id": selected.customer_id, "site_name": selected.site_name, "address": "192.0.2.119",
+        }
+        service.save_environment_archive(db, **fields)
+        window._refresh_all_data()
+        wait_for_refresh(window, app)
+        assert window._current_config().environment_id == b
+        assert window.vcenter_input.text() == "192.0.2.119" and not window.password_input.text()
+        window.password_input.setText("same-target-session")
+        service.save_environment_archive(db, **{**fields, "site_name": "更名后的站点"})
+        window._refresh_all_data()
+        wait_for_refresh(window, app)
+        assert window.site_input.text() == "更名后的站点" and window.password_input.text() == "same-target-session"
+        combo.setCurrentIndex(combo.findData(a))
+        wait_for_refresh(window, app)
+        assert window._current_config().environment_id == a and not window.password_input.text()
+        assert window._caliber_run_id == first.run_id
+        assert window.environment_tab_buttons[a].isChecked()
+        assert window._connection_status_text("success") == "未实时检测"
+        assert not any("PPT" in button.text() for button in window.findChildren(QPushButton))
+        window.go_to_module("dashboard")
+        assert window._environment_id == a and window._caliber_run_id == first.run_id
+    finally:
+        window._begin_exit()
+        wait_for_exit(window, app)
 
 
 def test_inline_editor_registers_and_renames_without_ppt_or_password_persistence(archives, tmp_path, qt_application_lifetime):
@@ -205,17 +242,20 @@ def test_inline_editor_registers_and_renames_without_ppt_or_password_persistence
     from PySide6.QtWidgets import QPushButton
     window = MainWindow(service=service)
     window.go_to_module("vcenter_management"); window.show()
+    wait_for_refresh(window, qt_application_lifetime)
     window._edit_environment(None)
     window.environment_name_input.setText("新增环境")
     window.environment_customer_input.setEditText("离线新客户")
     window.environment_address_input.setText("192.0.2.118")
     save = next(b for b in window.findChildren(QPushButton) if b.text() == "保存资料")
     save.click()
+    wait_for_refresh(window, qt_application_lifetime)
     created = next(e for e in service.list_environment_archives(db) if e.name == "新增环境")
     assert not window.environment_editor.isVisible()
     window.environment_edit_button.click()
     window.environment_name_input.setText("改名且保留标识")
     save.click()
+    wait_for_refresh(window, qt_application_lifetime)
     renamed = next(e for e in service.list_environment_archives(db) if e.name == "改名且保留标识")
     assert renamed.environment_id == created.environment_id
     window.environment_toggle_button.click()
@@ -225,7 +265,9 @@ def test_inline_editor_registers_and_renames_without_ppt_or_password_persistence
 
 
 @pytest.mark.parametrize("failure", [ConnectionError("offline simulated connection failure"), PermissionError("NoPermission: offline access denied")])
-def test_connection_diagnostic_is_not_reported_as_successful_inventory_collection(archives, tmp_path, monkeypatch, failure):
+def test_connection_diagnostic_is_not_reported_as_successful_inventory_collection(
+    archives, tmp_path, monkeypatch, failure,
+):
     service, db, a, _, _ = archives
     from vstacklens.application.inspection_runner import VCenterRunRequest
     from vstacklens.application.connection_probe import ProbeResult
@@ -235,12 +277,15 @@ def test_connection_diagnostic_is_not_reported_as_successful_inventory_collectio
         def precheck(self):
             raise failure
     monkeypatch.setattr("vstacklens.application.inspection_runner.PyVmomiCollector", OfflineFailureCollector)
-    monkeypatch.setattr("vstacklens.application.inspection_runner.socket_probe", lambda *_: ProbeResult("failed", "离线模拟不可达"))
+    monkeypatch.setattr(
+        "vstacklens.application.inspection_runner.socket_probe", lambda *_: ProbeResult("failed", "离线模拟不可达")
+    )
     InspectionRunner().run_vcenter(VCenterRunRequest(db_path=db, environment_id=a,
         vcenter="192.0.2.111", username="offline", password="offline-fake",
         rulepack_path=ROOT / "rulepacks/builtin-vsphere-v1", report_dir=tmp_path / "diagnostic"))
     env = next(e for e in service.list_environment_archives(db) if e.environment_id == a)
-    assert "未采集到清单" in env.collection_result
+    assert env.collection_result.startswith("连接失败 · 仅诊断")
+    assert "未采集" not in env.collection_result
     from vstacklens.application.connection_probe import friendly_connection_error
     assert friendly_connection_error(failure) in env.collection_result
     assert env.last_collected_at == ""

@@ -133,7 +133,7 @@ def test_runner_blocks_only_affected_delivery_and_preserves_other_format_rows(sy
     if failure == "customer_payload":
         def html(self, report, context, output, **kwargs):
             result = original_html(self, report, context, output, **kwargs)
-            (output / "data" / "customer_report_payload.json").write_text('{"message":"P4"}', encoding="utf-8")
+            (output / "data" / "customer_report_payload.json").write_text('{"apiKey":"synthetic-blocked-key"}', encoding="utf-8")
             return result
         monkeypatch.setattr(module.HtmlReportPackageBuilder, "render", html)
     elif failure == "missing_word":

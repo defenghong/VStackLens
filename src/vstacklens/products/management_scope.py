@@ -1,15 +1,10 @@
-"""One management scope contract for collection, results and presentation.
-
-An unmarked saved module is historical: never infer a new scope from its date
-or product and never rewrite/filter it. New collectors resolve their scope and
-route subset before constructing a transport. No business collection switch is
-exposed by this round's public entry points.
-"""
+"""Versioned check and route sets shared by collection and presentation."""
 from __future__ import annotations
 
 from dataclasses import dataclass
 
 MANAGEMENT_SCOPE_ID = "management-v1"
+PRODUCT_SCOPE_ID = "product-read-v1"
 HISTORICAL_SCOPE_ID = "historical-unscoped"
 SCOPE_SCHEMA_VERSION = 1
 
@@ -42,7 +37,8 @@ class ManagementScope:
 
     def to_dict(self) -> dict:
         return {"id": self.scope_id, "schema_version": SCOPE_SCHEMA_VERSION,
-                "product": self.product, "kind": "management", "label": self.label}
+                "product": self.product, "kind": "management" if self.scope_id == MANAGEMENT_SCOPE_ID else "product",
+                "label": self.label}
 
 
 _DEFINITIONS = {
@@ -51,13 +47,34 @@ _DEFINITIONS = {
 }
 
 
+_PRODUCT_DEFINITIONS = {
+    "nsx": ManagementScope(
+        "nsx", "NSX 巡检", _NSX_CHECKS | {"nsx.hosts", "nsx.uplink_tunnels", "nsx.edge", "nsx.gateways"},
+        _NSX_ROUTES | frozenset((
+            "legacy_version", "policy_spec", "transport_nodes", "transport_status", "transport_modules",
+            "transport_resources", "tunnels", "uplink_profile", "remote_transport_status",
+            "edge_clusters", "edge_cluster_status", "t0", "t1", "t0_state", "t1_state",
+            "t0_static_routes", "t1_static_routes", "t0_locales", "t1_locales",
+            "t0_interfaces", "t1_interfaces", "bgp_neighbors", "bgp_status",
+        )), PRODUCT_SCOPE_ID),
+    "avi": ManagementScope(
+        "avi", "AVI 巡检", _AVI_CHECKS | {"AVI-A6-LOCAL", "AVI-C2", "AVI-C3", "AVI-C4", "AVI-C5", "AVI-C6"},
+        _AVI_ROUTES | frozenset((
+            "local_license", "ses", "se_inventory", "se_metrics", "se_groups", "se_group_runtime",
+            "virtual_services", "vs_inventory", "vsvips", "application_profiles", "network_profiles",
+            "pools", "pool_inventory", "server_runtime",
+        )), PRODUCT_SCOPE_ID),
+}
+
+
 def resolve_scope(product: str, requested: str | None = None) -> ManagementScope:
-    """Validate before any IO; this round has exactly one collection scope."""
     if product not in _DEFINITIONS:
-        raise ValueError("管理巡检范围仅适用于 NSX／AVI。")
-    if requested not in (None, MANAGEMENT_SCOPE_ID):
-        raise ValueError("本轮仅支持管理端巡检范围。")
-    return _DEFINITIONS[product]
+        raise ValueError("巡检范围仅适用于 NSX／AVI。")
+    if requested in (None, MANAGEMENT_SCOPE_ID):
+        return _DEFINITIONS[product]
+    if requested == PRODUCT_SCOPE_ID:
+        return _PRODUCT_DEFINITIONS[product]
+    raise ValueError("无法确认所选巡检范围。")
 
 
 def scope_label(product: str) -> str:
@@ -80,7 +97,7 @@ def module_scope(module: dict) -> ManagementScope | None:
     marker = (module.get("coverage") or {}).get("inspection_scope")
     if marker is None:
         return None
-    if not isinstance(marker, dict) or marker.get("id") != MANAGEMENT_SCOPE_ID:
+    if not isinstance(marker, dict) or marker.get("id") not in (MANAGEMENT_SCOPE_ID, PRODUCT_SCOPE_ID):
         raise ValueError("无法确认结果的巡检范围。")
     scope = resolve_scope(module.get("product"), marker["id"])
     if marker.get("product") != scope.product or marker.get("schema_version") != SCOPE_SCHEMA_VERSION:
@@ -89,7 +106,8 @@ def module_scope(module: dict) -> ManagementScope | None:
 
 
 def is_management_module(module: dict) -> bool:
-    return module_scope(module) is not None
+    scope = module_scope(module)
+    return scope is not None and scope.scope_id == MANAGEMENT_SCOPE_ID
 
 
 def is_management_check(product: str, check_or_id) -> bool:
@@ -100,7 +118,9 @@ def is_management_check(product: str, check_or_id) -> bool:
 
 def validate_module_scope(module: dict) -> None:
     scope = module_scope(module)
-    if scope is not None and any(not is_management_check(scope.product, check) for check in module.get("checks") or []):
+    if scope is not None and any(check.get("check_id") not in _EXECUTION
+                                 and str(check.get("check_id", "")).split(":", 1)[0] not in scope.check_ids
+                                 for check in module.get("checks") or []):
         # Reject leaks; never silently remove observations to make a result pass.
         raise ValueError("管理巡检结果包含范围外检查，已阻止汇总。")
 
@@ -114,9 +134,11 @@ def scoped_checks(module: dict) -> tuple[dict, ...]:
 def alarm_lifecycle(product: str, native_state) -> str:
     state = str(native_state or "").strip().upper()
     if product == "nsx":
-        return "active" if state in {"OPEN", "ACKNOWLEDGED"} else "cleared" if state == "RESOLVED" else "unknown"
+        return {"OPEN": "active", "ACKNOWLEDGED": "active", "SUPPRESSED": "active",
+                "RESOLVED": "cleared"}.get(state, "unknown")
     if product == "avi":
-        return "active" if state == "ALERT_STATE_ON" else "cleared" if state == "ALERT_STATE_OFF" else "unknown"
+        return {"ALERT_STATE_ON": "active", "ALERT_STATE_THROTTLED": "active",
+                "ALERT_STATE_OFF": "cleared", "ALERT_STATE_DISMISSED": "dismissed"}.get(state, "unknown")
     raise ValueError("原生告警生命周期仅适用于 NSX／AVI。")
 
 

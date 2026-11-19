@@ -17,7 +17,7 @@ VM_CASES = {
     "VSL-VM-001": ({"snapshot_age_days_max": 7}, {"snapshot_age_days_max": 6}),
     "VSL-VM-002": ({"tools_running": False}, {"tools_running": True}),
     "VSL-VM-003": ({"tools_outdated": True}, {"tools_outdated": False}),
-    "VSL-VM-004": ({"cpu_ready_percent": 5}, {"cpu_ready_percent": 4.9}),
+    "VSL-VM-004": ({"cpu_ready_percent": 5, "vcpu_count": 8}, {"cpu_ready_percent": 4.9, "vcpu_count": 8}),
     "VSL-VM-005": ({"swap_or_balloon_mb": 512}, {"swap_or_balloon_mb": 511}),
     "VSL-VM-006": ({"iso_mounted": True}, {"iso_mounted": False}),
     "VSL-VM-007": ({"snapshot_chain_depth": 3}, {"snapshot_chain_depth": 2}),
@@ -44,6 +44,10 @@ VM_CASES = {
     "VSL-VM-022": ({"needs_consolidation": True}, {"needs_consolidation": False}),
     "VSL-VM-023": (
         {"vm_on_local_datastore": True}, {"vm_on_local_datastore": False}
+    ),
+    "VSL-VM-025": (
+        {"guest_disk_applicable": True, "guest_disk_min_free_percent": 8},
+        {"guest_disk_applicable": True, "guest_disk_min_free_percent": 10},
     ),
 }
 CLUSTER_CASES = {

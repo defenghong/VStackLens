@@ -52,8 +52,9 @@ class PyVmomiCapabilityProbe:
         self.username = username
         self.password = password
         self.port = port
-        self.ssl_verify = ssl_verify
-        self.collector_helpers = PyVmomiCollector(host, username, password, port, ssl_verify)
+        from vstacklens.collection import tls_policy
+        self.ssl_verify = tls_policy.verify_peer_certificate()
+        self.collector_helpers = PyVmomiCollector(host, username, password, port, self.ssl_verify)
 
     def run(self, specs: tuple[ProbeSpec, ...] = M2B_CANDIDATE_SPECS) -> dict[str, Any]:
         try:
@@ -62,9 +63,8 @@ class PyVmomiCapabilityProbe:
         except ImportError as exc:
             raise RuntimeError("pyVmomi is not installed. Install with: python -m pip install -e .") from exc
 
-        ssl_context = None
-        if not self.ssl_verify:
-            ssl_context = ssl._create_unverified_context()  # noqa: SLF001 - explicit customer-configurable option
+        from vstacklens.collection import tls_policy
+        ssl_context = tls_policy.create_ssl_context()
         service_instance = SmartConnect(
             host=self.host,
             user=self.username,

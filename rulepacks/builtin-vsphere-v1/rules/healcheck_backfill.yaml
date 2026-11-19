@@ -102,7 +102,7 @@ rules:
   health_impact: none
   confidence_level: medium
   enabled: true
-  rule_version: 1.0.0
+  rule_version: 1.1.0
   applicable_versions: *vsphere_versions
   implementation_status: implemented
   execution_mode: default_enabled
@@ -117,6 +117,7 @@ rules:
     - host_hardware_health_red_count
     - host_hardware_health_issues
     - hardware_health_collector_source
+    - host.runtime.healthSystemRuntime.hardwareStatusInfo
     object_path: inventory.hosts
     sampling:
       required: false
@@ -141,8 +142,8 @@ rules:
     title_zh: ESXi 主机硬件健康状态异常
     check_name_zh: ESXi 主机硬件健康状态
     finding_title_zh: ESXi 主机硬件健康状态异常
-    plain_summary_zh: 检查 ESXi 主机硬件传感器和健康摘要，识别电源、风扇、温度、存储控制器等硬件状态风险。
-    failed_summary_zh: 主机硬件健康传感器返回 Yellow 或 Red 状态，需要结合硬件管理平台进一步确认。
+    plain_summary_zh: 检查主机传感器、存储控制器、内存和 CPU 状态。
+    failed_summary_zh: 主机硬件部件出现告警或严重异常，需要结合硬件管理平台复核。
     false_positive_notes_zh: 维护窗口、固件升级或厂商传感器短时波动可能造成短期状态变化。
     exception_guidance_zh: 记录硬件平台、传感器名称、厂商工单、处理计划和复核时间。
     when_to_ignore_zh: 已由硬件管理平台确认属于传感器误报且已有厂商说明时，可作为例外记录。
@@ -159,7 +160,7 @@ rules:
     verification_method: manual_check
     steps_zh:
     - 核对主机硬件健康传感器和厂商硬件管理平台状态。
-    - 对 Red 状态组件优先安排厂商排查或备件更换。
+    - 对红色状态的部件优先安排厂商排查或更换备件。
     - 处理后确认 vCenter 与硬件管理平台状态恢复正常。
   references: *vmware_docs
   report:
@@ -179,7 +180,7 @@ rules:
   health_impact: attention
   confidence_level: medium
   enabled: true
-  rule_version: 1.0.0
+  rule_version: 1.1.0
   applicable_versions: *vsphere_versions
   implementation_status: implemented
   execution_mode: default_enabled
@@ -193,42 +194,25 @@ rules:
     - datastore_is_vsan
     - vsan_api_status
     - vsan_issue_count
-    - vsan_capacity_issue
-    - vsan_cluster_enabled
-    - vsan_health_issue_count
-    - vsan_disk_health_issue_count
-    - vsan_object_health_issue_count
-    - vsan_resync_object_count
-    - vsan_used_percent
-    - vsan_free_gb
-    - datastore_capacity_gb
-    - vsan_collector_source
     object_path: inventory.datastores
     sampling:
       required: false
-  parameters:
-    vsan_used_warning_percent:
-      type: number
-      default: 80
-      override_allowed: true
+  parameters: {}
   condition:
     type: safe_expression
     not_applicable_when: datastore_is_vsan == False
-    unavailable_when: vsan_api_status in ['unsupported', 'unavailable', 'not_collected', 'api_error', 'ssl_error', 'method_not_found', 'permission_denied', 'timeout']
-    fail_when: vsan_api_status == 'collected' and vsan_issue_count > 0
-    pass_when: vsan_api_status == 'collected' and vsan_issue_count == 0
+    unavailable_when: vsan_standard_health == null and vsan_api_status != 'collected'
+    fail_when: vsan_issue_count > 0
+    pass_when: vsan_issue_count == 0
   severity_policy:
-    type: fixed
+    type: threshold
     default_level: P3
-    rules: []
+    rules:
+    - when: vsan_standard_health.level == 'P1'
+      level: P1
+    - when: vsan_standard_health.level == 'P2'
+      level: P2
     derived_category_levels:
-      VSAN-CLUSTER-HEALTH: P1
-      VSAN-DISK: P1
-      VSAN-OBJECT-HEALTH: P1
-      VSAN-OBJECT-VMDK: P1
-      VSAN-RESYNC: P1
-      VSAN-NETWORK: P1
-      VSAN-CAPACITY: P2
       VSAN-POLICY: P2
   evidence_schema:
     current_value_path: vsan_issue_count
@@ -238,8 +222,8 @@ rules:
     title_zh: vSAN 存储健康存在异常
     check_name_zh: vSAN 存储健康状态
     finding_title_zh: vSAN 存储健康存在异常
-    plain_summary_zh: 检查 vSAN Datastore 容量水位、集群启用状态、健康摘要、磁盘状态、对象状态和重同步状态。
-    failed_summary_zh: vSAN API 返回容量、集群、磁盘、对象或重同步相关异常，需要结合 vSAN Skyline Health 和客户变更计划复核。
+    plain_summary_zh: 按 vSAN 各健康检查的红色或黄色状态判断。
+    failed_summary_zh: vSAN 健康检查发现异常，明细列出各异常项的原始颜色和等级。
     false_positive_notes_zh: 短期迁移、重平衡、修复或扩容前临时状态变化时，应结合变更计划确认。
     exception_guidance_zh: 记录 vSAN 异常来源、影响对象、容量或修复计划、负责人和下一次复核时间。
     when_to_ignore_zh: 已有明确处理计划且 vSAN 健康项由当前维护窗口触发时，可阶段性作为例外观察。
@@ -276,7 +260,7 @@ rules:
   health_impact: none
   confidence_level: medium
   enabled: true
-  rule_version: 1.0.0
+  rule_version: 1.1.0
   applicable_versions: *vsphere_versions
   implementation_status: implemented
   execution_mode: default_enabled
@@ -287,6 +271,7 @@ rules:
     type: pyvmomi
     source_domain: config
     api_paths:
+    - connection_state
     - host_resource_overcommit
     - host_pcpu_count
     - host_memory_capacity_mb
@@ -309,7 +294,8 @@ rules:
       override_allowed: true
   condition:
     type: safe_expression
-    unavailable_when: host_vcpu_to_pcpu_ratio is null or host_memory_allocation_ratio is null
+    not_applicable_when: connection_state not in [null, '', 'connected']
+    unavailable_when: connection_state == '' or (host_vcpu_to_pcpu_ratio is null or host_memory_allocation_ratio is null)
     fail_when: host_vcpu_to_pcpu_ratio >= host_cpu_overcommit_ratio_warning or host_memory_allocation_ratio >= host_memory_overcommit_ratio_warning
     pass_when: host_vcpu_to_pcpu_ratio < host_cpu_overcommit_ratio_warning and host_memory_allocation_ratio < host_memory_overcommit_ratio_warning
   severity_policy:

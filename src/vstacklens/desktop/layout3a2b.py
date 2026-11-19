@@ -296,9 +296,13 @@ class Layout3a2bMixin:
             category=ui_text(str(item.get("category") or "其他对象"))
             if category not in groups:groups[category]=QTreeWidgetItem(self.upgrade_result_tree,[category]);groups[category].setExpanded(True)
             match=effective_match(item);state=str(match.get("status") or "")
-            passed=state in PASSING;failed=state in BLOCKING
-            label="通过" if passed else "不通过" if failed else "无法确定"
-            details=str(match.get("detail") or "—")
+            classification = item.get('report_classification') or {}
+            code = classification.get('code')
+            passed = code == 'O' if code else state in PASSING
+            failed = code == 'A' if code else state in BLOCKING
+            from vstacklens.upgrade_compat.classification import LABELS
+            label = LABELS[code] if code else '通过' if passed else '不通过' if failed else '无法确定'
+            details = classification.get('note') or str(match.get('detail') or '—')
             from vstacklens.reports.upgrade_compat_report import remediation_for
             recommendation=remediation_for(state)
             row=QTreeWidgetItem(groups[category],[category,str(item.get("object_name") or "—"),label,details,recommendation])
@@ -308,8 +312,16 @@ class Layout3a2bMixin:
         if result.server_results:
             group=QTreeWidgetItem(self.upgrade_result_tree,["服务器"]);group.setExpanded(True)
             for server in result.server_results:
-                state=str(server.get("status") or "无法确定");label="通过" if state=="SERVER_CERTIFIED" else "不通过" if state=="SERVER_NOT_CERTIFIED" else "无法确定"
-                detail=str(server.get("detail") or "—");row=QTreeWidgetItem(group,["服务器",str(server.get("model") or "—"),label,detail,detail]);self.upgrade_result_tree.setItemWidget(row,2,status_badge("success" if label=="通过" else "failed" if label=="不通过" else "warning",label))
+                state = str(server.get('status') or '')
+                if getattr(result, 'summary', {}).get('derivation_policy'):
+                    label = '符合' if state == 'SERVER_CERTIFIED' else '需核对' if state in {
+                        'SERVER_MODEL_AMBIGUOUS', 'SERVER_NOT_CERTIFIED'} else '资料不足'
+                else:
+                    label = '通过' if state == 'SERVER_CERTIFIED' else '不通过' if state == 'SERVER_NOT_CERTIFIED' else '无法确定'
+                detail = str(server.get('detail') or '—')
+                row = QTreeWidgetItem(group, ['服务器', str(server.get('model') or '—'), label, detail, detail])
+                color = 'success' if label in {'通过', '符合'} else 'failed' if label == '不通过' else 'warning'
+                self.upgrade_result_tree.setItemWidget(row, 2, status_badge(color, label))
 
     def _batch2_metric_status(self,card,value):
         zero=str(value).strip() in {"0","0.0"}
@@ -389,7 +401,16 @@ class Layout3a2bMixin:
             if label.text()==str(runtime_log_path()):label.setWordWrap(True)
         layout.addWidget(FoldSection("软件信息",info))
         # Show only a real, explicitly named user manual, never a placeholder action.
-        manuals=[p for p in Path(__file__).resolve().parents[3].glob('**/*使用说明*') if p.is_file() and p.suffix.lower() in {'.pdf','.html','.md','.txt'}]
+        # Restrict lookup to known installation and source documentation
+        # locations. Recursive traversal can block startup on large workspaces.
+        import sys
+        roots = [Path(__file__).resolve().parents[3], Path(__file__).resolve().parents[3] / 'docs']
+        if getattr(sys, 'frozen', False):
+            roots = [Path(sys.executable).resolve().parent, Path(sys.executable).resolve().parent / 'docs',
+                     Path(getattr(sys, '_MEIPASS', Path(sys.executable).resolve().parent)),
+                     Path(getattr(sys, '_MEIPASS', Path(sys.executable).resolve().parent)) / 'docs']
+        manuals = [p for root in roots if root.is_dir() for p in root.glob('*使用说明*')
+                   if p.is_file() and p.suffix.lower() in {'.pdf', '.html', '.md', '.txt'}]
         if manuals:
             help_card=SectionCard("使用说明");help_card.layout.addWidget(button("打开使用说明",lambda:self._open_path_safe(manuals[0])));layout.addWidget(help_card)
         flow=SectionCard("工作路径");flow.layout.addWidget(QLabel("标准巡检  →  查看结果（风险中心／资产中心）  →  报告交付"));layout.addWidget(flow)

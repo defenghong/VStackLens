@@ -4,6 +4,7 @@ import json
 import re
 import sqlite3
 from collections import Counter, defaultdict
+from functools import lru_cache
 from typing import Any
 
 from vstacklens.db.repositories import actionable_risk_total, calculate_health_score_breakdown
@@ -133,8 +134,10 @@ FIELD_VALUE_HINTS = {
     "memory_usage_percent": ("percent", ""),
     "hardware_version_number": ("version_number", ""),
     "expected_min_version": ("version_number", ""),
+    "lifecycle_host_count": ("count_with_unit", "台主机"),
     "red_alarm_count": ("count_with_unit", "条告警"),
     "active_red_alarm_count": ("count_with_unit", "条告警"),
+    "yellow_alarm_count": ("count_with_unit", "条告警"),
     "host_cpu_model_distinct_count": ("count_with_unit", "种"),
     "host_memory_capacity_skew_ratio": ("percent", ""),
     "max_memory_skew_ratio": ("percent", ""),
@@ -214,6 +217,7 @@ FIELD_VALUE_HINTS = {
     "object_count": ("count_with_unit", "个"),
     "issue_count": ("count_with_unit", "项"),
     "latency_ms": ("ms", ""),
+    "latency_avg_ms": ("ms", ""),
     "response_time_ms": ("ms", ""),
     "throughput_mbps": ("mbps", ""),
     "iops": ("iops", ""),
@@ -266,8 +270,17 @@ DETAIL_LABELS = {
     "expected_link_state": "建议链路状态",
     "expected_path_state": "建议路径状态",
     "expected_service": "建议服务配置",
+    "lifecycle_version": "主版本",
+    "lifecycle_collection_date": "巡检采集日期",
+    "general_support_end": "一般支持结束日期",
+    "technical_guidance_end": "技术指导结束日期",
+    "lifecycle_host_count": "涉及主机台数",
+    "lifecycle_host_names": "涉及主机",
     "red_alarm_count": "红色活动告警数",
     "active_red_alarms": "红色活动告警",
+    "alarm_unread_count": "无法读取的告警条数",
+    "yellow_alarm_count": "黄色活动告警数",
+    "active_yellow_alarms": "黄色活动告警",
     "alarm_name": "告警名称",
     "entity_name": "告警对象",
     "status": "状态",
@@ -281,6 +294,11 @@ DETAIL_LABELS = {
     "syslog_targets": "Syslog 目标",
     "firewall_default_incoming_blocked": "防火墙默认入站策略",
     "datastore_name": "数据存储",
+    "latency_avg_ms": "最高读写平均延迟",
+    "latency_host_name": "延迟最高的主机",
+    "latency_operation": "延迟最高的读写类型",
+    "latency_unread_host_count": "未取得延迟数据的挂载主机数",
+    "latency_disconnected_host_count": "未连接的挂载主机数",
     "datastore_multipath_issue_count": "异常存储路径数量",
     "datastore_path_issue_detail": "异常存储路径详情",
     "datastore_active_path_count": "活动路径数量",
@@ -303,6 +321,7 @@ DETAIL_LABELS = {
     "max_vcenter_admin_accounts": "建议管理员主体数量",
     "task_backlog_count": "任务积压数量",
     "task_backlog_items": "任务积压详情",
+    "task_backlog_unread_count": "无法读取的任务条数",
     "max_task_backlog_count": "建议任务积压阈值",
     "host_certificate_days_remaining": "证书剩余有效期",
     "host_certificate_not_after": "证书到期时间",
@@ -412,11 +431,23 @@ DETAIL_LABELS = {
 
 
 class ReportContextBuilder:
-    def build(self, conn: sqlite3.Connection, run_id: str, comparison: dict[str, Any] | None = None, *, include_history: bool = True) -> dict:
-        run = conn.execute("SELECT * FROM inspection_runs WHERE run_id = ?", (run_id,)).fetchone()
+    def build(
+        self,
+        conn: sqlite3.Connection,
+        run_id: str,
+        comparison: dict[str, Any] | None = None,
+        *,
+        include_history: bool = True,
+        yield_for_ui: bool = False,
+    ) -> dict:
+        from vstacklens.application.report_names import read_identity
+
+        row = conn.execute("SELECT * FROM inspection_runs WHERE run_id = ?", (run_id,)).fetchone()
+        run = dict(row) if row is not None else {}
         customer = conn.execute(
             """
-            SELECT c.customer_name, s.site_name, v.name AS vcenter_name, v.host AS vcenter_host, v.username AS vcenter_username
+            SELECT c.customer_name, s.site_name, v.name AS vcenter_name, v.host AS vcenter_host,
+                   v.username AS vcenter_username
             FROM inspection_runs r
             JOIN customers c ON c.customer_id = r.customer_id
             JOIN sites s ON s.site_id = r.site_id
@@ -425,7 +456,9 @@ class ReportContextBuilder:
             """,
             (run_id,),
         ).fetchone()
-        objects = conn.execute("SELECT object_type, COUNT(*) c FROM inventory_objects WHERE run_id = ? GROUP BY object_type", (run_id,)).fetchall()
+        objects = conn.execute(
+            "SELECT object_type, COUNT(*) c FROM inventory_objects WHERE run_id = ? GROUP BY object_type", (run_id,)
+        ).fetchall()
         inventory_objects = conn.execute(
             """
             SELECT object_type, object_key, object_name, path, properties_json
@@ -521,7 +554,12 @@ class ReportContextBuilder:
         exception_list = sorted(exception_list, key=risk_sort_key)
         unavailable_list = [self._rule_result_row(row) for row in unavailable]
         asset_summary = {row["object_type"]: row["c"] for row in objects}
-        object_result_list = [self._object_result_row(row) for row in object_results]
+        object_result_list = []
+        for index, row in enumerate(object_results):
+            if yield_for_ui and index and index % 64 == 0:
+                from time import sleep
+                sleep(0)
+            object_result_list.append(self._object_result_row(row))
         from vstacklens.reports.rule_provenance import recorded_rule, snapshot_from
         self._run_rule_definitions = {item["rule_id"]: recorded_rule(item) for item in object_result_list}
         self._run_rule_snapshots = {item["rule_id"]: snapshot_from(item) for item in object_result_list}
@@ -530,10 +568,17 @@ class ReportContextBuilder:
         status_summary = self._status_summary(result_status_summary)
         rule_catalog = [self._rule_catalog_row(row) for row in rules]
         scope = dict(customer) if customer else {}
+        identity = read_identity(run.get("asset_summary_json"))
+        if identity is not None:
+            scope["customer_name"] = identity["customer_name"]
         vcenter_info = self._vcenter_info(scope, inventory_objects)
         vsan_summary = self._vsan_summary(inventory_objects)
-        bridge_snapshot = next((snapshot_from(item) for item in object_result_list if item["rule_id"] == "VSL-DS-020"), {})
-        vsan_categories, vsan_findings, vsan_mapping = self._vsan_report_semantics(vsan_summary, bridge_snapshot=bridge_snapshot)
+        bridge_snapshot = next(
+            (snapshot_from(item) for item in object_result_list if item["rule_id"] == "VSL-DS-020"), {}
+        )
+        vsan_categories, vsan_findings, vsan_mapping = self._vsan_report_semantics(
+            vsan_summary, bridge_snapshot=bridge_snapshot
+        )
         findings_list.extend(vsan_findings)
         findings_list = sorted(findings_list, key=risk_sort_key)
         risk_summary = self._risk_summary(findings_list)
@@ -548,11 +593,13 @@ class ReportContextBuilder:
             run_id,
         ) if include_history else {"state": "empty"}
         return {
-            "run": dict(run) if run else {},
+            "run": run,
             "scope": scope,
             "environment_info": vcenter_info,
             "asset_summary": asset_summary,
-            "asset_details": self._asset_details(inventory_objects, vcenter_info.get("vcenter_address") or vcenter_info.get("vcenter_name")),
+            "asset_details": self._asset_details(
+                inventory_objects, vcenter_info.get("vcenter_address") or vcenter_info.get("vcenter_name")
+            ),
             "asset_total": sum(asset_summary.values()),
             "risk_category_summary": risk_summary,
             "risk_object_summary": risk_object_summary,
@@ -585,7 +632,7 @@ class ReportContextBuilder:
             "remediation_plan": self._remediation_plan(findings_list),
             "top_risks": findings_list[:10],
             "rule_checklist": self._rule_checklist(rule_checklist),
-            "executive_summary": self._executive_summary(dict(run) if run else {}, risk_summary, asset_summary, status_summary),
+            "executive_summary": self._executive_summary(run, risk_summary, asset_summary, status_summary),
         }
 
     def _empty_comparison(self, run_id: str) -> dict[str, Any]:
@@ -871,6 +918,7 @@ class ReportContextBuilder:
         return summary
 
     def _finding_row(self, row: sqlite3.Row) -> dict[str, Any]:
+        from vstacklens.reports.customer_names import customer_issue_name
         item = dict(row)
         item.pop("definition_json", None)
         evidence = self._json(item.pop("evidence_json", None))
@@ -880,9 +928,8 @@ class ReportContextBuilder:
         report_fields = definition.get("report_fields", {})
         remediation = definition.get("remediation", {})
         evidence_schema = definition.get("evidence_schema", {})
-        fallback_name = evidence.get("rule_name") or item["rule_id"]
-        check_name = report_fields.get("check_name_zh") or report_fields.get("title_zh") or fallback_name
-        finding_title = report_fields.get("finding_title_zh") or report_fields.get("title_zh") or fallback_name
+        fallback_name = customer_issue_name(item["rule_id"], evidence.get("rule_name") or item.get("rule_name"))
+        check_name = finding_title = fallback_name
         plain_summary = report_fields.get("plain_summary_zh") or report_fields.get("summary_zh") or ""
         failed_summary = report_fields.get("failed_summary_zh") or report_fields.get("summary_zh") or ""
         item["rule_name"] = check_name
@@ -947,6 +994,7 @@ class ReportContextBuilder:
         return "attention" if str(item.get("risk_level") or "") in {"P1", "P2"} else "none"
 
     def _object_result_row(self, row: sqlite3.Row) -> dict[str, Any]:
+        from vstacklens.reports.customer_names import customer_issue_name
         item = dict(row)
         item.pop("definition_json", None)
         evidence = self._json(item.pop("evidence_json", None))
@@ -956,8 +1004,7 @@ class ReportContextBuilder:
         report_fields = definition.get("report_fields", {})
         remediation = definition.get("remediation", {})
         evidence_schema = definition.get("evidence_schema", {})
-        fallback_name = evidence.get("rule_name") or item["rule_id"]
-        check_name = report_fields.get("check_name_zh") or report_fields.get("title_zh") or fallback_name
+        check_name = customer_issue_name(item["rule_id"], evidence.get("rule_name") or item.get("rule_name"))
         item["rule_name"] = check_name
         item["check_name"] = check_name
         item["category"] = definition.get("category", "")
@@ -1003,6 +1050,7 @@ class ReportContextBuilder:
         return item
 
     def _rule_catalog_row(self, row: sqlite3.Row) -> dict[str, Any]:
+        from vstacklens.reports.customer_names import customer_issue_name
         item = dict(row)
         item.pop("definition_json", None)
         definition = getattr(self, "_run_rule_definitions", {}).get(item["rule_id"], {})
@@ -1014,10 +1062,10 @@ class ReportContextBuilder:
         sampling = data_source.get("sampling") or {}
         evidence_schema = definition.get("evidence_schema", {})
         severity_policy = definition.get("severity_policy", {})
-        fallback_name = definition.get("rule_name") or item["rule_id"]
-        item["rule_name"] = report_fields.get("check_name_zh") or report_fields.get("title_zh") or fallback_name
+        fallback_name = customer_issue_name(item["rule_id"], definition.get("rule_name") or item.get("rule_name"))
+        item["rule_name"] = fallback_name
         item["check_name"] = item["rule_name"]
-        item["finding_title"] = report_fields.get("finding_title_zh") or report_fields.get("title_zh") or fallback_name
+        item["finding_title"] = fallback_name
         item["category_label"] = rule_category_label(item.get("category"))
         item["object_type_label"] = object_type_label(item.get("object_type"))
         item["summary"] = report_fields.get("plain_summary_zh") or report_fields.get("summary_zh") or ""
@@ -1046,14 +1094,14 @@ class ReportContextBuilder:
         return item
 
     def _rule_result_row(self, row: sqlite3.Row) -> dict[str, Any]:
+        from vstacklens.reports.customer_names import customer_issue_name
         item = dict(row)
         item.pop("definition_json", None)
         evidence = self._json(item.pop("evidence_json", None))
         from vstacklens.reports.rule_provenance import recorded_rule
         definition = recorded_rule({**item, "evidence": evidence})
         report_fields = definition.get("report_fields", {})
-        fallback_name = definition.get("rule_name") or item["rule_id"]
-        item["rule_name"] = report_fields.get("check_name_zh") or report_fields.get("title_zh") or fallback_name
+        item["rule_name"] = customer_issue_name(item["rule_id"], definition.get("rule_name") or item.get("rule_name"))
         item["title"] = item["rule_name"]
         item["health_impact"] = self._health_impact(definition, item)
         item["evidence"] = evidence
@@ -1082,13 +1130,14 @@ class ReportContextBuilder:
         return list(grouped.values())
 
     def _rule_checklist(self, rows: list[sqlite3.Row]) -> list[dict[str, Any]]:
+        from vstacklens.reports.customer_names import customer_issue_name
         grouped: dict[str, dict[str, Any]] = defaultdict(lambda: {"rule_id": "", "rule_name": "", "counts": Counter()})
         for row in rows:
             rule_id = row["rule_id"]
             definition = getattr(self, "_run_rule_definitions", {}).get(rule_id, {})
             report_fields = definition.get("report_fields", {})
             grouped[rule_id]["rule_id"] = rule_id
-            grouped[rule_id]["rule_name"] = report_fields.get("check_name_zh") or report_fields.get("title_zh") or definition.get("rule_name") or rule_id
+            grouped[rule_id]["rule_name"] = customer_issue_name(rule_id, definition.get("rule_name"))
             grouped[rule_id]["counts"][row["result_status"]] += row["c"]
         result = []
         for item in grouped.values():
@@ -1175,12 +1224,27 @@ class ReportContextBuilder:
             "priority": priority,
         }
 
+    @staticmethod
+    def _customer_alarm_details(details: dict[str, Any]) -> dict[str, Any]:
+        projected = dict(details)
+        for key in ("active_red_alarms", "active_yellow_alarms"):
+            rows = details.get(key)
+            if isinstance(rows, list):
+                projected[key] = [
+                    {**row, "acknowledged": "待处理"} if isinstance(row, dict) and row.get("acknowledged") is False else row
+                    for row in rows
+                ]
+        return projected
+
     def _asset_details(self, rows: list[sqlite3.Row], vcenter_name: str | None = None) -> dict[str, list[dict[str, Any]]]:
         details: dict[str, list[dict[str, Any]]] = defaultdict(list)
         for row in rows:
             item = dict(row)
             properties = self._json(item.pop("properties_json", None))
-            item["properties"] = properties.get("properties", properties)
+            from vstacklens.inventory.desktop_fields import report_properties
+            item["properties"] = report_properties(properties.get("properties", properties))
+            if item["object_type"] == "vCenter":
+                item["properties"] = self._customer_alarm_details(item["properties"])
             item["object_path"] = item.pop("path")
             item["asset_location"] = item["properties"].get("asset_location") or self._fallback_asset_location(item, vcenter_name)
             details[item["object_type"]].append(item)
@@ -1285,6 +1349,7 @@ class ReportContextBuilder:
             "collection_mode": properties.get("collection_mode") or "sdk",
             "collection_mode_label": properties.get("collection_mode_label") or "完整 SDK 巡检模式",
             "data_coverage_summary": properties.get("data_coverage_summary") or "按当前巡检结果展示数据覆盖范围。",
+            "collection_quality": properties.get("collection_quality") or {},
             "connection_diagnostics": diagnostics,
             "security_warnings": properties.get("security_warnings") if isinstance(properties.get("security_warnings"), list) else [],
             "collection_warnings": collection_warnings[:20],
@@ -1362,6 +1427,8 @@ class ReportContextBuilder:
         item["current_value_zh"] = self._display_value_for_item(item, "current_value")
         item["expected_value_zh"] = self._display_value_for_item(item, "expected_value")
         item["evidence_summary_zh"] = self._customer_text_with_units(item.get("evidence_summary_zh") or "", item)
+        if item.get("rule_id") in {"VSL-VC-004", "VSL-VC-016"} and isinstance(item.get("observed_detail"), dict):
+            item["observed_detail"] = self._customer_alarm_details(item["observed_detail"])
         item["observed_detail_zh"] = self._detail_text(item.get("observed_detail"), item)
         item["expected_detail_zh"] = self._detail_text(item.get("expected_detail"), item)
         item["affected_components_zh"] = self._component_text(item.get("affected_components"), item.get("object_name"))
@@ -1410,7 +1477,7 @@ class ReportContextBuilder:
             return f"未发现{label}" if number == 0 else f"发现 {number} {unit}{label}"
         if rule_id in {"VSL-VC-006", "VSL-HOST-023"} and isinstance(value, (int, float)):
             if value >= 999999:
-                return "到期状态无法确认（历史数值缺少永久依据）"
+                return "资料不足"
             number = int(value) if float(value).is_integer() else value
             return f"剩余 {number} 天"
         if rule_id in {"VSL-VC-005", "VSL-HOST-008"} and isinstance(value, (int, float)):
@@ -1433,7 +1500,7 @@ class ReportContextBuilder:
             from vstacklens.collection.license_state import verified_state
             state = verified_state(item.get("observed_detail") or {}, item.get("object_type") == "HostSystem", item.get("object_key"))
             if state.get("expiration_state") != "perpetual":
-                return "到期状态无法确认（历史标注缺少源依据）"
+                return "资料不足"
         if key in {"current_value", "expected_value"}:
             semantic_key = self._semantic_key_for_item(item or {}, key)
             if semantic_key:
@@ -1497,7 +1564,7 @@ class ReportContextBuilder:
                 return f"剩余 {number} 天"
             if hint_type == "license_days" and isinstance(value, (int, float)):
                 if value >= 999999:
-                    return "到期状态无法确认（历史数值缺少永久依据）"
+                    return "资料不足"
                 number = int(value) if float(value).is_integer() else value
                 return f"剩余 {number} 天"
             if hint_type == "assigned" and isinstance(value, bool):
@@ -1531,7 +1598,9 @@ class ReportContextBuilder:
                     return str(key)
         return ""
 
-    def _field_hint(self, key: str) -> tuple[str, str] | None:
+    @staticmethod
+    @lru_cache(maxsize=512)
+    def _field_hint(key: str) -> tuple[str, str] | None:
         if not key:
             return None
         if key in FIELD_VALUE_HINTS:
@@ -1615,7 +1684,7 @@ class ReportContextBuilder:
             return f"剩余 {self._format_number(value)} 天"
         if hint_type == "license_days" and isinstance(value, (int, float)):
             if value >= 999999:
-                return "到期状态无法确认（历史数值缺少永久依据）"
+                return "资料不足"
             return f"剩余 {self._format_number(value)} 天"
         if hint_type == "assigned" and isinstance(value, bool):
             return "已分配" if value else "未分配"

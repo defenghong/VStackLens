@@ -34,7 +34,7 @@ def test_pdf_uses_shared_display_facts_without_changing_saved_decisions() -> Non
         {"device": "vmnic0", "is_in_use": True, "assessment": "normal", "link_state": "up"}]
     ensure_report(report, context)
     before = deepcopy(report.model_dump(mode="json"))
-    expected = customer_display_facts(report)
+    expected = customer_display_facts(report, context)
 
     payload = PdfReportEngine()._build_payload(report, context)
 

@@ -42,8 +42,10 @@ class HtmlReportPackageBuilder:
         from vstacklens.application.artifact_safety import ensure_artifacts_safe
         from vstacklens.products.reporting import ensure_report_has_valid_data, has_legacy_sections
         ensure_report_has_valid_data(report)
+        from vstacklens.application.report_names import report_filename
+        entry = report_filename(report.report_info.report_title, '.html')
         output_dir = Path(output_dir)
-        if zip_package and output_dir.with_suffix(".zip").exists() and not output_dir.exists():
+        if zip_package and (output_dir.parent / (output_dir.name + '.zip')).exists() and not output_dir.exists():
             output_dir = output_dir.with_name(output_dir.name + "-" + uuid.uuid4().hex[:10])
         with staged_report(output_dir) as (stage, target):
             (stage / "assets").mkdir()
@@ -61,21 +63,39 @@ class HtmlReportPackageBuilder:
                 self._write_json(stage / "data" / "customer_report_payload.json", page_payload)
                 (stage / "assets" / "report.css").write_text(self._single_page_css(), encoding="utf-8")
                 (stage / "assets" / "report.js").write_text(SINGLE_PAGE_REPORT_JS, encoding="utf-8")
-                (stage / "index.html").write_text(self._html(page_payload), encoding="utf-8")
+                page = self._html(page_payload)
+                if (page_payload.get('productReport') or {}).get('client_contract_version'):
+                    page = page.replace('<link rel="stylesheet" href="assets/report.css">', '<style>' + self._single_page_css() + '</style>')
+                    script = SINGLE_PAGE_REPORT_JS.replace('</script', '<\\/script')
+                    page = page.replace('<script src="assets/report.js"></script>', '<script>' + script + '</script>')
+                (stage / "index.html").write_text(page, encoding="utf-8")
+            if entry != 'index.html':
+                (stage / 'index.html').rename(stage / entry)
+                page = (stage / entry).read_text(encoding='utf-8')
+                footer = '<footer class="report-identity">' + escape(report.report_info.report_title) + '</footer>'
+                (stage / entry).write_text(page.replace('</body>', footer + '</body>'), encoding='utf-8')
+            if report.product_modules and (stage / 'data/report_check.json').is_file():
+                from vstacklens.products.customer_text import audit_customer_view
+                from vstacklens.products.reporting import product_report_view
+                from vstacklens.reports.report_check import save_check
+                save_check(audit_customer_view(product_report_view(report), html_path=stage / entry), stage)
             if zip_package:
                 with zipfile.ZipFile(stage / "report.zip", "w", compression=zipfile.ZIP_DEFLATED) as archive:
                     for path in stage.rglob("*"):
                         if path.is_file() and path.name != "report.zip":
                             archive.write(path, Path(target.name) / path.relative_to(stage))
-            ensure_artifacts_safe([stage / "index.html", stage / "data" / "customer_report_payload.json", *([evidence_path] if evidence_path else []), *([stage / "report.zip"] if zip_package else [])], secrets=secrets)
-        zip_path = target.with_suffix(".zip") if zip_package else None
+            paths = [stage / entry, stage / 'data/customer_report_payload.json']
+            ensure_artifacts_safe(paths + ([evidence_path] if evidence_path else []) + ([stage / 'report.zip'] if zip_package else []), secrets=secrets)
+        zip_path = target.parent / (target.name + '.zip') if zip_package else None
         if zip_path:
             # Same-volume rename on Windows refuses an existing destination.
             # ZIP content was fully generated before the report directory was published.
             if zip_path.exists():
                 raise FileExistsError("Refusing to overwrite an existing report ZIP")
             os.rename(target / "report.zip", zip_path)
-        return target / "index.html", zip_path
+            from vstacklens.application.artifact_safety import relocate_scan_receipts
+            relocate_scan_receipts(target / 'report.zip', zip_path)
+        return target / entry, zip_path
 
     def _single_page_payload(self, report: ReportData, context: dict[str, Any], customer_data: dict[str, Any] | None = None) -> dict[str, Any]:
         from vstacklens.products.reporting import legacy_assessment_reports, has_legacy_sections
@@ -98,7 +118,7 @@ class HtmlReportPackageBuilder:
         report_context = customer_data.get("report_context", {})
         from vstacklens.reports.customer_view import customer_display_facts, customer_labels, get_customer_problem_view
         problem_view = get_customer_problem_view(report, context)
-        display_facts = customer_display_facts(report)
+        display_facts = customer_display_facts(report, context)
         report_model = report.model_dump()
         asset_inventory = report_model.get("asset_inventory") or {}
         records, asset_summary, datacenter_name, vcenter_record = self._single_page_assets(asset_inventory)
@@ -134,7 +154,7 @@ class HtmlReportPackageBuilder:
         priority = next((level for level in ("P1", "P2", "P3") if visible_risk_counts[level] > 0), "")
         timing = report_context.get("run_timing") or {}
         identity = self._single_page_identity(report_context, datacenter_name, vcenter_record, records)
-        certificates = self._single_page_customer_certificates(display_facts, records, vcenter_record)
+        certificates = self._single_page_customer_certificates(display_facts)
         report_info = report_model.get("report_info") or {}
         customer_info = report_model.get("customer_info") or {}
         scale = [
@@ -232,7 +252,9 @@ class HtmlReportPackageBuilder:
 
     @staticmethod
     def _single_page_vm_view(item: dict[str, Any], unit: str | None = None) -> dict[str, Any]:
+        from vstacklens.reports.customer_format import recorded_object_name
         result = {key: item.get(key) for key in ("name", "hostName", "powerState", "diskGb")}
+        result["name"] = recorded_object_name(result["name"])
         result["diskText"] = capacity_text(item.get("_diskExactGb", item.get("diskGb")), unit=unit)
         return result
 
@@ -377,6 +399,7 @@ class HtmlReportPackageBuilder:
                     record["certificateDate"] = self._first_present(properties, ("certificate_not_after", "certificate_expiration_date", "certificate_expiry_date"))
                     record["certificateDays"] = self._single_page_number(properties.get("certificate_days_remaining"))
                     record["licenseDays"] = self._single_page_number(properties.get("license_days_remaining"))
+                    record["licenseType"] = license_summary(properties, False, str(item.get("object_key") or ""))
                 records[kind].append(record)
 
         counts = asset_inventory.get("summary") or {}
@@ -583,8 +606,10 @@ class HtmlReportPackageBuilder:
                 cluster_hosts.setdefault(cluster_name, []).append(entry)
 
         licenses = sorted({str(item.get("licenseType")) for item in records.get("host", []) if item.get("licenseType")})
-        if vcenter_record.get("licenseDays") is not None and vcenter_record["licenseDays"] > 36500:
-            licenses.append("vCenter 永久授权")
+        if vcenter_record.get("licenseType"):
+            licenses.append(str(vcenter_record['licenseType']))
+        elif vcenter_record.get("licenseDays") is not None:
+            licenses.append("vCenter 资料不足")
         licenses.extend(str(value) for value in license_fallback or [] if value)
         return {
             "vcenter": vcenter_items,
@@ -595,15 +620,11 @@ class HtmlReportPackageBuilder:
     @staticmethod
     def _single_page_customer_certificates(
         display_facts: dict[str, Any],
-        records: dict[str, list[dict[str, Any]]],
-        vcenter_record: dict[str, Any],
     ) -> dict[str, Any]:
         """Consume shared certificate dates/sources without recalculation."""
+        from vstacklens.reports.license_evidence import license_table
         certificates = deepcopy(display_facts.get("certificates") or {})
-        licenses = sorted({str(item.get("licenseType")) for item in records.get("host", []) if item.get("licenseType")})
-        if vcenter_record.get("licenseDays") is not None and vcenter_record["licenseDays"] > 36500:
-            licenses.append("vCenter 永久授权")
-        certificates["licenses"] = list(dict.fromkeys(licenses))
+        certificates['license_table'] = license_table(display_facts.get('licenses') or [])
         return certificates
 
     @staticmethod
@@ -813,6 +834,8 @@ class HtmlReportPackageBuilder:
         return "；".join(parts[:5])
 
     def _single_page_passed_checks(self, report_context: dict[str, Any], problem_titles: set[str] | None = None) -> list[str]:
+        from vstacklens.reports.customer_names import customer_passed_check_name
+
         passed: list[str] = []
         problem_titles = {str(title).strip().casefold() for title in problem_titles or set()}
         blocked = ("未确认", "缺字段", "不合规", "未采集", "collected", "health", "capacity", "network", "resync", "storage policy", "syslog", "vmware tools")
@@ -821,8 +844,12 @@ class HtmlReportPackageBuilder:
             if count <= 0 or any(self._single_page_number(item.get(key)) for key in ("failed", "unavailable", "error")):
                 continue
             label = self._single_page_label(item.get("rule_name") or "")
-            if not label or label.strip().casefold() in problem_titles or any(word in label.casefold() for word in blocked):
+            if not label or label.strip().casefold() in problem_titles:
                 continue
+            positive = customer_passed_check_name(item.get('rule_id'), label)
+            if positive == '其他检查通过' and any(word in label.casefold() for word in blocked):
+                continue
+            label = positive
             if label not in passed:
                 passed.append(label)
         vsan = report_context.get("vsan_summary") or {}
@@ -830,8 +857,13 @@ class HtmlReportPackageBuilder:
             if item.get("status") != "正常":
                 continue
             label = self._single_page_label(item.get("title") or "")
-            if label and label.strip().casefold() not in problem_titles and not any(word in label.casefold() for word in blocked) and label not in passed:
-                passed.append(label)
+            if not label or label.strip().casefold() in problem_titles:
+                continue
+            positive = customer_passed_check_name(item.get('category_id'), label)
+            if positive == '其他检查通过' and any(word in label.casefold() for word in blocked):
+                continue
+            if positive not in passed:
+                passed.append(positive)
         return passed
 
     @staticmethod
@@ -2385,9 +2417,10 @@ a:focus-visible,button:focus-visible,summary:focus-visible { outline:3px solid #
 .certificate-alert,.certificate-alert-text { color:var(--red); font-weight:700; }
 .certificate-details { margin:8px 0; }
 .certificate-table { table-layout:fixed; }
-.certificate-table th:nth-child(1),.certificate-table td:nth-child(1) { width:42%; }
-.certificate-table th:nth-child(2),.certificate-table td:nth-child(2) { width:27%; }
-.certificate-table th:nth-child(3),.certificate-table td:nth-child(3) { width:31%; }
+.certificate-table th:nth-child(1),.certificate-table td:nth-child(1) { width:34%; }
+.certificate-table th:nth-child(2),.certificate-table td:nth-child(2) { width:30%; }
+.certificate-table th:nth-child(3),.certificate-table td:nth-child(3) { width:18%; }
+.certificate-table th:nth-child(4),.certificate-table td:nth-child(4) { width:18%; }
 .prior-comparison { margin:12px 0 0; padding-top:10px; border-top:1px solid #e3eaf0; }
 .summary-issues { display:grid; gap:4px; margin:15px 0 0; padding:0; list-style:none; }
 .summary-issues li { display:grid; grid-template-columns:30px minmax(0,1fr); gap:8px; padding:7px 0; border-top:1px solid #e3eaf0; }

@@ -77,7 +77,7 @@ def test_word_a4_and_parent_issue_repeated_header(tmp_path):
     assert round(doc.sections[0].page_height.cm,1)==29.7
     from docx.table import Table
     heading=next(p for p in doc.paragraphs if p.text.startswith('附录 B '))
-    assert 'CPU Ready' in heading.text and heading.style.name=='Heading 1'
+    assert 'CPU 就绪率' in heading.text and heading.style.name=='Heading 1'
     sibling=heading._p.getnext()
     while sibling is not None and not sibling.tag.endswith('}tbl'):sibling=sibling.getnext()
     assert sibling is not None
@@ -122,24 +122,52 @@ def test_complete_target_information_is_readable_without_credentials(window):
     assert not widget.plan_consent.isChecked() and not controls["calls"]
 
 
-def test_report_buttons_fit_small_view(window,tmp_path,monkeypatch):
+def test_report_buttons_fit_small_view(window, tmp_path, monkeypatch):
+    from PySide6.QtCore import Qt, QRect
+    from PySide6.QtTest import QTest
     from vstacklens.application.inspection_service import ReportCenterItem
-    widget,_,app=window
-    widget.resize(1093,614);widget.go_to_module("report_center");app.processEvents()
-    file=tmp_path/"offline-ui.txt";file.write_text("offline fixture",encoding="utf-8")
-    monkeypatch.setattr(widget.service,"desktop_report_formats",lambda *a:{"HTML":file,"Word":file,"PDF":file})
-    item=ReportCenterItem(run_id="run-0123456789abcdef0123456789abcdef",report_path=file,report_dir=tmp_path,payload_path=None,
-        title="离线客户 长名称虚拟化巡检报告",customer_name="离线客户 生产保障与项目交付部门",site_name="离线长名称环境档案",
-        assessment_time="2026-10-14T09:00:00+08:00",score=95,risk_summary={},asset_summary={},top_risks=[],history_summary="",status="success",report_type="html_package",path_hint=str(file))
-    widget._task_numbers[item.run_id]="S-20261014-01";widget._populate_reports([item]);app.processEvents()
-    widget._toggle_report_details();app.processEvents()
-    area=widget.report_splitter.widget(1)
-    assert area.isVisible()
-    assert area.widget().width()<=area.viewport().width()
-    for control in (widget.report_word_button,widget.report_pdf_button):
-        assert control.isVisible() and control.isEnabled()
-        right=control.mapTo(widget,control.rect().topRight()).x()
-        assert right<widget.width()
+    from qt_refresh_utils import wait_for_refresh
+
+    widget, _, app = window
+    widget.resize(1093, 614)
+    widget.go_to_module("report_center")
+    wait_for_refresh(widget, app)
+    paths = {"HTML": tmp_path / "index.html", "Word": tmp_path / "report.docx", "PDF": tmp_path / "report.pdf"}
+    for path in paths.values():
+        path.write_bytes(b"offline fixture")
+    (tmp_path / "VStackLens-PDF-Report.pdf").write_bytes(b"unregistered fixture")
+    item = ReportCenterItem(
+        run_id="run-0123456789abcdef0123456789abcdef", report_path=paths["PDF"], report_dir=tmp_path,
+        payload_path=None, title="离线客户 长名称虚拟化巡检报告", customer_name="离线客户 生产保障与项目交付部门",
+        site_name="离线长名称环境档案", assessment_time="2026-10-14T09:00:00+08:00", score=95,
+        risk_summary={}, asset_summary={}, top_risks=[], history_summary="", status="success",
+        report_type="html_package", path_hint=str(paths["HTML"]),
+    )
+    widget._desktop_report_formats[item.run_id] = paths
+    widget._populate_reports([item])
+    widget.report_list.setCurrentCell(0, 0)
+    app.processEvents()
+    area = widget._nov_report_scroll
+    opened = []
+    monkeypatch.setattr(widget, "_open_path_safe", opened.append)
+    assert area.isVisible() and area.widget().width() <= area.viewport().width()
+    for label, button in [
+        ("PDF", widget.report_pdf_button), ("Word", widget.report_word_button),
+        ("HTML", widget.open_selected_report_button),
+    ]:
+        area.ensureWidgetVisible(button, 0, 2)
+        app.processEvents()
+        visible = QRect(button.mapTo(area.viewport(), button.rect().topLeft()), button.size())
+        assert button.isVisible() and button.isEnabled()
+        assert button.text() == "打开 " + label
+        assert area.viewport().rect().contains(visible)
+        assert button.fontMetrics().horizontalAdvance(button.text()) < button.width()
+        QTest.mouseClick(button, Qt.LeftButton)
+        assert opened[-1] == paths[label]
+    paths["PDF"].unlink()
+    widget._report_selection_changed()
+    assert not widget.report_pdf_button.isVisible()
+    assert widget._pdf_report_path_for_item(item) is None
 
 
 def test_word_host_counter_is_not_a_nic_link_state():
@@ -393,17 +421,59 @@ def test_pdf_missing_network_evidence_is_not_a_verified_zero_and_maintenance_kee
 
 
 def test_actual_plan_editor_compacts_redundant_headers_without_bypassing_consent(window):
-    widget, (_, _, _, _, _, controls), app = window
-    widget.resize(1093, 614)  # logical size for 1366 x 768 at 125 percent
-    widget._new_plan(); widget.plan_editor_tabs.setCurrentIndex(1)
+    from PySide6.QtCore import QRect
+    from PySide6.QtWidgets import QPushButton
+    from vstacklens.desktop.widgets import PageHeader
+
+    widget, (_, _, _, ids, _, controls), app = window
+    widget.resize(1093, 614)
     app.processEvents()
-    assert not widget.plan_page_header.isVisible()
-    assert not widget.plan_status.isVisible()
-    assert widget.plan_targets.viewport().height() >= 125
-    assert not widget.plan_consent.isChecked() and not widget.plan_authorize_button.isEnabled()
-    assert widget.plan_save_button.isVisible()
-    assert widget.plan_save_button.mapTo(widget, widget.plan_save_button.rect().bottomRight()).y() < widget.height()
-    assert not controls["calls"]
+    page = widget.inspection_pages.currentWidget()
+    new = next(b for b in page.findChildren(QPushButton) if b.isVisible() and b.text() == "新建计划")
+    new.click()
+    app.processEvents()
+    assert widget._nov_inspection_tabs.currentIndex() == 3
+    current_page = widget.pages.currentWidget()
+    headers = [header for header in current_page.findChildren(PageHeader) if header.isVisible()]
+    assert [header.title_label.text() for header in headers] == ["巡检中心"]
+    assert not widget.plan_page_header.isVisible() and not widget.plan_status.isVisible()
+    assert not widget.plan_consent.isChecked() and not widget._nov_authorize_button.isEnabled()
+
+    widget.plan_name.setText("自动保存等待授权")
+    widget.plan_name.editingFinished.emit()
+    index = widget._nov_plan_env.findData(ids[0])
+    assert index >= 0
+    widget._nov_plan_env.setCurrentIndex(index)
+    widget._nov_plan_env.activated.emit(index)
+    app.processEvents()
+    sid = widget._edit_plan_id
+    saved = widget._plan_manager.store.get(sid)
+    assert saved["name"] == "自动保存等待授权"
+    assert [target["environment_id"] for target in saved["targets"]] == [ids[0]]
+    assert sid not in widget._plan_manager._grants and not controls["calls"]
+    authorize = widget._nov_authorize_button
+    scroll = widget._nov_plan_scroll
+    import time
+    from PySide6.QtTest import QTest
+    from test_desktop_theme_switch import settle_qt
+
+    deadline = time.monotonic() + 8
+    while not widget._nov_plan_waiting.isVisible() and time.monotonic() < deadline:
+        app.processEvents()
+        QTest.qWait(10)
+    assert widget._nov_plan_waiting.isVisible()
+    assert widget._selected_plan_id() == sid
+    settle_qt(app)
+    deadline = time.monotonic() + 3
+    while time.monotonic() < deadline:
+        scroll.ensureWidgetVisible(authorize, 0, 2)
+        settle_qt(app)
+        visible = QRect(authorize.mapTo(scroll.viewport(), authorize.rect().topLeft()), authorize.size())
+        if scroll.viewport().rect().contains(visible):
+            break
+    visible = QRect(authorize.mapTo(scroll.viewport(), authorize.rect().topLeft()), authorize.size())
+    assert authorize.isVisible() and scroll.viewport().rect().contains(visible)
+    authorize.click()
+    assert sid not in widget._plan_manager._grants
+    assert not widget.plan_consent.isChecked() and not controls["calls"]
     assert all(widget.plan_targets.item(r, 1).toolTip() for r in range(widget.plan_targets.rowCount()))
-    widget.plan_tabs.setCurrentIndex(0); app.processEvents()
-    assert widget.plan_page_header.isVisible()

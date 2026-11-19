@@ -1,91 +1,74 @@
+"""Scrub Deep credentials while preserving customer names and source data."""
 from __future__ import annotations
 
 import re
 from typing import Any
 
+from pydantic import BaseModel
+
+from vstacklens.application.artifact_safety import credential_field, redact_credentials
 from vstacklens.deep.contracts import DeepDataset
 
 
-# Account names commonly appear as the user component of DOMAIN\\user and
-# user@domain log identities. Treat separators around that component as token
-# boundaries while still avoiding matches inside longer alphanumeric names.
-_USER_TOKEN_BOUNDARY = r"(?<![\w.@-]){}(?![\w.-])"
+_AUTH_CONTEXT = re.compile(r"\b(?:password|passwd|pwd|credentials?|login|authentication|authorization)\b", re.I)
 
 
-def _redact_nested(
-    value: Any,
-    username_patterns: list[re.Pattern[str]],
-    password_patterns: list[re.Pattern[str]],
-    principal_field_pattern: re.Pattern[str],
-    principal_username_patterns: list[re.Pattern[str]],
-    auth_context_pattern: re.Pattern[str],
-    auth_username_patterns: list[re.Pattern[str]],
-) -> Any:
+def literal_passwords(passwords) -> tuple[str, ...]:
+    """Short tokens are meaningful only in an authentication context."""
+    return tuple(value for value in passwords if value and len(value) >= 4)
+
+
+def _scrub_text(value, passwords):
+    cleaned = redact_credentials(value, *literal_passwords(passwords))
+    if _AUTH_CONTEXT.search(cleaned):
+        for secret in passwords:
+            if secret and len(secret) < 4:
+                boundary = r"(?<![\w.-])" + re.escape(secret) + r"(?![\w.-])"
+                cleaned = re.sub(boundary, "[已隐藏]", cleaned, flags=re.I)
+    return value if cleaned == value else cleaned
+
+
+def scrub_credentials(value: Any, passwords=()) -> Any:
+    """Copy only changed branches so large log and event inputs stay bounded."""
     if isinstance(value, str):
-        for pattern in username_patterns:
-            value = pattern.sub("[REDACTED]", value)
-        def redact_principal(match: re.Match[str]) -> str:
-            principal = match.group(2)
-            if any(pattern.search(principal) for pattern in principal_username_patterns):
-                return match.group(1) + "[REDACTED]"
-            return match.group(0)
-
-        value = principal_field_pattern.sub(redact_principal, value)
-        def redact_auth_context(match: re.Match[str]) -> str:
-            left = max(0, match.start() - 64)
-            right = min(len(value), match.end() + 64)
-            return "[REDACTED]" if auth_context_pattern.search(value[left:right]) else match.group(0)
-
-        for pattern in auth_username_patterns:
-            value = pattern.sub(redact_auth_context, value)
-        for pattern in password_patterns:
-            value = pattern.sub("[REDACTED]", value)
-        return value
-    if isinstance(value, list):
-        return [
-            _redact_nested(item, username_patterns, password_patterns, principal_field_pattern, principal_username_patterns, auth_context_pattern, auth_username_patterns)
-            for item in value
-        ]
-    if isinstance(value, tuple):
-        return tuple(
-            _redact_nested(item, username_patterns, password_patterns, principal_field_pattern, principal_username_patterns, auth_context_pattern, auth_username_patterns)
-            for item in value
-        )
+        return _scrub_text(value, passwords)
+    if isinstance(value, BaseModel):
+        updates = {}
+        for name, original in value.__dict__.items():
+            cleaned = scrub_credentials(original, passwords)
+            if cleaned is not original:
+                updates[name] = cleaned
+        extra = value.model_extra
+        cleaned_extra = scrub_credentials(extra, passwords)
+        if not updates and cleaned_extra is extra:
+            return value
+        result = value.model_copy(update=updates)
+        if cleaned_extra is not extra:
+            object.__setattr__(result, "__pydantic_extra__", cleaned_extra)
+        return result
     if isinstance(value, dict):
-        return {
-            key: _redact_nested(item, username_patterns, password_patterns, principal_field_pattern, principal_username_patterns, auth_context_pattern, auth_username_patterns)
-            for key, item in value.items()
-        }
+        result = {}
+        changed = False
+        for key, original in value.items():
+            if credential_field(key):
+                changed = True
+                continue
+            safe_key = _scrub_text(key, ()) if isinstance(key, str) else key
+            cleaned = scrub_credentials(original, passwords)
+            changed |= safe_key is not key or cleaned is not original
+            result[safe_key] = cleaned
+        return result if changed else value
+    if isinstance(value, (list, tuple)):
+        items = [scrub_credentials(item, passwords) for item in value]
+        if all(cleaned is original for cleaned, original in zip(items, value)):
+            return value
+        return tuple(items) if isinstance(value, tuple) else items
     return value
 
 
 def redact_dataset_credentials(
-    dataset: DeepDataset,
-    *,
-    usernames: list[str] | tuple[str, ...],
-    passwords: list[str] | tuple[str, ...],
+    dataset: DeepDataset, *, passwords: list[str] | tuple[str, ...] = (),
+    usernames: list[str] | tuple[str, ...] = (),
 ) -> DeepDataset:
-    """Redact workbook credentials from every serializable Deep Dataset field.
-
-    The credential strings stay in process memory; this returns a sanitized Dataset
-    that is safe to serialize to local evidence and render into customer reports.
-    """
-    username_patterns = [re.compile(_USER_TOKEN_BOUNDARY.format(re.escape(value)), re.IGNORECASE) for value in sorted(set(usernames), key=len, reverse=True) if value]
-    password_patterns = [re.compile(re.escape(value), re.IGNORECASE) for value in sorted(set(passwords), key=len, reverse=True) if value]
-    principal_field_pattern = re.compile(r"(?i)(\b(?:username|user_name|user|principal|principal_id|login|account)\b\s*[:=]\s*)([^\s,;]+)")
-    principal_username_patterns = [re.compile(r"(?i)(?<![\w@])" + re.escape(value) + r"(?![\w@])") for value in sorted(set(usernames), key=len, reverse=True) if value]
-    auth_context_pattern = re.compile(r"(?i)\b(?:user(?:name)?|principal|login|authentication|authenticated|account|authn|authz)\b")
-    auth_username_patterns = [re.compile(r"(?i)(?<![\w.@])" + re.escape(value) + r"(?![\w.@])") for value in sorted(set(usernames), key=len, reverse=True) if value]
-    if not username_patterns and not password_patterns:
-        return dataset
-    payload = dataset.model_dump(mode="json")
-    sanitized = _redact_nested(
-        payload,
-        username_patterns,
-        password_patterns,
-        principal_field_pattern,
-        principal_username_patterns,
-        auth_context_pattern,
-        auth_username_patterns,
-    )
-    return DeepDataset.model_validate(sanitized)
+    """Retain the usernames argument for existing callers; only scrub credentials."""
+    return scrub_credentials(dataset, tuple(passwords))

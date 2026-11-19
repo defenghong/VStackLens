@@ -85,11 +85,11 @@ def controlled(qt_application_lifetime, monkeypatch):
 
 def test_ended_check_with_queued_finished_cannot_be_replaced(controlled):
     harness, service, app, deleted, unsafe, _ = controlled
-    harness._plan_timer_tick(); old = harness.plan_tick_worker
+    harness._run_plan_check_once(); old = harness.plan_tick_worker
     assert old.wait(1000) and not old.isRunning()
     # Do not pump the GUI: the real native finished delivery is still queued.
     service.block = True; service.started.clear()
-    harness._plan_timer_tick()
+    harness._run_plan_check_once()
     assert harness.plan_tick_worker is old
     assert service.calls == 1
     app.processEvents()
@@ -100,11 +100,11 @@ def test_ended_check_with_queued_finished_cannot_be_replaced(controlled):
 def test_delayed_old_notification_only_cleans_its_source(controlled):
     harness, service, app, deleted, unsafe, keep = controlled
     keep["value"] = True  # Keep the ended source alive solely to emit a delayed signal.
-    harness._plan_timer_tick(); old = harness.plan_tick_worker
+    harness._run_plan_check_once(); old = harness.plan_tick_worker
     assert old.wait(1000)
     app.processEvents(); assert harness.plan_tick_worker is None
     service.block = True; service.started.clear()
-    harness._plan_timer_tick(); new = harness.plan_tick_worker
+    harness._run_plan_check_once(); new = harness.plan_tick_worker
     assert new is not old and service.started.wait(1) and new.isRunning()
     old.finished.emit(); app.processEvents()
     assert harness.plan_tick_worker is new and new.isRunning()
@@ -116,11 +116,11 @@ def test_delayed_old_notification_only_cleans_its_source(controlled):
 
 def test_gui_cleanup_stays_in_exit_wait_even_after_native_run_end(controlled):
     harness, _, app, _, unsafe, _ = controlled
-    harness._plan_timer_tick(); old = harness.plan_tick_worker
+    harness._run_plan_check_once(); old = harness.plan_tick_worker
     assert old.wait(1000)
     assert old in harness._active_workers()
     harness._batch_closing = True
-    harness._plan_timer_tick(); assert harness.plan_tick_worker is old
+    harness._run_plan_check_once(); assert harness.plan_tick_worker is old
     app.processEvents()
     assert harness.plan_tick_worker is None and not harness._active_workers() and not unsafe
 
@@ -128,9 +128,9 @@ def test_gui_cleanup_stays_in_exit_wait_even_after_native_run_end(controlled):
 def test_continuous_checks_leave_no_live_or_invalid_member(controlled):
     harness, service, app, _, unsafe, _ = controlled
     for _ in range(20):
-        harness._plan_timer_tick(); worker = harness.plan_tick_worker
+        harness._run_plan_check_once(); worker = harness.plan_tick_worker
         assert isValid(worker) and worker.wait(1000)
-        harness._plan_timer_tick(); assert harness.plan_tick_worker is worker
+        harness._run_plan_check_once(); assert harness.plan_tick_worker is worker
         pump(app, lambda: harness.plan_tick_worker is None)
         QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
         assert not harness.findChildren(PlanTickWorker)
@@ -139,7 +139,7 @@ def test_continuous_checks_leave_no_live_or_invalid_member(controlled):
 
 def test_finished_handler_refuses_to_delete_running_source(controlled):
     harness, service, app, deleted, unsafe, _ = controlled
-    service.block = True; harness._plan_timer_tick(); worker = harness.plan_tick_worker
+    service.block = True; harness._run_plan_check_once(); worker = harness.plan_tick_worker
     assert service.started.wait(1)
     harness._plan_tick_finished(worker)
     assert harness.plan_tick_worker is worker and worker.isRunning() and not deleted and not unsafe
@@ -151,17 +151,21 @@ def test_finished_handler_refuses_to_delete_running_source(controlled):
 def test_real_window_exit_waits_for_check_cleanup_before_credentials(window, monkeypatch, pending_only):
     widget, (_, _, settings, ids, credentials, _), app = window
     widget._plan_timer.stop(); manager = widget._plan_manager
+    runtime = widget.plan_tick_worker
+    if runtime is not None:
+        runtime.request_cancel()
+        pump(app, lambda: widget.plan_tick_worker is None)
     plan = manager.save_plan(name="仅离线线程验收", environment_ids=ids, settings=settings)
     manager.authorize(plan["schedule_id"], credentials, consent=True)
     service = OfflineClockCheck(); service.block = not pending_only
     monkeypatch.setattr(widget, "_plan_service", lambda create=True: service)
-    widget._plan_timer_tick(); worker = widget.plan_tick_worker
+    widget._run_plan_check_once(); worker = widget.plan_tick_worker
     assert service.started.wait(1)
     if pending_only: assert worker.wait(1000)
     widget._begin_exit()
     assert not widget._exit_ready and plan["schedule_id"] in manager._grants
     assert worker in widget._active_workers() and service.cancel_requested
-    widget._plan_timer_tick(); assert widget.plan_tick_worker is worker
+    widget._run_plan_check_once(); assert widget.plan_tick_worker is worker
     if not pending_only:
         app.processEvents(); assert not widget._exit_ready
         service.release.set(); assert worker.wait(1000)

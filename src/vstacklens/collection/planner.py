@@ -31,3 +31,4 @@ class CollectionPlanner:
             elif rule.data_source.source_domain in {"certificate", "plugin"}:
                 plan.plugin_sources.add(rule.data_source.type)
         return plan
+

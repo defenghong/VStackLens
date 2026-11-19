@@ -85,12 +85,17 @@ def test_cross_customer_same_address_is_blocked_without_collector_calls(setup):
     assert all("重复地址" in i["reason"] for i in result["items"])
 
 @pytest.mark.parametrize("mode,expected",[("connection","failed"),("partial","partial_failed"),("no_identity","failed"),("secret_failure","failed")])
-def test_one_failed_or_partial_item_does_not_stop_next(setup,mode,expected,caplog):
+def test_one_failed_or_partial_item_does_not_stop_next(setup,mode,expected,caplog,monkeypatch):
+    import logging
+    monkeypatch.setattr(logging.getLogger('vstacklens'), 'propagate', True)
     _,batch,settings,ids,credentials,control=setup
     control["behaviors"]["192.0.2.10"]=mode
     result=batch.run(batch.submit(ids,credentials,settings))
     assert [i["state"] for i in result["items"]]==[expected,"completed"]
     assert result["percent"]==100 and result["counts"]["completed"]==1
+    if mode in {"connection", "partial"}:
+        assert "批量巡检未完成" in caplog.text
+        assert "阶段=采集" in caplog.text
     assert all(s not in caplog.text for s in SECRETS)
     with connect(settings.db_path) as conn:
         dumped="\n".join(conn.iterdump())
@@ -195,8 +200,9 @@ def test_restart_unknown_owner_blocks_formal_batch_and_manual_without_resume(set
 
 def test_schema_migration_backup_and_restore_are_verified(setup,tmp_path):
     _,batch,settings,_,_,_=setup
-    backups=list(settings.db_path.parent.glob("*.before-stage3-batch-*.bak"))
-    assert backups and all(p.with_name(p.name+".restore-verified").is_file() for p in backups)
+    backups=list(settings.db_path.parent.glob("*.before-migration.bak"))
+    assert len(backups)==1
+    assert not list(settings.db_path.parent.glob('*.restore-verified'))
     with sqlite3.connect(backups[0]) as conn:
         assert conn.execute("PRAGMA integrity_check").fetchall()==[("ok",)]
         assert not conn.execute("SELECT name FROM sqlite_master WHERE name='standard_batches'").fetchone()
@@ -229,7 +235,7 @@ def test_migration_restore_failure_stops_schema_changes(tmp_path,monkeypatch):
     service.save_environment_archive(db,name="原档案",customer_name="原客户",address="192.0.2.5")
     with sqlite3.connect(db) as conn:before=list(conn.iterdump())
     def failed_restore(*_args,**_kwargs):raise RuntimeError("offline restore verification failed")
-    monkeypatch.setattr("vstacklens.deep.backup.restore_history_backup",failed_restore)
+    monkeypatch.setattr("vstacklens.db.maintenance.restore_backup",failed_restore)
     with pytest.raises(RuntimeError,match="restore verification"):
         BatchInspectionService(db)
     with sqlite3.connect(db) as conn:assert list(conn.iterdump())==before

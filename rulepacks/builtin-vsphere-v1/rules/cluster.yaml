@@ -421,14 +421,14 @@ rules:
   - show_in_executed_matrix
 - schema_version: 1.0
   rule_id: VSL-CL-006
-  rule_name: Cluster ESXi versions inconsistent
+  rule_name: Cluster ESXi versions or builds inconsistent
   category: cluster
   object_type: ClusterComputeResource
   risk_level: P3
   health_impact: none
   confidence_level: high
   enabled: true
-  rule_version: 1.0.0
+  rule_version: 1.1.0
   applicable_versions:
   - vSphere 6.7 legacy
   - vSphere 7.x
@@ -465,12 +465,12 @@ rules:
     - data_quality
     - confidence_reason
   report_fields:
-    check_name_zh: 集群 ESXi 版本一致性
-    finding_title_zh: 集群内 ESXi 版本不一致
-    plain_summary_zh: 检查 集群 ESXi 版本一致性，确认配置或运行状态是否符合建议基线。
-    failed_summary_zh: 发现集群内 ESXi 版本不一致。
-    title_zh: 集群内 ESXi 版本不一致
-    summary_zh: 同一集群内存在多个 ESXi 版本。
+    check_name_zh: 集群 ESXi 版本和构建号一致性
+    finding_title_zh: 集群内 ESXi 版本或构建号不一致
+    plain_summary_zh: 比较同集群各主机的 ESXi 版本和构建号。
+    failed_summary_zh: 同一集群内的 ESXi 版本或构建号存在差异。
+    title_zh: 集群内 ESXi 版本或构建号不一致
+    summary_zh: 同一集群内的 ESXi 版本或构建号存在差异。
     business_impact_zh: 运维复杂度和兼容性风险增加。
     technical_impact_zh: vMotion、补丁一致性和硬件兼容性可能受到影响。
     consequence_zh: 故障排查、升级和扩容复杂度上升。

@@ -38,7 +38,7 @@ def test_html_payload_uses_shared_facts_and_omits_engineering_warning_metadata(m
     customer_view.get_customer_problem_view(report)
     before = report.model_dump()
     facts = _facts()
-    monkeypatch.setattr(customer_view, 'customer_display_facts', lambda source: deepcopy(facts))
+    monkeypatch.setattr(customer_view, 'customer_display_facts', lambda source, context=None: deepcopy(facts))
     monkeypatch.setattr(presentation, 'customer_check_statistics', lambda source, context=None: {
         **_statistics(), 'by_rule_rows':[{'rule_id':'internal-rule-id'}]})
     builder = HtmlReportPackageBuilder()
@@ -79,7 +79,7 @@ def test_prebuilt_html_context_still_prepares_approved_view_before_reading_facts
     inputs = deepcopy(report.caliber_inputs)
     assets = deepcopy(report.asset_inventory)
 
-    def facts_after_projection(source):
+    def facts_after_projection(source, context=None):
         assert source._customer_problem_view is not None
         return _facts()
 
@@ -127,7 +127,7 @@ def test_legacy_html_uses_the_same_problem_counts_and_snapshot_overview(monkeypa
     report = _minimal_report()
     customer_view.get_customer_problem_view(report)
     before = report.model_dump()
-    monkeypatch.setattr(customer_view, 'customer_display_facts', lambda source: _facts())
+    monkeypatch.setattr(customer_view, 'customer_display_facts', lambda source, context=None: _facts())
     monkeypatch.setattr(presentation, 'customer_check_statistics', lambda source, context=None: _statistics())
     path = tmp_path / 'legacy.html'
     HtmlReportEngine().render(report, path)

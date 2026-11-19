@@ -57,7 +57,7 @@ def attach_visual(document,legacy,report):
     blocks={n['id']:n for n in env.get('blocks',[])}
     v={'platform':' · '.join(x for x in (
         'vCenter '+str(legacy['environment']['vcenter_version']) if present((legacy.get('environment') or {}).get('vcenter_version')) else '',
-        'Build '+str(legacy['environment']['vcenter_build']) if present((legacy.get('environment') or {}).get('vcenter_build')) else '') if x),
+        '构建号 '+str(legacy['environment']['vcenter_build']) if present((legacy.get('environment') or {}).get('vcenter_build')) else '') if x),
        'scope':{k:deepcopy(scope.get(k)) for k in ('total_checks','passed_checks','problem_checks','level_distribution','all_passed')},
        'host_kpis':[],'asset_kpis':[],'vm_states':[],'snapshots':[],'clusters':{},'cluster_coverage':[],
        'top':{},'storage':{},'vsan_cards':[],'vsan_charts':[],'narratives':{},'group_summaries':{}}
@@ -72,8 +72,16 @@ def attach_visual(document,legacy,report):
     if v['display_title'].startswith('合成测试数据') and v['display_title'].endswith('虚拟化巡检报告'):
         v['cover_label']=v['display_title'][:-len('虚拟化巡检报告')].rstrip()
         v['display_title']='虚拟化巡检报告'
-    v['header_identity']=' · '.join(x for x in (document['customer'],'虚拟化巡检报告') if x)
+    title=v['display_title']
+    customer=document['customer']
+    prefix=[customer] if customer and title.startswith(customer) else []
+    remainder=title[len(customer):] if prefix else title
+    v['cover_title_parts']=prefix+[part for part in re.split(r'(虚拟化巡检报告|虚拟化巡检|巡检报告)',remainder) if part]
+    from vstacklens.application.report_names import is_report_name
+    v['header_identity'] = document['title'] if is_report_name(document['title']) else ' · '.join(
+        x for x in (document['customer'], '虚拟化巡检报告') if x)
     v['date_label']='巡检日期：'+str(legacy.get('report_date') or document['date'][:10])
+    v['footer_identity'] = document['title'] if is_report_name(document['title']) else v['date_label']
     v['section_subtitles']={'overview':(legacy.get('wording') or {}).get('scope_subtitle',''),
         'problems':'按处置优先级列出全部 P1-P3 问题、影响、处理步骤和复核方式',
         'checklist':(legacy.get('wording') or {}).get('scope_subtitle',''),

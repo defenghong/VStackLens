@@ -33,15 +33,22 @@ def test_application_styles_precede_window_show_and_switch_restores_updates(tmp_
     finally:window.close();login.close();warning.close()
 
 def test_four_asset_pages_bind_current_inventory_and_keep_missing_fields(tmp_path):
-    from vstacklens.application import PlatformAssetItem
+    from PySide6.QtCore import Qt
     app,window=window_for(tmp_path)
     try:
-        window._asset_items=[PlatformAssetItem(kind,label,label,"known location","known detail","") for kind,label in (("HostSystem","ESXi"),("VirtualMachine","VM"),("Datastore","Datastore"),("ClusterComputeResource","Cluster"))]
-        for selected,required in (("ESXi","ESXi 版本"),("VM","电源状态"),("Datastore","容量使用率"),("Cluster","主机数")):
-            window._select_asset_category(selected);app.processEvents()
-            assert window.asset_table.rowCount()==1
-            assert (required,"—") in window.asset_key_fields
-            assert "known location" in window.asset_detail.toPlainText()
+        from qt_refresh_utils import wait_for_refresh
+        window.go_to_module('asset_center');wait_for_refresh(window,app)
+        kinds=['HostSystem','VirtualMachine','Datastore','ClusterComputeResource']
+        window._asset_records=[{'object_type':kind,'object_key':kind+'-stable','object_name':kind+' name','path':'known location','properties':{}} for kind in kinds]
+        for kind in kinds:
+            window._nov_asset_tabs.setCurrentIndex(window._nov_asset_types.index(kind));window._modern_asset_populate();app.processEvents()
+            t=window.asset_table;records=[(r,t.item(r,0).data(Qt.UserRole)) for r in range(t.rowCount()) if isinstance(t.item(r,0).data(Qt.UserRole),dict)]
+            assert len(records)==1 and records[0][1]['object_key']==kind+'-stable'
+            window.asset_table.setCurrentCell(records[0][0],0);window._modern_asset_selected()
+            assert window._nov_asset_selected['path']=='known location'
+            # New table indices: Host model/ESXi/Build/BIOS=1..4; VM host/OS/vCPU/memory=1,3,4,5.
+            if kind=='HostSystem':assert all(t.isColumnHidden(i) for i in (1,2,3,4))
+            if kind=='VirtualMachine':assert all(t.isColumnHidden(i) for i in (1,3,4,5))
     finally:window.close()
 
 @pytest.mark.parametrize("value,label",[("poweredOn","运行中"),("poweredOff","关机"),("suspended","挂起"),("connected","—"),(None,"—")])
@@ -51,20 +58,31 @@ def test_vm_power_mapping_does_not_use_connection_state(value,label):assert powe
 def test_system_metadata_placeholders_are_displayed_as_dash(value):assert metadata_text(value)=="—"
 
 def test_host_to_vm_switch_removes_old_connection_badge_and_empty_subtables(tmp_path,monkeypatch):
-    from vstacklens.application import PlatformAssetItem
-    import vstacklens.desktop.layout3a2 as module
-    records=[{"object_type":"HostSystem","object_name":"host","path":"p","properties":{"connection_state":"connected"}},{"object_type":"VirtualMachine","object_name":"vm","path":"p","properties":{"power_state":"poweredOff","connection_state":"connected"}}]
-    monkeypatch.setattr(module,"inventory",lambda *args:records)
+    from PySide6.QtCore import Qt,QPoint
+    from PySide6.QtWidgets import QTableWidget,QLabel,QMenu
+    records=[{'object_type':'HostSystem','object_key':'host-stable','object_name':'host','path':'p','properties':{'connection_state':'connected'}},{'object_type':'VirtualMachine','object_key':'vm-stable','object_name':'vm','path':'p','properties':{'power_state':'poweredOff','connection_state':'connected'}}]
     app,window=window_for(tmp_path)
     try:
-        window._asset_items=[PlatformAssetItem("HostSystem","ESXi","host","p","detail","") ,PlatformAssetItem("VirtualMachine","VM","vm","p","detail","")]
-        window._select_asset_category("ESXi");assert window.asset_table.cellWidget(0,2).text()=="已连接"
-        window._select_asset_category("VM");assert window.asset_table.cellWidget(0,2).text()=="关机"
-        assert ("电源状态","关机") in window.asset_key_fields
-        window._select_asset_category("ESXi");app.processEvents()
-        assert window.asset_network_table.isHidden() and window.asset_children_table.isHidden()
-        assert "本次巡检没有记录" in window.asset_network_empty.text()
-        assert "未采集" not in window.asset_network_empty.text()
+        from qt_refresh_utils import wait_for_refresh
+        window.go_to_module('asset_center');wait_for_refresh(window,app);window._asset_records=records
+        window._nov_asset_tabs.setCurrentIndex(0);window._modern_asset_populate()
+        # New host status index 10, VM power index 2; connection is not VM power.
+        assert window.asset_table.cellWidget(0,10).text()=='已连接'
+        window._nov_asset_tabs.setCurrentIndex(1);app.processEvents()
+        assert window.asset_table.cellWidget(0,2).text()=='关机'
+        assert window.asset_table.item(0,2).text()=='关机'
+        window.asset_table.setCurrentCell(0,0);window._modern_asset_selected()
+        assert any(x.text()=='关机' for x in window._nov_asset_card.findChildren(QLabel))
+        window._nov_asset_tabs.setCurrentIndex(0);window.asset_table.setCurrentCell(0,0);window._modern_asset_selected();app.processEvents()
+        assert not any(x.isVisible() for x in window._nov_asset_card.findChildren(QTableWidget))
+        assert all('未采集' not in x.text() for x in window._nov_asset_card.findChildren(QLabel) if x.isVisible())
+        from PySide6.QtCore import QTimer
+        def copy_record():
+            menu=QApplication.activePopupWidget()
+            try:next(a for a in menu.actions() if a.text()=='复制完整记录').trigger()
+            finally:menu.close()
+        QTimer.singleShot(0,copy_record);window._asset_context_menu(QPoint())
+        assert 'host-stable' in QApplication.clipboard().text() and 'connected' in QApplication.clipboard().text()
     finally:window.close()
 
 def test_recorded_paths_resolve_cluster_and_host_without_guessing():
@@ -90,8 +108,8 @@ def test_navigation_group_line_above_text_in_both_modes(tmp_path,compact):
             _,line,top,height,minimum=group_geometry(item.font(),item.text()=="主要工作")
             assert item.sizeHint().height()>=minimum
             if line is not None:assert top-line>=8
-            else:assert item.text()=="主要工作"
-        assert all(window.nav.item(i).sizeHint().height()>=40 for i in range(window.nav.count()) if window.nav.item(i).data(Qt.UserRole))
+            else:assert item.text() in {"主要工作","结果查看","专项工具"}
+        assert all(window.nav.item(i).sizeHint().height()>=SIZES["navigation_compact"] for i in range(window.nav.count()) if window.nav.item(i).data(Qt.UserRole))
     finally:window.close()
 
 

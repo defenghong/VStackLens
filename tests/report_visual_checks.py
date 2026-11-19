@@ -198,7 +198,7 @@ def visual_audit(bundle):
 def browser_records(bundle):
     root=Path(bundle['root']);record=root/'browser.json'
     if not record.is_file():
-        runtime=Path(os.environ.get('VSTACKLENS_TEST_NODE',r'C:\Users\Public\.cache\codex-runtimes\codex-primary-runtime\dependencies\node'))
+        runtime=Path(os.environ.get('VSTACKLENS_TEST_NODE',r'<本机路径>'))
         env=os.environ.copy();env['NODE_PATH']=str(runtime/'node_modules')
         p=subprocess.run([str(runtime/'bin/node.exe'),str(Path(__file__).with_name('report_document_browser.cjs')),str(root)],env=env,capture_output=True,text=True,encoding='utf8',errors='replace',timeout=180)
         assert p.returncode==0,p.stderr[-4000:]

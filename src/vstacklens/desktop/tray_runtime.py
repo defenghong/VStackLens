@@ -98,6 +98,7 @@ class TrayRuntimeMixin:
         return card
 
     def _save_close_choice(self):
+        self._close_choice_edited = True
         ScheduleStore(self._db_path()).set_close_choice(self.close_choice_combo.currentData())
         self.close_choice_feedback.setText("关闭选择已保存：" + self.close_choice_combo.currentText())
 
@@ -106,6 +107,27 @@ class TrayRuntimeMixin:
         # Check workers remain managed until their GUI cleanup clears the owner,
         # including the short gap after run() ends but finished is still queued.
         return workers + [w for name in ("plan_worker", "plan_tick_worker") if (w := getattr(self, name, None)) is not None and (name == "plan_tick_worker" or w.isRunning())]
+
+    def _running_task_names(self):
+        pairs = (('worker', '标准巡检'), ('batch_worker', '批量巡检'),
+                 ('plan_worker', '计划巡检'), ('_deep_worker', '深度巡检'),
+                 ('log_worker', '日志分析'), ('upgrade_worker', '升级检查'))
+        return [title for name, title in pairs if (w := getattr(self, name, None)) is not None and w.isRunning()]
+
+    def _confirm_running_exit(self, names):
+        from PySide6.QtWidgets import QMessageBox
+        message = '正在运行：' + '、'.join(names) + '。\n退出会取消这些任务，并等待安全结束。'
+        def label_buttons():
+            box = QApplication.activeModalWidget()
+            if (isinstance(box, QMessageBox) and box.parentWidget() is self
+                    and box.text() == message):
+                box.button(QMessageBox.No).setText('返回')
+                box.button(QMessageBox.Yes).setText('仍然退出')
+        # Keep the standard, patchable question API. Label its native buttons
+        # during the nested event loop, before the dialog is painted.
+        QTimer.singleShot(0, self, label_buttons)
+        return QMessageBox.question(self, '任务仍在运行', message,
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes
 
     def _safe_close(self, event):
         if self._exit_ready:
@@ -125,6 +147,10 @@ class TrayRuntimeMixin:
             if remember: ScheduleStore(self._db_path()).set_close_choice("tray")
             QApplication.instance().setQuitOnLastWindowClosed(False)
             self.hide(); event.ignore(); return
+        running = self._running_task_names()
+        if running and not self._confirm_running_exit(running):
+            event.ignore()
+            return
         if remember: ScheduleStore(self._db_path()).set_close_choice("exit")
         self._begin_exit()
         if self._exit_ready: event.accept()
@@ -133,6 +159,9 @@ class TrayRuntimeMixin:
     def _begin_exit(self):
         if self._batch_closing: return
         self._batch_closing = True
+        state = getattr(self, '_plan_runtime_state', None)
+        if self._plan_manager is None and state is not None:
+            self._plan_manager = state.manager
         if hasattr(self, "_plan_timer"): self._plan_timer.stop()
         if self._plan_manager:
             try: self._plan_manager.stop()
@@ -151,6 +180,9 @@ class TrayRuntimeMixin:
 
     def _finish_safe_close(self):
         if not self._batch_closing or self._active_workers(): return
+        state = getattr(self, '_plan_runtime_state', None)
+        if self._plan_manager is None and state is not None:
+            self._plan_manager = state.manager
         if self._plan_manager:
             try: self._plan_manager.finish_shutdown()
             except ValueError:
@@ -163,7 +195,8 @@ class TrayRuntimeMixin:
         self._close_timer.stop()
         self._clear_plan_passwords()
         for name in ("password_input", "upgrade_password_input", "current_password_input", "new_password_input", "confirm_password_input", "settings_profile_api_key_input"):
-            field = getattr(self, name, None)
+            # A never-opened lazy page must not be constructed while exiting.
+            field = self.__dict__.get(name)
             if field: field.clear()
         for row in range(self.batch_targets.rowCount()): self.batch_targets.cellWidget(row, 5).clear()
         if self._tray: self._tray.hide()

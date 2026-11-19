@@ -66,7 +66,7 @@ def test_body_scan_failure_publishes_neither_body_nor_attachment(tmp_path):
     assert not list(tmp_path.glob(".vstacklens-product-*"))
 
 
-@pytest.mark.parametrize("unsafe", ["private-one-use-value", "-----BEGIN CERTIFICATE-----\nFAKE\n-----END CERTIFICATE-----"])
+@pytest.mark.parametrize("unsafe", ["private-one-use-value", "-----BEGIN PRIVATE KEY-----\nFAKE\n-----END PRIVATE KEY-----"])
 def test_unsafe_evidence_is_rejected_instead_of_silently_dropping_fields(tmp_path, unsafe):
     report = report_fixture()
     report.product_modules[0]["checks"][0]["values"]["observed"] = unsafe
@@ -92,7 +92,7 @@ def test_new_product_report_entry_refuses_unsafe_aliases_without_editing_input(f
     modules[0]["checks"][0]["values"][field] = "offline-sensitive-canary"
     original = deepcopy(modules)
     target = TargetRef("nsx-evidence-target", "nsx", "isolated-customer", "isolated-site", "离线证据管理器", "192.0.2.110")
-    with pytest.raises(ValueError, match="敏感|投影"):
+    with pytest.raises(ValueError, match="凭据|投影"):
         build_integrated_report("blocked-report", [target], modules, "离线拒绝验证")
     assert modules == original
 

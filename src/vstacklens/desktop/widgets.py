@@ -5,7 +5,7 @@ from collections.abc import Callable, Mapping
 from vstacklens.desktop.theme import COLORS, STATUS_COLORS, color_with_alpha, TYPOGRAPHY, SIZES
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen, QWheelEvent, QBrush
+from PySide6.QtGui import QColor, QFont, QPalette, QPainter, QPainterPath, QPen, QWheelEvent, QBrush
 from PySide6.QtWidgets import QApplication, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSizePolicy, QVBoxLayout, QWidget, QStyledItemDelegate, QStyleOptionViewItem, QStyle, QProxyStyle, QStyleFactory
 
 
@@ -66,18 +66,38 @@ class RowSeparatorDelegate(QStyledItemDelegate):
         if flat_option.state & QStyle.State_Selected:
             painter.fillRect(option.rect,QColor(COLORS["selection"]))
             flat_option.backgroundBrush=QBrush(QColor(COLORS["selection"]))
+        marker = index.data(Qt.UserRole+1)
+        if marker == 'group':
+            flat_option.backgroundBrush=QBrush(QColor(COLORS['sunk']))
+            flat_option.font.setPixelSize(13)
+            flat_option.palette.setColor(QPalette.Text,QColor(COLORS['subtext']))
+        elif marker == 'resolved' or str(index.data() or '').strip() == '0':
+            flat_option.palette.setColor(QPalette.Text,QColor(COLORS['subtext']))
+            if marker == 'resolved' and index.column()==1:flat_option.font.setStrikeOut(True)
+        widget = option.widget
+        if hasattr(widget,'cellWidget') and widget.cellWidget(index.row(),index.column()) is not None:
+            flat_option.text = ''
         flat_option.state &= ~(QStyle.State_HasFocus | QStyle.State_Selected)
-        flat_option.rect = option.rect.adjusted(SIZES["cell_padding"],0,-SIZES["cell_padding"],0)
+        flat_option.rect = option.rect.adjusted(4 if index.column()==0 else 0,0,-4 if index.column()==index.model().columnCount()-1 else 0,0)
         style=option.widget.style() if option.widget else QApplication.style()
         painter.save();painter.setClipRect(option.rect,Qt.IntersectClip)
         style.drawControl(QStyle.CE_ItemViewItem,flat_option,painter,option.widget);painter.restore()
         painter.save(); painter.setPen(QPen(QColor(COLORS["border"]), 1))
-        painter.drawLine(option.rect.bottomLeft(), option.rect.bottomRight()); painter.restore()
+        if index.row() < index.model().rowCount()-1: painter.drawLine(option.rect.bottomLeft(), option.rect.bottomRight())
+        painter.restore()
 
     def sizeHint(self, option, index):
         padded = QStyleOptionViewItem(option)
-        padded.rect=option.rect.adjusted(SIZES["cell_padding"],0,-SIZES["cell_padding"],0)
-        return super().sizeHint(padded,index)
+        padded.rect = option.rect.adjusted(SIZES["cell_padding"], 0, -SIZES["cell_padding"], 0)
+        hint = super().sizeHint(padded, index)
+        table = option.widget
+        if table is not None and table.property("measureCellWidgets"):
+            cell = table.cellWidget(index.row(), index.column())
+            if cell is not None:
+                content = cell.sizeHint().expandedTo(cell.minimumSizeHint())
+                content.setWidth(content.width() + 2 * SIZES["cell_padding"])
+                hint = hint.expandedTo(content)
+        return hint
 
 
 STATUS_LABELS = {
@@ -121,9 +141,12 @@ class StatusBadge(QLabel):
         super().paintEvent(event)
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
-        painter.setPen(Qt.NoPen)
-        painter.setBrush(QColor(COLORS["subtext"] if self.property("zero") else STATUS_COLORS.get(self.property("status"), COLORS["subtext"])))
-        painter.drawEllipse(QPointF(5, self.height() / 2), SIZES["status_dot_radius"], SIZES["status_dot_radius"])
+        state = self.property("status")
+        hollow = state in {"unknown", "offline", "cancelled", "insufficient_data", "not_evaluated", "unavailable"}
+        role = STATUS_COLORS.get(state, COLORS["subtext"])
+        painter.setPen(QPen(QColor(COLORS["subtext"]),1) if hollow else Qt.NoPen)
+        painter.setBrush(Qt.NoBrush if hollow else QColor(COLORS["subtext"] if self.property("zero") else role))
+        painter.drawEllipse(QPointF(5, self.height() / 2), 3.5, 3.5)
 
 
 class MetricValueLabel(QLabel):
@@ -181,7 +204,7 @@ class PageHeader(QWidget):
         title_label = QLabel(title)
         title_label.setObjectName("pageTitle")
         self.title_row = QHBoxLayout()
-        self.title_row.setSpacing(SIZES["card_gap"])
+        self.title_row.setSpacing(10)
         self.title_strip=QFrame(); self.title_strip.setObjectName("titleStrip")
         self.title_strip.setFixedSize(SIZES["title_strip_width"],SIZES["title_strip_height"])
         self.title_row.addWidget(self.title_strip,alignment=Qt.AlignVCenter)
@@ -191,10 +214,12 @@ class PageHeader(QWidget):
         self.subtitle_label.setObjectName("pageSubtitle")
         self.subtitle_label.setWordWrap(True)
         self.subtitle_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        self.subtitle_label.setVisible(bool(subtitle))
         self.title_row.addWidget(self.subtitle_label, 1, Qt.AlignBaseline)
         self.title_row.addStretch(1)
         layout.addLayout(self.title_row)
+        # A layout without a parent does not reparent its widgets yet.  Attach
+        # it first so that a visible subtitle never becomes a top-level window.
+        self.subtitle_label.setVisible(bool(subtitle))
 
     def set_subtitle(self, text):
         self.subtitle_label.setText(text); self.subtitle_label.setVisible(bool(text))
@@ -208,7 +233,7 @@ class SectionCard(QFrame):
         super().__init__(parent)
         self.setObjectName("sectionCard")
         self.layout = QVBoxLayout(self)
-        self.layout.setContentsMargins(*([SIZES["card_padding"]] * 4))
+        self.layout.setContentsMargins(16,12,16,12)
         self.layout.setSpacing(SIZES["card_gap"])
         self.layout.setAlignment(Qt.AlignTop)
         if title:
@@ -506,17 +531,24 @@ class NumberSummary(QWidget):
 
 class ElidingLabel(QLabel):
     """One visible line; the original text remains selectable and in its tooltip."""
-    def __init__(self, text="", parent=None):
+    def __init__(self, text="", parent=None, *, plain_text=False):
+        self._plain_text = plain_text
         super().__init__(text,parent)
+        if plain_text:
+            self.setTextFormat(Qt.PlainText)
         self.setMinimumWidth(0);self.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Preferred)
+        self.setText(text)
+    def _display_text(self):
+        if self._plain_text:
+            return self.text()
+        from PySide6.QtGui import QTextDocument
+        doc = QTextDocument();doc.setHtml(self.text())
+        return doc.toPlainText()
     def setText(self,text):
         super().setText(text)
-        from PySide6.QtGui import QTextDocument
-        doc=QTextDocument();doc.setHtml(text)
-        self.setToolTip(doc.toPlainText())
+        self.setToolTip(self._display_text())
         self.update()
     def paintEvent(self,event):
-        from PySide6.QtGui import QTextDocument
-        doc=QTextDocument();doc.setHtml(self.text())
         painter=QPainter(self);painter.setPen(self.palette().windowText().color());painter.setFont(self.font())
-        painter.drawText(self.contentsRect(),Qt.AlignLeft|Qt.AlignVCenter,self.fontMetrics().elidedText(doc.toPlainText(),Qt.ElideRight,self.contentsRect().width()))
+        painter.drawText(self.contentsRect(), Qt.AlignLeft|Qt.AlignVCenter,
+                         self.fontMetrics().elidedText(self._display_text(), Qt.ElideRight, self.contentsRect().width()))

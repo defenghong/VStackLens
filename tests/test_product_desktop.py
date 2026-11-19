@@ -1,5 +1,6 @@
 from pathlib import Path
 import pytest
+from qt_refresh_utils import wait_for_exit, wait_for_refresh
 from PySide6.QtCore import Qt, QThread
 from vstacklens.application import AuthService
 from vstacklens.application.inspection_service import DesktopInspectionConfig, InspectionService
@@ -28,9 +29,9 @@ def product_window(tmp_path, qt_application_lifetime, monkeypatch):
     service.save_config(DesktopInspectionConfig(db_path=db, report_output_dir=tmp_path / "reports",
         rulepack_path=ROOT / "rulepacks/builtin-vsphere-v1"))
     window = MainWindow(service=service, auth_service=AuthService(tmp_path / "auth.json"))
-    window.show(); qt_application_lifetime.processEvents()
+    window.show(); qt_application_lifetime.processEvents(); wait_for_refresh(window, qt_application_lifetime)
     yield window, db, dict(vc=vc, a=a, b=b, avi=avi, other=other)
-    window._begin_exit(); qt_application_lifetime.processEvents()
+    window._begin_exit(); wait_for_exit(window, qt_application_lifetime)
 
 
 def choose(window, product, target_id, *, checked=True):
@@ -42,34 +43,36 @@ def choose(window, product, target_id, *, checked=True):
 
 
 def test_scope_reuses_legacy_and_selectively_shows_connection_tabs(product_window):
+    from PySide6.QtWidgets import QLabel
+
     window, db, ids = product_window
-    assert window.product_scope_checks["vcenter"].isChecked()
-    assert not window._has_product_scope()
-    assert window.product_connection_tabs.isTabVisible(0)
-    assert not window.product_connection_tabs.isTabVisible(1)
-    vcenter_form_height = window.product_connection_tabs.sizeHint().height()
-    window.product_scope_checks["vcenter"].setChecked(False)
+    window._open_standard_inspection()
+    assert window.product_scope_checks["vcenter"].isChecked() and not window._has_product_scope()
+    assert window.vcenter_input.isVisible()
+    assert not window._nov_product_cards["nsx"][1].isVisible()
+    assert not window._nov_product_cards["avi"][1].isVisible()
     window.product_scope_checks["nsx"].setChecked(True)
-    assert not window.product_connection_tabs.isTabVisible(0)
-    assert window.product_connection_tabs.isTabVisible(1)
-    assert window.product_connection_tabs.currentIndex() == 1
-    assert window.product_connection_tabs.sizeHint().height() > vcenter_form_height
-    assert "NSX" in window.scope_label.text()
-    assert {e.environment_id for e in window._environment_archives} == {ids["vc"]}
-    assert all(t.product == "vcenter" for t in store.list_targets(db) if t.target_id in {e.environment_id for e in window._environment_archives})
+    assert window.product_scope_checks["vcenter"].isChecked()
+    assert window.vcenter_input.isVisible() and window._nov_product_cards["nsx"][1].isVisible()
+    assert not window._nov_product_cards["avi"][1].isVisible()
+    from test_desktop_theme_switch import settle_qt
+
+    settle_qt()
+    summary = window._nov_summary_fields.itemAt(0).widget()
+    assert any("NSX" in item.text() for item in summary.findChildren(QLabel) if item.isVisible())
+    assert {env.environment_id for env in window._environment_archives} == {ids["vc"]}
+    assert all(target.product == "vcenter" for target in store.list_targets(db) if target.target_id == ids["vc"])
 
 
-def test_passwords_are_target_isolated_and_lab_tls_is_explicit(product_window):
+def test_passwords_are_target_isolated_without_a_tls_checkbox(product_window):
     window, _, ids = product_window
     window.product_scope_checks["nsx"].setChecked(True)
     fields = window._product_forms["nsx"]
     choose(window, "nsx", ids["a"])
-    assert fields["lab"].isEnabled() and not fields["lab"].isChecked()
+    assert "lab" not in fields
     fields["username"].setText("lab-user-one"); fields["password"].setText("one-only-session-value")
-    fields["lab"].setChecked(True)
     choose(window, "nsx", ids["b"])
     assert not fields["password"].text()
-    assert not fields["lab"].isEnabled() and not fields["lab"].isChecked()
     fields["username"].setText("lab-user-two"); fields["password"].setText("two-only-session-value")
     choose(window, "nsx", ids["a"])
     assert fields["password"].text() == "one-only-session-value"
@@ -84,7 +87,7 @@ def test_changed_target_identity_drops_only_its_runtime_credential(product_windo
     fields = window._product_forms["nsx"]
     fields["password"].setText("runtime-only-secret")
     store.save_target(db, target_id=ids["a"], product="nsx", name="更名保留 ID", customer_name="离线客户甲", address="192.0.2.121")
-    window._populate_product_targets()
+    window._refresh_all_data(); wait_for_refresh(window)
     assert not fields["password"].text()
     assert not window._product_credentials.get(ids["a"], None) or not window._product_credentials[ids["a"]].password
 
@@ -102,10 +105,15 @@ def test_new_product_archive_is_stable_and_does_not_enter_vcenter_batches(produc
     assert target.name == "改名后的 NSX"
     assert not target.username
     assert ids["a"] not in {e.environment_id for e in window._environment_archives}
-    window._select_product_archive(next(e for e in window._display_archives if e.environment_id == ids["a"]))
-    assert not window.product_scope_checks["vcenter"].isChecked()
-    assert window._selected_product_targets()[0].target_id == ids["a"]
-    assert window._environment_id is None
+    wait_for_refresh(window)
+    window._open_standard_inspection()
+    window.product_scope_checks["nsx"].setChecked(True)
+    window._nov_choose_product("nsx", ids["a"])
+    assert window.product_scope_checks["vcenter"].isChecked()
+    assert [target.target_id for target in window._selected_product_targets()] == [ids["a"]]
+    assert window._inspection_environment_id == ids["vc"]
+    window._open_batch()
+    assert {profile.environment_id for profile in window._batch_profiles} == {ids["vc"]}
 
 
 def saved_module(db, target_id, run_id, *, status="normal", name="基础服务状态"):
@@ -119,40 +127,87 @@ def saved_module(db, target_id, run_id, *, status="normal", name="基础服务�
     return target
 
 
-def test_results_keep_target_history_and_do_not_call_vcenter_query(product_window):
+def test_results_keep_target_history_and_do_not_call_vcenter_query(product_window, monkeypatch):
+    from product_result_ui_helpers import open_target, settle
+
     window, db, ids = product_window
     saved_module(db, ids["a"], "integrated-a")
     saved_module(db, ids["other"], "integrated-b", status="collection_failed", name="同地址不同客户失败")
-    window._show_product_results(target_id=ids["a"])
-    assert window.inspection_pages.currentIndex() == 4
-    assert window.product_result_run.count() == 1
-    assert window.product_result_run.currentData() == "integrated-a"
-    assert window.product_result_table.rowCount() == 1
-    assert window.product_result_table.item(0, 2).text() == "正常"
-    assert "fixture" in window.product_result_detail.toPlainText()
-    assert window.product_result_table.item(0, 4).text() == "离线样本"
-    assert "另一客户" not in window.product_result_detail.toPlainText()
-    window.product_result_status.setCurrentIndex(window.product_result_status.findData("collection_failed"))
-    assert window.product_result_table.rowCount() == 0
+    original = store.load_run(db, "integrated-a")
+    query = InspectionService.desktop_report_formats
+
+    def standard_formats(service, path, run_id):
+        assert run_id not in {"integrated-a", "integrated-b"}, "product task sent to vCenter reader"
+        return query(service, path, run_id)
+
+    monkeypatch.setattr(InspectionService, "desktop_report_formats", standard_formats)
+    panel = open_target(window, ids["a"])
+    assert window._asset_product_history.count() == 1
+    assert window._asset_product_history.currentData() == "integrated-a"
+    assert panel.table.rowCount() == 1 and panel.table.item(0, 1).text() == "正常"
+    assert panel.table.item(0, 2).text() == "离线样本"
+    assert "fixture" in panel.engineer.toPlainText() and "另一客户" not in panel.engineer.toPlainText()
+    panel.status_filter.setCurrentIndex(panel.status_filter.findData("collection_failed"))
+    settle()
+    assert panel.table.rowCount() == 0 and panel.engineer.toPlainText() == ""
+    assert store.load_run(db, "integrated-a") == original
+    panel.status_filter.setCurrentIndex(0)
+    saved_module(db, ids["a"], "integrated-a-later", status="attention", name="同目标后一次问题")
+    for identity, title in (
+        ("integrated-a-later", "同目标后一次问题"),
+        ("integrated-a", "基础服务状态"),
+        ("integrated-a-later", "同目标后一次问题"),
+    ):
+        chosen = open_target(window, ids["a"], identity)
+        assert chosen.selected_title.text() == title
+    window.go_to_module("risk_center")
+    wait_for_refresh(window)
+    settle()
+    problems = [
+        window.risk_list.item(i, 1).text() for i in range(window.risk_list.rowCount())
+        if window.risk_list.item(i, 1) is not None
+    ]
+    assert "同目标后一次问题" in problems and "基础服务状态" not in problems
 
 
-def test_report_center_uses_saved_formats_and_keeps_new_products_out_of_legacy_queries(product_window, tmp_path, monkeypatch):
+def test_report_center_uses_saved_formats_and_keeps_new_products_out_of_legacy_queries(
+    product_window, tmp_path, monkeypatch,
+):
+    from product_result_ui_helpers import settle
+
     window, db, ids = product_window
-    saved_module(db, ids["a"], "integrated-report")
-    html = tmp_path / "combined" / "index.html"; html.parent.mkdir(); html.write_text("offline fixture", encoding="utf-8")
-    word = html.parent / "report.docx"; word.write_bytes(b"offline fixture")
-    store.save_report(db, "integrated-report", "html", str(html), "success")
-    store.save_report(db, "integrated-report", "docx", str(word), "success")
+    run_id = "integrated-report"
+    saved_module(db, ids["a"], run_id)
+    html = tmp_path / "combined" / "index.html"
+    html.parent.mkdir()
+    html.write_text("offline fixture", encoding="utf-8")
+    word = html.parent / "report.docx"
+    word.write_bytes(b"offline fixture")
+    store.save_report(db, run_id, "html", str(html), "success")
+    store.save_report(db, run_id, "docx", str(word), "success")
+    original = InspectionService.desktop_report_formats
+
+    def read_registered(service, database, standard_id):
+        assert standard_id != run_id
+        return original(service, database, standard_id)
+
+    monkeypatch.setattr(InspectionService, "desktop_report_formats", read_registered)
     window._refresh_all_data()
-    item = next(item for item in window._report_items if item.run_id == "integrated-report")
-    assert window._report_formats(item) == {"HTML":html,"Word":word}
-    assert window._word_report_path_for_item(item) == word
-    assert window._display_report_kind(item) == "综合巡检"
-    window._populate_reports([item]); window._report_selection_changed()
+    wait_for_refresh(window)
+    window.go_to_module("report_center")
+    wait_for_refresh(window)
+    item = next(item for item in window._report_items if item.run_id == run_id)
+    assert window._report_formats(item) == {"HTML": html, "Word": word}
+    assert window._word_report_path_for_item(item) == word and window._display_report_kind(item) == "综合巡检"
+    window._populate_reports([item])
+    window._report_selection_changed()
     assert not window.delete_report_button.isEnabled()
-    assert window.report_task_button.isEnabled()
+    assert window.report_word_button.isVisible() and window.open_selected_report_button.isVisible()
     window._report_view_task()
-    assert window.inspection_pages.currentIndex() == 4
+    wait_for_refresh(window)
+    settle()
+    assert window._active_module == "asset_center" and window._nov_asset_selected["object_key"] == ids["a"]
+    assert window._asset_product_history.currentData() == run_id and window._product_evidence_panel.isVisible()
 
 
 def test_missing_schema_read_does_not_create_or_migrate(tmp_path):
@@ -191,62 +246,106 @@ def pump(app, condition, seconds=5):
     assert condition(), "GUI worker did not complete safely within the test budget"
 
 
-def test_integrated_lifecycle_blocks_duplicate_runs_cancels_and_restarts(product_window, monkeypatch, qt_application_lifetime, tmp_path):
+def test_integrated_lifecycle_blocks_duplicate_runs_cancels_and_restarts(
+    product_window, monkeypatch, qt_application_lifetime, tmp_path
+):
     from threading import Event
     import vstacklens.application.integrated_inspection as integrated
+
     window, _, ids = product_window
-    calls=[]; gate=Event()
+    calls = []
+    gate = Event()
+
     class FakeService:
         def run(self, request, progress_callback=None, cancel_requested=None):
             calls.append(request)
+            assert {target.target_id for target in request.targets} == {ids["vc"], ids["a"]}
+            assert request.credentials[ids["vc"]].password == "fixture-vc-password"
+            assert request.credentials[ids["a"]].password == "runtime-only-password"
             gate.wait(3)
-            state="cancelled" if cancel_requested() else "completed"
-            return integrated.IntegratedInspectionResult("lifecycle-test", tmp_path/"missing.html", tmp_path, state=state)
-    monkeypatch.setattr(integrated,"IntegratedInspectionService",lambda **kwargs:FakeService())
-    window.product_scope_checks["vcenter"].setChecked(False);window.product_scope_checks["nsx"].setChecked(True)
-    choose(window,"nsx",ids["a"])
-    fields=window._product_forms["nsx"]
+            state = "cancelled" if cancel_requested() else "completed"
+            return integrated.IntegratedInspectionResult(
+                "lifecycle-test", tmp_path / "missing.html", tmp_path, state=state
+            )
+
+    monkeypatch.setattr(integrated, "IntegratedInspectionService", lambda **kwargs: FakeService())
+    window._open_standard_inspection()
+    combo = window.inspection_environment_combo
+    combo.setCurrentIndex(combo.findData(ids["vc"]))
+    window.product_scope_checks["nsx"].setChecked(True)
+    choose(window, "nsx", ids["a"])
+    fields = window._product_forms["nsx"]
+
     def prepare():
-        fields["username"].setText("runtime-only-user");fields["password"].setText("runtime-only-password")
-    prepare();window._start_inspection()
-    first=window.worker
-    pump(qt_application_lifetime,lambda:len(calls)==1)
+        window.username_input.setText("fixture-vc-user")
+        window.password_input.setText("fixture-vc-password")
+        fields["username"].setText("runtime-only-user")
+        fields["password"].setText("runtime-only-password")
+
+    prepare()
+    window._start_inspection()
+    first = window.worker
+    pump(qt_application_lifetime, lambda: len(calls) == 1)
     assert window._running and not window.start_button.isEnabled()
     assert not window.product_connection_tabs.isEnabled()
     assert not fields["password"].text() and not fields["username"].text()
-    window._start_inspection();assert window.worker is first and len(calls)==1
-    window._cancel_inspection();gate.set()
-    pump(qt_application_lifetime,lambda:window.worker is None)
-    assert window.current_result.state=="cancelled"
+    assert not window.password_input.text()
+    window._start_inspection()
+    assert window.worker is first and len(calls) == 1
+    window._cancel_inspection()
+    gate.set()
+    pump(qt_application_lifetime, lambda: window.worker is None)
+    assert window.current_result.state == "cancelled"
     assert not window._running and window.start_button.isEnabled()
     assert not calls[0].credentials
-    # A subsequent single run gets a fresh credential map and normal cleanup.
-    prepare();window._start_inspection()
-    pump(qt_application_lifetime,lambda:window.worker is None)
-    assert len(calls)==2 and window.current_result.state=="completed"
+    wait_for_refresh(window, qt_application_lifetime)
+    prepare()
+    window._start_inspection()
+    pump(qt_application_lifetime, lambda: window.worker is None)
+    assert len(calls) == 2 and window.current_result.state == "completed"
     assert not calls[1].credentials
 
 
-def test_exit_waits_for_integrated_worker_then_clears_private_fields(product_window, monkeypatch, qt_application_lifetime, tmp_path):
+def test_exit_waits_for_integrated_worker_then_clears_private_fields(
+    product_window, monkeypatch, qt_application_lifetime, tmp_path
+):
     from threading import Event
     import vstacklens.application.integrated_inspection as integrated
+
     window, _, ids = product_window
-    entered=Event();release=Event()
+    entered = Event()
+    release = Event()
+
     class FakeService:
         def run(self, request, progress_callback=None, cancel_requested=None):
-            entered.set();release.wait(3)
+            assert {target.target_id for target in request.targets} == {ids["vc"], ids["avi"]}
+            entered.set()
+            release.wait(3)
             assert cancel_requested()
-            return integrated.IntegratedInspectionResult("exit-test",tmp_path/"missing.html",tmp_path,state="cancelled")
-    monkeypatch.setattr(integrated,"IntegratedInspectionService",lambda **kwargs:FakeService())
-    window.product_scope_checks["vcenter"].setChecked(False);window.product_scope_checks["avi"].setChecked(True)
-    choose(window,"avi",ids["avi"])
-    fields=window._product_forms["avi"];fields["username"].setText("runtime-user");fields["password"].setText("runtime-secret")
-    window._start_inspection();pump(qt_application_lifetime,entered.is_set)
+            return integrated.IntegratedInspectionResult(
+                "exit-test", tmp_path / "missing.html", tmp_path, state="cancelled"
+            )
+
+    monkeypatch.setattr(integrated, "IntegratedInspectionService", lambda **kwargs: FakeService())
+    window._open_standard_inspection()
+    combo = window.inspection_environment_combo
+    combo.setCurrentIndex(combo.findData(ids["vc"]))
+    window.username_input.setText("fixture-vc-user")
+    window.password_input.setText("fixture-vc-password")
+    window.product_scope_checks["avi"].setChecked(True)
+    choose(window, "avi", ids["avi"])
+    fields = window._product_forms["avi"]
+    fields["username"].setText("runtime-user")
+    fields["password"].setText("runtime-secret")
+    window._start_inspection()
+    pump(qt_application_lifetime, entered.is_set)
     window._begin_exit()
     assert window._batch_closing and not window._exit_ready
     assert window.worker is not None and window.worker.isRunning()
-    release.set();pump(qt_application_lifetime,lambda:window.worker is None and window._exit_ready)
+    release.set()
+    pump(qt_application_lifetime, lambda: window.worker is None and window._exit_ready)
     assert not fields["password"].text() and not window._product_credentials
+    assert not window.password_input.text()
 
 
 def test_cross_customer_selected_targets_are_rejected_before_execution(product_window, monkeypatch):
@@ -292,36 +391,47 @@ def test_changing_selected_scope_clears_previous_integrated_result(product_windo
 
 
 
-def test_combined_manual_vcenter_keeps_credentials_runtime_only(product_window, monkeypatch, qt_application_lifetime, tmp_path):
+def test_combined_manual_vcenter_keeps_credentials_runtime_only(
+    product_window, monkeypatch, qt_application_lifetime, tmp_path
+):
     import sqlite3
     import vstacklens.application.integrated_inspection as integrated
+
     window, db, ids = product_window
-    calls=[]
+    calls = []
+
     class FakeService:
         def run(self, request, progress_callback=None, cancel_requested=None):
-            target=next(t for t in request.targets if t.product == "vcenter")
-            credential=request.credentials[target.target_id]
+            target = next(item for item in request.targets if item.product == "vcenter")
+            credential = request.credentials[target.target_id]
             assert credential.username == "manual-vcenter-runtime-user"
             assert credential.password == "manual-vcenter-runtime-password"
             calls.append(request)
-            return integrated.IntegratedInspectionResult("manual-vcenter-test",tmp_path/"missing.html",tmp_path,state="completed")
-    monkeypatch.setattr(integrated,"IntegratedInspectionService",lambda **kwargs:FakeService())
+            return integrated.IntegratedInspectionResult(
+                "manual-vcenter-test", tmp_path / "missing.html", tmp_path, state="completed"
+            )
+
+    monkeypatch.setattr(integrated, "IntegratedInspectionService", lambda **kwargs: FakeService())
+    window._select_inspection_environment(None)
     assert window._inspection_environment_id is None
     window.product_scope_checks["nsx"].setChecked(True)
     window.vcenter_input.setText("192.0.2.12")
     window.customer_input.setText("离线客户甲")
     window.username_input.setText("manual-vcenter-runtime-user")
     window.password_input.setText("manual-vcenter-runtime-password")
-    choose(window,"nsx",ids["a"])
-    fields=window._product_forms["nsx"]
+    choose(window, "nsx", ids["a"])
+    fields = window._product_forms["nsx"]
     fields["username"].setText("manual-nsx-runtime-user")
     fields["password"].setText("manual-nsx-runtime-password")
     window._start_inspection()
-    pump(qt_application_lifetime,lambda:window.worker is None)
-    assert len(calls)==1 and not calls[0].credentials
-    archived=next(e for e in window.service.list_environment_archives(db) if e.host=="192.0.2.12")
+    pump(qt_application_lifetime, lambda: window.worker is None)
+    assert len(calls) == 1 and not calls[0].credentials
+    archived = next(env for env in window.service.list_environment_archives(db) if env.host == "192.0.2.12")
     assert archived.username == ""
     with sqlite3.connect(db) as conn:
-        persisted="\n".join(conn.iterdump())
-    for private_value in ("manual-vcenter-runtime-user","manual-vcenter-runtime-password","manual-nsx-runtime-user","manual-nsx-runtime-password"):
+        persisted = "\n".join(conn.iterdump())
+    for private_value in (
+        "manual-vcenter-runtime-user", "manual-vcenter-runtime-password", "manual-nsx-runtime-user",
+        "manual-nsx-runtime-password",
+    ):
         assert private_value not in persisted

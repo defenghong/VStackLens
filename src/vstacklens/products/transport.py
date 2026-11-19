@@ -22,25 +22,22 @@ import string
 import time
 from typing import Any, Callable, Mapping
 from urllib.parse import parse_qsl, urlencode, urlsplit
+from xml.etree import ElementTree
+
+from vstacklens.collection import tls_policy
 
 
 _MAX_RESPONSE = 32 * 1024 * 1024
 _SEGMENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}\Z")
 _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
-_LAB_ENDPOINTS = {("nsx", "192.0.2.110", 443), ("avi", "192.0.2.109", 443)}
 _AVI_AUTH_COOKIES = {"csrftoken", "sessionid", "avi-sessionid", "accesstoken", "refreshtoken"}
 _AVI_SESSION_COOKIES = {"sessionid", "avi-sessionid"}
+_NSX_V_VERSION_PATH = "/api/1.0/appliance-management/global/info"
 
 
 def _safe_reason(reason: object, secrets: tuple[str, ...] = ()) -> str:
-    value = str(reason)
-    for secret in sorted((v for v in secrets if v), key=len, reverse=True):
-        value = value.replace(secret, "[REDACTED]")
-    value = re.sub(r"-----BEGIN [^-]+-----.*?(?:-----END [^-]+-----|$)", "[REDACTED PEM]", value, flags=re.S)
-    value = re.sub(r"(?i)[\"']?\b(?:authorization|password|passwd|cookie|cookies|token|access[_-]?token|refresh[_-]?token|sessionid|avi[_-]?sessionid|csrftoken|api[_-]?key|license[_-]?key|private[_-]?key)\b[\"']?\s*[:=]\s*(?:\"[^\"]*\"|'[^']*'|[^\s,;}]+)", "[REDACTED credential]", value)
-    value = re.sub(r"(?i)\b(?:Basic|Bearer)\s+[A-Za-z0-9+/=_-]+", "[REDACTED authorization]", value)
-    value = re.sub(r"(?i)[A-Z]:[\\/][^\r\n\"<>|]*", "[REDACTED local path]", value)
-    value = re.sub(r"/(?:home|Users|root|tmp|var/tmp)/[^\s\"<>]*", "[REDACTED local path]", value)
+    from vstacklens.application.artifact_safety import redact_credentials
+    value = redact_credentials(reason, *secrets)
     return value.replace("\r", " ").replace("\n", " ")[:600]
 
 
@@ -105,6 +102,8 @@ class ReadTransport:
         self._cookies: dict[str, str] = {}
         self._csrf = ""
         self._avi_authenticated = False
+        self._avi_basic = False
+        self._avi_version = "30.2.5"
         self._logout_attempted = False
         self._closed = False
         self._last_request_at: float | None = None
@@ -113,15 +112,12 @@ class ReadTransport:
                         "cleanup_requests": 0, "request_budget": self._request_budget,
                         "page_budget": self._page_budget, "record_budget": self._record_budget,
                         "http_status_counts": {}, "circuit_open": None}
-        allow_lab = bool(credential.allow_untrusted_lab)
-        if allow_lab and (self._product, self._host, self._port) not in _LAB_ENDPOINTS:
-            raise CollectionError("tls", "Unverified TLS is authorized only for the two specified laboratory endpoints", stage="validation")
-        self._verify_tls = not allow_lab
-        self.transport_security = {"tls_verification_enabled": not allow_lab, "tls_verified": False, "peer_identity_verified": False,
-                                   "mode": "explicit_lab_unverified" if allow_lab else "strict",
-                                   "note": "Explicit laboratory option: peer identity was not verified" if allow_lab else "TLS peer certificate and hostname verification enabled"}
+        self._verify_tls = tls_policy.verify_peer_certificate()
+        self.transport_security = {"tls_verification_enabled": self._verify_tls, "tls_verified": False,
+                                   "peer_identity_verified": False,
+                                   "mode": "verified" if self._verify_tls else "unverified"}
         try:
-            self._context = ssl._create_unverified_context() if allow_lab else ssl.create_default_context(cafile=credential.ca_bundle)
+            self._context = tls_policy.create_ssl_context()
         except (OSError, ssl.SSLError, ValueError) as exc:
             raise self._error("tls", f"{type(exc).__name__}: {exc}", stage="tls") from None
 
@@ -168,10 +164,7 @@ class ReadTransport:
             raise CollectionError("budget", "Route timeout must be between 0.1 and 120 seconds", stage="validation")
 
     def _error(self, kind: str, reason: object, *, http_status: int | None = None, stage: str = "collection") -> CollectionError:
-        # Account names are scrubbed from diagnostic text, without altering
-        # legitimate tenant/role names returned as collected business values.
-        secrets = (*self.secret_values, self._username) if self._username else self.secret_values
-        return CollectionError(kind, _safe_reason(reason, secrets), http_status=http_status, stage=stage)
+        return CollectionError(kind, _safe_reason(reason, self.secret_values), http_status=http_status, stage=stage)
 
     def check_cancelled(self) -> None:
         if self._cancel_requested():
@@ -212,16 +205,18 @@ class ReadTransport:
 
     def _headers(self) -> dict[str, str]:
         headers = {"Accept": "application/json", "User-Agent": "VStackLens-read-inspection/1"}
-        if self._product == "nsx":
+        if self._product == "nsx" or self._avi_basic:
             encoded = base64.b64encode(f"{self._username}:{self._password}".encode("utf-8")).decode("ascii")
             self._remember(encoded)
             headers["Authorization"] = "Basic " + encoded
-        else:
-            headers.update({"X-Avi-Version": "30.2.5", "X-Avi-Tenant": self._tenant, "Referer": self._origin + "/"})
-            if self._cookies:
+        if self._product == "avi":
+            headers.update({"X-Avi-Tenant": self._tenant, "Referer": self._origin + "/"})
+            if self._avi_version:
+                headers["X-Avi-Version"] = self._avi_version
+            if self._cookies and not self._avi_basic:
                 headers["Cookie"] = "; ".join(f"{name}={value}" for name, value in self._cookies.items())
                 self._remember(headers["Cookie"])
-            if self._csrf:
+            if self._csrf and not self._avi_basic:
                 headers["X-CSRFToken"] = self._csrf
         return headers
 
@@ -297,6 +292,8 @@ class ReadTransport:
     def _http(self, method: str, path: str, body: bytes | None = None, *, cleanup: bool = False, stage: str = "collection", timeout_seconds: float | None = None) -> Any:
         if self._closed:
             raise self._error("transport", "Transport is closed", stage=stage)
+        if self._avi_basic and method != "GET":
+            raise self._error("unsupported", "AVI read-only mode allows GET only", stage=stage)
         if not cleanup:
             self.check_cancelled()
             if self._circuit:
@@ -311,6 +308,8 @@ class ReadTransport:
             if self._last_request_at is not None:
                 self._pause(max(0, self._min_interval - (time.monotonic() - self._last_request_at)), cleanup=cleanup)
             headers = self._headers()
+            if self._product == "nsx" and method == "GET" and path == _NSX_V_VERSION_PATH:
+                headers["Accept"] = "application/xml"
             if body is not None:
                 headers["Content-Type"] = "application/x-www-form-urlencoded"
             connection = None
@@ -383,6 +382,8 @@ class ReadTransport:
                     if stage == "logout" or stage == "authentication" and self._avi_authenticated:
                         return None
                     raise self._error("invalid_response", "Empty response; no data was collected", http_status=status, stage="parse")
+                if self._product == "nsx" and method == "GET" and path == _NSX_V_VERSION_PATH:
+                    return self._nsx_v_version(raw)
                 try:
                     return json.loads(raw.decode("utf-8-sig"))
                 except (UnicodeDecodeError, json.JSONDecodeError) as exc:
@@ -438,8 +439,7 @@ class ReadTransport:
             if isinstance(value, dict):
                 for field in ("error_message", "message", "detail", "error"):
                     if isinstance(value.get(field), (str, int)):
-                        diagnostic_secrets = (*self.secret_values, self._username) if self._username else self.secret_values
-                        reason += ": " + _safe_reason(value[field], diagnostic_secrets)
+                        reason += ": " + _safe_reason(value[field], self.secret_values)
                         break
         except (ValueError, UnicodeError):
             pass
@@ -463,14 +463,46 @@ class ReadTransport:
         normalized = " ".join(message.casefold().split()).rstrip(".")
         return normalized == "the credentials were incorrect or the account specified has been locked"
 
+    @staticmethod
+    def _nsx_v_version(raw: bytes) -> dict:
+        # Only the reviewed legacy version route permits XML. Do not parse DTDs.
+        if len(raw) > 16384 or b"\x00" in raw or b"<!DOCTYPE" in raw.upper() or b"<!ENTITY" in raw.upper():
+            raise CollectionError("invalid_response", "无法识别 NSX-V 版本响应。")
+        try:
+            root = ElementTree.fromstring(raw.decode("utf-8-sig"))
+        except (ElementTree.ParseError, UnicodeError):
+            raise CollectionError("invalid_response", "无法识别 NSX-V 版本响应。") from None
+        if root.tag != "globalInfo":
+            return {}
+        info = root.find("versionInfo")
+        if info is None:
+            return {}
+        parts = [info.findtext(field, "") for field in ("majorVersion", "minorVersion", "patchVersion")]
+        build = info.findtext("buildNumber", "")
+        if parts[0] == "6" and all(re.fullmatch(r"[0-9]{1,3}", part) for part in parts) and re.fullmatch(r"[0-9]{4,12}", build):
+            return {"nsx_v_version": ".".join(parts), "build": build}
+        return {}
+
+    def use_avi_basic(self) -> None:
+        if self._product != "avi" or self._avi_authenticated:
+            raise self._error("authentication", "AVI Basic mode must be selected before collection", stage="authentication")
+        self._avi_basic = True
+        self._avi_version = ""
+
+    def set_avi_version(self, version: str | None) -> None:
+        if self._product != "avi" or (version is not None and not re.fullmatch(r"[0-9]{1,3}(?:\.[0-9]{1,3}){2}", version)):
+            raise self._error("invalid_response", "Controller version cannot be used as an API header")
+        self._avi_version = version
+
     def get(self, key: str, path_params=None, query=None) -> Any:
         route, path, values = self._resolve(key, path_params, query)
-        if self._product == "avi" and not self._avi_authenticated:
+        if self._product == "avi" and not (self._avi_authenticated or self._avi_basic):
             raise self._error("authentication", "AVI session login is required before collection", stage="authentication")
         return self._http("GET", path + ("?" + urlencode(values) if values else ""), timeout_seconds=route.timeout_seconds)
 
     def login_avi(self) -> None:
-        if self._product != "avi":
+        self.check_cancelled()
+        if self._product != "avi" or self._avi_basic:
             raise self._error("authentication", "AVI login is not available for this product", stage="authentication")
         if self._avi_authenticated:
             return

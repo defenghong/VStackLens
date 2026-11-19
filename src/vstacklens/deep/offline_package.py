@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 import tempfile
 import zipfile
 from collections import Counter
@@ -13,13 +12,8 @@ from typing import Any
 from vstacklens.deep.analyzer import BUILTIN_DEEP_RULES, DeepAnalysisResult
 from vstacklens.deep.contracts import DatasetRecord, DeepDataset, EvidenceReference, evidence_ref
 from vstacklens.deep.dataset import DeepDatasetWriter
-
-
-_SECRET_KEY = re.compile(r"(?i)(password|passwd|pwd|api[_-]?key|authorization|bearer|token|secret|cookie|credential|username|user_name)")
-_SECRET_ASSIGNMENT = re.compile(
-    r'''(?i)\b(password|passwd|pwd|api[_-]?key|authorization|token|secret|cookie|credential|username|user_name)\b\s*[:=]\s*(?:"(?P<double>[^"]*)"|'(?P<single>[^']*)'|(?P<bare>[^\s,;]+))'''
-)
-_BEARER = re.compile(r"(?i)\bbearer\s+[a-z0-9._~+/=-]+")
+from vstacklens.deep.event_collection import event_input_rows, raw_event_reference_matches
+from vstacklens.deep.redaction import scrub_credentials
 
 
 class DeepOfflineEvidencePackager:
@@ -393,6 +387,7 @@ def _check_log_event_references(dataset: DeepDataset) -> dict[str, Any]:
         for record in dataset.records
         if record.kind == "event" and record.raw_pointer
     }
+    raw_events = dict(event_input_rows(dataset.raw_events, dataset.event_analysis_inputs))
     sample_count = 0
     pointerless_count = 0
     pointer_resolved_count = 0
@@ -425,6 +420,12 @@ def _check_log_event_references(dataset: DeepDataset) -> dict[str, Any]:
                 pointerless_count += 1
                 continue
             event_record = event_records.get(pointer)
+            raw = raw_events.get(pointer)
+            if raw is not None:
+                pointer_resolved_count += 1
+                if raw_event_reference_matches(raw, sample, log_record.entity.stable_id):
+                    exact_event_sample_resolved_count += 1
+                continue
             if event_record is None:
                 unresolved_pointers.append(pointer)
                 continue
@@ -505,26 +506,7 @@ def _normalized_timestamp(value: Any) -> str:
 
 
 def _sanitize_tree(value: Any, known_secrets: list[str] | tuple[str, ...] = ()) -> Any:
-    if isinstance(value, dict):
-        return {
-            str(key): _sanitize_tree(item, known_secrets)
-            for key, item in value.items()
-            if not _SECRET_KEY.search(str(key))
-        }
-    if isinstance(value, list):
-        return [_sanitize_tree(item, known_secrets) for item in value]
-    if isinstance(value, tuple):
-        return [_sanitize_tree(item, known_secrets) for item in value]
-    if isinstance(value, str):
-        text = value
-        for secret in known_secrets:
-            if secret:
-                text = re.sub(re.escape(secret), "[已隐藏]", text, flags=re.IGNORECASE)
-        text = _BEARER.sub("Bearer [已隐藏]", text)
-        text = _SECRET_ASSIGNMENT.sub(lambda match: f"{match.group(1)}=[已隐藏]", text)
-        text = re.sub(r"(?i)(https?://)[^/@\s:]+:[^/@\s]+@", r"\1[已隐藏]@", text)
-        return text
-    return value
+    return scrub_credentials(value, known_secrets)
 
 
 def _scan_secret_material(root: Path, known_secrets: list[str] | tuple[str, ...]) -> list[str]:
@@ -553,29 +535,7 @@ def _scan_secret_material(root: Path, known_secrets: list[str] | tuple[str, ...]
                 candidates = [text]
         else:
             candidates = [text]
-        if any(
-            secret and secret.casefold() in candidate.casefold()
-            for secret in known_secrets
-            for candidate in candidates
-        ):
-            matches.append(path.name)
-            continue
-        redaction_markers = {"[已隐藏]", "[redacted]", "***"}
-        assignment_leak = False
-        bearer_leak = False
-        for candidate in candidates:
-            if _BEARER.search(candidate):
-                bearer_leak = True
-            for match in _SECRET_ASSIGNMENT.finditer(candidate):
-                value = next(
-                    (match.group(name) for name in ("double", "single", "bare") if match.group(name) is not None),
-                    "",
-                )
-                cleaned_value = value.strip().strip("\"'").strip()
-                if cleaned_value and cleaned_value.casefold() not in redaction_markers:
-                    assignment_leak = True
-                    break
-        if bearer_leak or assignment_leak:
+        if any(scrub_credentials(candidate, known_secrets) != candidate for candidate in candidates):
             matches.append(path.name)
     return matches
 

@@ -1,0 +1,3498 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>__REPORT_TITLE__</title>
+    <style>
+      :root {
+        --navy: #163b63;
+        --navy2: #234c72;
+        --ink: #24364a;
+        --muted: #64748b;
+        --line: #b9c8d6;
+        --line2: #d7e0e9;
+        --surface: #f1f5f9;
+        --tile: #e9eef3;
+        --bg: #f4f6f9;
+        --p1: #b3261e;
+        --p2: #a15c07;
+        --p3: #3f6688;
+        --ok: #28785a;
+        --t-down: #b3261e;
+        --t-alarm: #c77700;
+        --t-event: #2f6db5;
+        --t-change: #2e8b6a;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html {
+        scroll-behavior: smooth;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--ink);
+        font:
+          15px/1.7 "Microsoft YaHei",
+          "Segoe UI",
+          sans-serif;
+      }
+      .shell {
+        max-width: 1280px;
+        margin: 0 auto;
+        padding: 18px 28px 56px;
+      }
+      h1,
+      h2,
+      h3,
+      h4 {
+        color: var(--navy);
+        margin: 0;
+      }
+      p {
+        margin: 6px 0;
+      }
+      a {
+        color: var(--navy);
+        text-underline-offset: 3px;
+      }
+      button {
+        font: inherit;
+        color: inherit;
+        cursor: pointer;
+      }
+      button:focus-visible,
+      select:focus-visible,
+      input:focus-visible,
+      a:focus-visible {
+        outline: 2px solid var(--navy);
+        outline-offset: 2px;
+      }
+      .mono {
+        font-family: Consolas, "Cascadia Mono", "Microsoft YaHei", monospace;
+      }
+
+      /* 横幅 */
+      .demo-banner {
+        display: flex;
+        gap: 10px;
+        align-items: center;
+        background: #fff5e3;
+        border: 1px solid #e5c489;
+        color: #6b4708;
+        border-radius: 6px;
+        padding: 8px 14px;
+        font-weight: 600;
+        font-size: 14px;
+      }
+      .demo-banner i {
+        flex: none;
+        width: 20px;
+        height: 20px;
+        border-radius: 50%;
+        background: #c77700;
+        color: #fff;
+        font:
+          700 13px/20px "Segoe UI",
+          sans-serif;
+        text-align: center;
+        font-style: normal;
+      }
+
+      /* 头部 */
+      header.top {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 16px;
+        padding: 16px 0 12px;
+      }
+      header.top h1 {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        font-size: 27px;
+        line-height: 1.3;
+        min-width: 0;
+      }
+      .brand-mark {
+        display: inline-grid;
+        place-items: center;
+        background: var(--navy);
+        color: #fff;
+        width: 36px;
+        height: 36px;
+        border-radius: 7px;
+        font:
+          700 24px/1 "Segoe UI",
+          sans-serif;
+        flex: none;
+      }
+      .top .meta {
+        color: var(--muted);
+        font-size: 14px;
+        margin: 2px 0 0 48px;
+      }
+      .btn {
+        border: 1px solid var(--line);
+        background: #fff;
+        border-radius: 5px;
+        padding: 6px 14px;
+        min-height: 36px;
+        color: var(--navy);
+        font-weight: 600;
+      }
+      .btn:hover {
+        background: #edf3f8;
+      }
+      nav.toc {
+        position: sticky;
+        top: 0;
+        z-index: 20;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px 26px;
+        background: #f7fafd;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        padding: 11px 20px;
+        box-shadow: 0 5px 14px #163b630d;
+      }
+      nav.toc a {
+        font-weight: 600;
+        text-decoration: none;
+        font-size: 15px;
+      }
+      nav.toc a span {
+        color: var(--muted);
+        font-weight: 400;
+        margin-left: 4px;
+        font-size: 13px;
+      }
+
+      /* 首屏 */
+      .hero {
+        display: grid;
+        grid-template-columns: 1.18fr 0.82fr;
+        gap: 18px;
+        margin-top: 16px;
+      }
+      .cover {
+        background: var(--navy);
+        color: #fff;
+        border-radius: 8px;
+        padding: 24px 28px;
+      }
+      .cover .kicker {
+        color: #bbd4e9;
+        font-weight: 600;
+        font-size: 14px;
+      }
+      .cover h2 {
+        color: #fff;
+        font-size: 28px;
+        line-height: 1.35;
+        margin: 8px 0 14px;
+      }
+      .cover dl {
+        display: grid;
+        grid-template-columns: 76px minmax(0, 1fr);
+        gap: 4px 14px;
+        margin: 0;
+        font-size: 14px;
+      }
+      .cover dt {
+        color: #bbd4e9;
+      }
+      .cover dd {
+        margin: 0;
+        font-weight: 600;
+        overflow-wrap: anywhere;
+      }
+      .cover .exec {
+        background: var(--navy2);
+        border-radius: 6px;
+        padding: 12px 16px;
+        margin-top: 14px;
+        font-size: 15px;
+        line-height: 1.75;
+      }
+      .cover .exec b {
+        color: #ffd9a0;
+      }
+      .kpis {
+        display: grid;
+        grid-auto-rows: auto;
+        align-content: start;
+        gap: 12px;
+      }
+      .kpi {
+        background: var(--tile);
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        padding: 12px 18px;
+      }
+      .kpi .k-label {
+        color: var(--muted);
+        font-size: 14px;
+      }
+      .kpi .k-value {
+        font-size: 30px;
+        font-weight: 700;
+        line-height: 1.25;
+        color: var(--ink);
+      }
+      .kpi .k-value small {
+        font-size: 16px;
+        font-weight: 600;
+        margin-left: 4px;
+      }
+      .kpi .k-detail {
+        font-size: 14px;
+        color: var(--ink);
+      }
+      .kpi.alert {
+        background: #fbedec;
+        border-color: #e3b5b1;
+      }
+      .kpi.alert .k-value {
+        color: var(--p1);
+      }
+      .levelbar {
+        display: flex;
+        height: 8px;
+        border-radius: 2px;
+        overflow: hidden;
+        margin: 6px 0 4px;
+        gap: 2px;
+      }
+      .levelbar span {
+        display: block;
+        height: 100%;
+      }
+      .badge {
+        display: inline-block;
+        font-weight: 700;
+        border: 1px solid currentColor;
+        border-radius: 4px;
+        padding: 0 6px;
+        line-height: 1.5;
+        font-size: 13px;
+        white-space: nowrap;
+        background: #fff;
+      }
+      .P1 {
+        color: var(--p1);
+      }
+      .P2 {
+        color: var(--p2);
+      }
+      .P3 {
+        color: var(--p3);
+      }
+
+      /* 处理计划 */
+      .plan {
+        background: #edf3f8;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        padding: 16px 20px;
+        margin-top: 16px;
+      }
+      .plan-head {
+        display: flex;
+        justify-content: space-between;
+        align-items: baseline;
+        gap: 12px;
+        flex-wrap: wrap;
+      }
+      .plan-head h3 {
+        font-size: 19px;
+      }
+      .plan-head .sum {
+        font-size: 14px;
+        color: var(--ink);
+      }
+      .plan-cols {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 14px;
+        margin-top: 10px;
+      }
+      .plan-col {
+        background: #fff;
+        border: 1px solid var(--line2);
+        border-top: 3px solid var(--g);
+        border-radius: 6px;
+        padding: 10px 14px;
+      }
+      .plan-col h4 {
+        font-size: 15px;
+        color: var(--ink);
+        display: flex;
+        gap: 8px;
+        align-items: center;
+      }
+      .plan-col h4 .when {
+        margin-left: auto;
+        color: var(--muted);
+        font-weight: 400;
+        font-size: 13px;
+      }
+      .plan-col ul {
+        list-style: none;
+        margin: 6px 0 0;
+        padding: 0;
+      }
+      .plan-col li {
+        padding: 6px 0;
+        border-top: 1px solid #e6ecf2;
+        font-size: 14px;
+        line-height: 1.55;
+      }
+      .plan-col li:first-child {
+        border-top: 0;
+      }
+      .plan-col li a {
+        font-weight: 600;
+        text-decoration: none;
+      }
+      .plan-col li a:hover {
+        text-decoration: underline;
+      }
+      .plan-col .pm {
+        color: var(--muted);
+        font-size: 13px;
+      }
+
+      /* 版块 */
+      section.block {
+        background: #fff;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        padding: 18px 22px 22px;
+        margin-top: 20px;
+        scroll-margin-top: 64px;
+      }
+      .block > h2 {
+        font-size: 22px;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding-bottom: 10px;
+        border-bottom: 1px solid var(--line2);
+      }
+      .sec-no {
+        display: inline-block;
+        background: var(--navy);
+        color: #fff;
+        border-radius: 3px;
+        padding: 1px 9px;
+        font-size: 16px;
+      }
+      .block > h2 .h2-note {
+        margin-left: auto;
+        font-size: 14px;
+        font-weight: 400;
+        color: var(--muted);
+      }
+
+      /* 筛选 */
+      .filters {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 10px 18px;
+        align-items: center;
+        background: var(--surface);
+        border-radius: 6px;
+        padding: 10px 14px;
+        margin: 14px 0 6px;
+      }
+      .fgroup {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        align-items: center;
+      }
+      .fgroup > .fl {
+        font-size: 13px;
+        color: var(--muted);
+        margin-right: 2px;
+      }
+      .chip {
+        border: 1px solid var(--line);
+        background: #fff;
+        border-radius: 999px;
+        padding: 2px 12px;
+        font-size: 14px;
+        min-height: 30px;
+        color: var(--ink);
+      }
+      .chip[aria-pressed="true"] {
+        background: var(--navy);
+        border-color: var(--navy);
+        color: #fff;
+      }
+      .chip .n {
+        opacity: 0.75;
+        margin-left: 4px;
+      }
+      select.sel {
+        font: inherit;
+        font-size: 14px;
+        border: 1px solid var(--line);
+        border-radius: 5px;
+        background: #fff;
+        color: var(--ink);
+        padding: 3px 8px;
+        min-height: 32px;
+        max-width: 100%;
+      }
+      .chk {
+        display: flex;
+        gap: 6px;
+        align-items: center;
+        font-size: 14px;
+      }
+      .filters .btn {
+        margin-left: auto;
+        min-height: 32px;
+        padding: 3px 12px;
+        font-size: 14px;
+      }
+      .empty {
+        color: var(--muted);
+        padding: 18px;
+        text-align: center;
+        background: var(--surface);
+        border-radius: 6px;
+        margin: 10px 0;
+      }
+
+      /* 发现 */
+      .layer-head {
+        display: flex;
+        align-items: baseline;
+        gap: 10px;
+        margin: 22px 0 4px;
+      }
+      .layer-head h3 {
+        font-size: 19px;
+      }
+      .layer-head .ln {
+        color: var(--muted);
+        font-size: 14px;
+      }
+      .finding {
+        background: #fafcfe;
+        border: 1px solid var(--line2);
+        border-left: 4px solid var(--g);
+        border-radius: 5px;
+        padding: 14px 18px 14px;
+        margin: 12px 0 16px;
+        scroll-margin-top: 70px;
+        transition: box-shadow 0.3s;
+      }
+      .finding.flash {
+        box-shadow: 0 0 0 3px #2f6db566;
+      }
+      .f-head {
+        display: flex;
+        gap: 10px;
+        align-items: flex-start;
+      }
+      .f-head .badge {
+        margin-top: 3px;
+      }
+      .f-titles {
+        min-width: 0;
+        flex: 1;
+      }
+      .f-no {
+        color: var(--muted);
+        font-size: 13px;
+        margin-right: 6px;
+        font-weight: 600;
+      }
+      .f-head h4 {
+        display: inline;
+        font-size: 18px;
+        line-height: 1.5;
+      }
+      .tags {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        margin-top: 4px;
+      }
+      .tag {
+        font-size: 12.5px;
+        border-radius: 3px;
+        padding: 0 7px;
+        line-height: 1.75;
+        background: #e9eef3;
+        color: var(--ink);
+      }
+      .tag.impact {
+        background: #fbe3e1;
+        color: #8e1d17;
+        font-weight: 600;
+      }
+      .tag.cross {
+        background: #e2ecf8;
+        color: #1e4e86;
+        font-weight: 600;
+      }
+      .tag.real {
+        background: #e3f1ea;
+        color: #1f5c44;
+      }
+      .f-obj {
+        font-size: 14px;
+        color: var(--muted);
+        margin: 6px 0 0;
+        overflow-wrap: anywhere;
+      }
+      .f-obj b {
+        color: var(--ink);
+        font-weight: 600;
+      }
+      .f-grid {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 10px 22px;
+        margin: 10px 0 4px;
+      }
+      .deep-copy { display: contents; }
+      .f-grid .fld {
+        min-width: 0;
+      }
+      .f-grid .fld.wide {
+        grid-column: 1 / -1;
+      }
+      .fld > .fl {
+        display: block;
+        font-weight: 700;
+        color: var(--navy);
+        font-size: 14px;
+        margin-bottom: 1px;
+      }
+      .fld p {
+        margin: 0;
+      }
+      .steps {
+        margin: 4px 0 0;
+        padding-left: 22px;
+      }
+      .steps li {
+        margin: 3px 0;
+        padding-left: 2px;
+      }
+      .biz {
+        font-size: 13.5px;
+        white-space: normal;
+      }
+      .biz::before {
+        content: "";
+        display: inline-block;
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        margin: 0 5px 1px 6px;
+        vertical-align: middle;
+        background: var(--ok);
+      }
+      .biz.ok {
+        color: #1f5c44;
+      }
+      .biz.warn {
+        color: #7a4705;
+      }
+      .biz.warn::before {
+        background: var(--p2);
+      }
+      .biz.bad {
+        color: #8e1d17;
+      }
+      .biz.bad::before {
+        background: var(--p1);
+      }
+
+      /* 工程师 */
+      .eng {
+        margin-top: 12px;
+        border-top: 1px dashed var(--line);
+      }
+      .eng-head {
+        display: flex;
+        width: 100%;
+        align-items: center;
+        gap: 10px;
+        border: 0;
+        background: none;
+        padding: 10px 0 2px;
+        text-align: left;
+        color: var(--navy);
+        font-weight: 700;
+        font-size: 14.5px;
+      }
+      .eng-head .eh-sub {
+        font-weight: 400;
+        color: var(--muted);
+        font-size: 13.5px;
+      }
+      .chev {
+        margin-left: auto;
+        flex: none;
+        width: 9px;
+        height: 9px;
+        border-right: 2px solid var(--navy);
+        border-bottom: 2px solid var(--navy);
+        transform: rotate(45deg);
+        transition: transform 0.2s;
+        margin-right: 6px;
+      }
+      .open > .eng-head .chev,
+      .open > .step-head .chev {
+        transform: rotate(-135deg);
+      }
+      .eng-body {
+        display: none;
+        padding: 6px 0 4px;
+      }
+      .eng.open > .eng-body {
+        display: block;
+      }
+      .eng h5 {
+        font-size: 15px;
+        color: var(--navy);
+        margin: 14px 0 6px;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+      .eng h5 .mini {
+        margin-left: auto;
+        font-weight: 400;
+      }
+      .linkbtn {
+        border: 0;
+        background: none;
+        color: var(--navy);
+        text-decoration: underline;
+        text-underline-offset: 3px;
+        padding: 0;
+        font-size: 13.5px;
+      }
+      .chain {
+        position: relative;
+        margin: 4px 0 0;
+        padding-left: 0;
+      }
+      .step {
+        position: relative;
+        padding-left: 40px;
+        margin: 0 0 6px;
+      }
+      .step::before {
+        content: "";
+        position: absolute;
+        left: 13px;
+        top: 30px;
+        bottom: -8px;
+        width: 2px;
+        background: #d7e0e9;
+      }
+      .step:last-child::before {
+        display: none;
+      }
+      .step-head {
+        display: flex;
+        width: 100%;
+        align-items: baseline;
+        gap: 10px;
+        flex-wrap: wrap;
+        border: 1px solid var(--line2);
+        background: #fff;
+        border-radius: 5px;
+        padding: 7px 12px;
+        text-align: left;
+      }
+      .step-head:hover {
+        background: #f5f8fb;
+      }
+      .step-no {
+        position: absolute;
+        left: 0;
+        top: 5px;
+        width: 28px;
+        height: 28px;
+        border-radius: 50%;
+        background: var(--navy);
+        color: #fff;
+        display: grid;
+        place-items: center;
+        font:
+          700 13px/1 "Segoe UI",
+          sans-serif;
+      }
+      .step-title {
+        font-weight: 700;
+        color: var(--ink);
+      }
+      .step-sum {
+        color: var(--muted);
+        font-size: 13.5px;
+        flex: 1;
+        min-width: 180px;
+      }
+      .step-head .chev {
+        align-self: center;
+      }
+      .step-body {
+        display: none;
+        padding: 10px 2px 6px;
+      }
+      .step.open > .step-body {
+        display: block;
+      }
+      .tw {
+        overflow-x: auto;
+        max-width: 100%;
+        border: 1px solid var(--line2);
+        border-radius: 4px;
+        margin: 6px 0;
+      }
+      .incident-table th:first-child,
+      .incident-table td:first-child,
+      .incident-table th:last-child,
+      .incident-table td:last-child {
+        width: 1%;
+        white-space: nowrap;
+      }
+      .incident-table td:nth-child(2) {
+        min-width: 12em;
+        overflow-wrap: anywhere;
+      }
+      .history-fields table {
+        table-layout: fixed;
+      }
+      .history-fields th:first-child,
+      .history-fields td:first-child {
+        width: 7em;
+        white-space: nowrap;
+      }
+      .history-fields td:last-child {
+        overflow-wrap: anywhere;
+      }
+      table {
+        border-collapse: collapse;
+        width: 100%;
+        font-size: 14px;
+      }
+      th,
+      td {
+        padding: 6px 10px;
+        border-bottom: 1px solid #e3eaf1;
+        text-align: left;
+        vertical-align: top;
+      }
+      th {
+        background: #edf3f8;
+        color: var(--navy);
+        font-weight: 700;
+        white-space: nowrap;
+      }
+      tr:last-child td {
+        border-bottom: 0;
+      }
+      td.num,
+      th.num {
+        text-align: right;
+        white-space: nowrap;
+      }
+      tr.hl td {
+        background: #fdf1f0;
+      }
+      td .yes {
+        color: var(--p1);
+        font-weight: 700;
+      }
+      .two {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 14px;
+      }
+      pre.log {
+        background: #13263b;
+        color: #d6e2ee;
+        border-radius: 5px;
+        padding: 10px 14px;
+        margin: 6px 0;
+        font:
+          12.5px/1.65 Consolas,
+          "Cascadia Mono",
+          monospace;
+        overflow-x: auto;
+        white-space: pre;
+      }
+      pre.log .ts {
+        color: #8fb3d6;
+      }
+      pre.log .hot {
+        color: #ffb4a8;
+      }
+      pre.log .good {
+        color: #9fe0c0;
+      }
+      .note {
+        font-size: 13.5px;
+        color: var(--muted);
+      }
+      .align {
+        display: grid;
+        grid-template-columns: repeat(5, minmax(0, 1fr));
+        gap: 0;
+        margin: 8px 0;
+        border: 1px solid var(--line2);
+        border-radius: 5px;
+        overflow: hidden;
+      }
+      .align div {
+        padding: 8px 10px;
+        border-right: 1px solid var(--line2);
+        background: #fff;
+        font-size: 13.5px;
+        line-height: 1.5;
+      }
+      .align div:last-child {
+        border-right: 0;
+      }
+      .align b {
+        display: block;
+        font-size: 15px;
+        color: var(--ink);
+      }
+      .align .a-bad {
+        background: #fdf1f0;
+      }
+      .align .a-ok {
+        background: #eef7f2;
+      }
+      .verdict {
+        background: #edf3f8;
+        border-left: 3px solid var(--navy);
+        border-radius: 4px;
+        padding: 8px 12px;
+        margin: 8px 0;
+        font-size: 14px;
+      }
+      .cmd {
+        font:
+          13px/1.6 Consolas,
+          "Cascadia Mono",
+          monospace;
+        background: #f1f5f9;
+        border: 1px solid #dde5ed;
+        border-radius: 3px;
+        padding: 1px 6px;
+        overflow-wrap: anywhere;
+      }
+      .bound {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 12px;
+        margin-top: 4px;
+      }
+      .bound > div {
+        border: 1px solid var(--line2);
+        border-radius: 5px;
+        padding: 8px 14px;
+        background: #fff;
+      }
+      .bound .can {
+        border-top: 3px solid var(--ok);
+      }
+      .bound .cannot {
+        border-top: 3px solid var(--p2);
+      }
+      .bound h6 {
+        font-size: 14px;
+        margin: 0 0 2px;
+        color: var(--ink);
+      }
+      .bound ul {
+        margin: 0;
+        padding-left: 18px;
+        font-size: 14px;
+      }
+      .bound li {
+        margin: 3px 0;
+      }
+      .related {
+        font-size: 14px;
+        margin-top: 10px;
+      }
+      .related a {
+        margin-right: 12px;
+      }
+
+      /* 图表 */
+      .chart {
+        position: relative;
+        background: #fff;
+        border: 1px solid var(--line2);
+        border-radius: 5px;
+        padding: 10px 12px 6px;
+        margin: 8px 0;
+      }
+      .chart-title {
+        font-weight: 700;
+        font-size: 14px;
+        color: var(--ink);
+      }
+      .chart-sub {
+        font-size: 13px;
+        color: var(--muted);
+      }
+      .chart svg {
+        display: block;
+        width: 100%;
+        height: auto;
+        overflow: visible;
+      }
+      .chart svg text {
+        font-family: "Microsoft YaHei", "Segoe UI", sans-serif;
+        font-size: 11px;
+        fill: #64748b;
+      }
+      .chart svg text.ink {
+        fill: #24364a;
+      }
+      .chart svg text.strong {
+        fill: #24364a;
+        font-weight: 700;
+      }
+      .legend {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px 16px;
+        font-size: 13px;
+        color: var(--ink);
+        margin: 2px 0 4px;
+      }
+      .legend i {
+        display: inline-block;
+        width: 16px;
+        height: 3px;
+        border-radius: 2px;
+        vertical-align: middle;
+        margin-right: 6px;
+      }
+      .legend i.dash {
+        background: repeating-linear-gradient(90deg, currentColor 0 5px, transparent 5px 8px) !important;
+        height: 2px;
+      }
+      .legend i.band {
+        height: 10px;
+        width: 14px;
+        border-radius: 2px;
+      }
+      .tip {
+        position: absolute;
+        pointer-events: none;
+        background: #13263b;
+        color: #fff;
+        font-size: 12.5px;
+        line-height: 1.5;
+        border-radius: 4px;
+        padding: 5px 9px;
+        white-space: nowrap;
+        z-index: 5;
+        transform: translate(-50%, -100%);
+        display: none;
+      }
+
+      /* 时间线 */
+      .tl-tools {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 10px 18px;
+        align-items: center;
+        background: var(--surface);
+        border-radius: 6px;
+        padding: 10px 14px;
+        margin: 14px 0 10px;
+      }
+      .tchip {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        border: 1px solid var(--line);
+        background: #fff;
+        border-radius: 999px;
+        padding: 2px 12px 2px 9px;
+        font-size: 14px;
+        min-height: 30px;
+      }
+      .tchip[aria-pressed="false"] {
+        opacity: 0.45;
+        text-decoration: line-through;
+      }
+      .mk {
+        display: inline-block;
+        width: 12px;
+        height: 12px;
+        flex: none;
+      }
+      .mk.down {
+        background: var(--t-down);
+        clip-path: polygon(0 0, 100% 0, 50% 100%);
+      }
+      .mk.alarm {
+        background: var(--t-alarm);
+        transform: rotate(45deg) scale(0.82);
+      }
+      .mk.event {
+        background: var(--t-event);
+        border-radius: 50%;
+      }
+      .mk.change {
+        background: var(--t-change);
+        border-radius: 2px;
+        transform: scale(0.85);
+      }
+      .tl-scroll {
+        overflow-x: auto;
+        border: 1px solid var(--line2);
+        border-radius: 6px;
+        background: #fff;
+      }
+      .tl {
+        min-width: 920px;
+        padding: 6px 14px 10px 0;
+      }
+      .tl-row {
+        display: grid;
+        grid-template-columns: 190px minmax(0, 1fr);
+        align-items: center;
+        min-height: 40px;
+        border-bottom: 1px solid #eef2f6;
+      }
+      .tl-row.axis {
+        border-bottom: 0;
+        min-height: 30px;
+      }
+      .tl-label {
+        padding: 0 12px 0 14px;
+        font-size: 13.5px;
+        font-weight: 600;
+        color: var(--ink);
+        line-height: 1.35;
+      }
+      .tl-label small {
+        display: block;
+        font-weight: 400;
+        color: var(--muted);
+        font-size: 12px;
+      }
+      .tl-track {
+        position: relative;
+        height: 40px;
+      }
+      .tl-track::before {
+        content: "";
+        position: absolute;
+        left: 0;
+        right: 0;
+        top: 50%;
+        border-top: 1px solid #dde5ed;
+      }
+      .tl-grid {
+        position: absolute;
+        top: 0;
+        bottom: 0;
+        border-left: 1px dashed #edf1f5;
+      }
+      .tl-now {
+        position: absolute;
+        top: 0;
+        bottom: 0;
+        border-left: 2px solid var(--navy);
+        opacity: 0.55;
+      }
+      .tl-axis .tick {
+        position: absolute;
+        top: 6px;
+        font-size: 12px;
+        color: var(--muted);
+        transform: translateX(-50%);
+        white-space: nowrap;
+      }
+      .tl-axis .tick.now {
+        color: var(--navy);
+        font-weight: 700;
+      }
+      .mkb {
+        position: absolute;
+        top: 50%;
+        width: 22px;
+        height: 22px;
+        margin: -11px 0 0 -11px;
+        border: 0;
+        background: none;
+        padding: 0;
+        display: grid;
+        place-items: center;
+        border-radius: 4px;
+      }
+      .mkb .mk {
+        width: 13px;
+        height: 13px;
+        box-shadow: 0 0 0 2px #fff;
+      }
+      .mkb.down .mk {
+        box-shadow: none;
+        filter: drop-shadow(0 0 1px #fff);
+      }
+      .mkb:hover,
+      .mkb.sel {
+        background: #163b631f;
+      }
+      .mkb.sel .mk {
+        outline: 2px solid var(--navy);
+        outline-offset: 2px;
+      }
+      .mkb.long .mk {
+        width: 16px;
+        height: 16px;
+      }
+      .tl-detail {
+        display: flex;
+        gap: 14px;
+        align-items: flex-start;
+        flex-wrap: wrap;
+        border: 1px solid var(--line);
+        border-left: 4px solid var(--navy);
+        border-radius: 5px;
+        padding: 10px 14px;
+        margin: 10px 0;
+        background: #f7fafd;
+        min-height: 52px;
+      }
+      .tl-detail .d-main {
+        flex: 1;
+        min-width: 240px;
+      }
+      .tl-detail .d-when {
+        font-weight: 700;
+        color: var(--ink);
+      }
+      .tl-detail .btn {
+        min-height: 32px;
+        padding: 3px 12px;
+        font-size: 14px;
+      }
+      .ev-list td:first-child {
+        white-space: nowrap;
+      }
+      .ev-list tr {
+        cursor: pointer;
+      }
+      .ev-list tr:hover td {
+        background: #f5f8fb;
+      }
+      .ev-list tr.sel td {
+        background: #e7eff8;
+      }
+      .ev-type {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        white-space: nowrap;
+      }
+      .more {
+        margin-top: 6px;
+      }
+
+      /* 范围 */
+      .scope-grid {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 12px;
+        margin: 14px 0;
+      }
+      .scope-grid .kpi .k-value {
+        font-size: 26px;
+      }
+      .gap {
+        color: var(--p2);
+        font-weight: 600;
+      }
+      h3.sub {
+        font-size: 17px;
+        margin: 18px 0 6px;
+      }
+
+      footer {
+        color: var(--muted);
+        font-size: 13px;
+        text-align: center;
+        margin-top: 22px;
+      }
+
+      @media (max-width: 1000px) {
+        .hero {
+          grid-template-columns: 1fr;
+        }
+        .kpis {
+          grid-template-columns: repeat(3, minmax(0, 1fr));
+          grid-template-rows: none;
+        }
+        .plan-cols {
+          grid-template-columns: 1fr;
+        }
+        .scope-grid {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+      }
+      @media (max-width: 680px) {
+        body {
+          font-size: 15px;
+        }
+        .shell {
+          padding: 12px 16px 40px;
+        }
+        header.top {
+          align-items: flex-start;
+        }
+        header.top h1 {
+          font-size: 21px;
+          gap: 9px;
+        }
+        .brand-mark {
+          width: 30px;
+          height: 30px;
+          font-size: 20px;
+        }
+        .top .meta {
+          margin-left: 0;
+          font-size: 13px;
+        }
+        nav.toc {
+          gap: 4px 16px;
+          padding: 8px 12px;
+        }
+        nav.toc a {
+          font-size: 14px;
+        }
+        nav.toc a span {
+          display: none;
+        }
+        .cover {
+          padding: 18px 18px;
+        }
+        .cover h2 {
+          font-size: 22px;
+        }
+        .cover dl {
+          grid-template-columns: 64px minmax(0, 1fr);
+        }
+        .kpis {
+          grid-template-columns: 1fr;
+        }
+        .kpi .k-value {
+          font-size: 26px;
+        }
+        section.block {
+          padding: 14px 14px 18px;
+        }
+        .block > h2 {
+          font-size: 19px;
+          flex-wrap: wrap;
+        }
+        .block > h2 .h2-note {
+          margin-left: 0;
+          width: 100%;
+        }
+        .finding {
+          padding: 12px 13px;
+        }
+        .f-head h4 {
+          font-size: 16.5px;
+        }
+        .f-grid,
+        .two,
+        .bound {
+          grid-template-columns: 1fr;
+        }
+        .align {
+          grid-template-columns: 1fr 1fr;
+        }
+        .align div {
+          border-bottom: 1px solid var(--line2);
+        }
+        .step {
+          padding-left: 34px;
+        }
+        .step-no {
+          width: 24px;
+          height: 24px;
+          font-size: 12px;
+          top: 6px;
+        }
+        .step::before {
+          left: 11px;
+        }
+        .filters .btn {
+          margin-left: 0;
+        }
+        .scope-grid {
+          grid-template-columns: 1fr 1fr;
+        }
+        .tl-row {
+          grid-template-columns: 150px minmax(0, 1fr);
+        }
+      }
+
+      @page {
+        size: A4;
+        margin: 13mm 12mm 14mm;
+      }
+      @media print {
+        body {
+          background: #fff;
+          font-size: 10.5pt;
+          line-height: 1.6;
+        }
+        .shell {
+          max-width: none;
+          padding: 0;
+        }
+        nav.toc,
+        .no-print,
+        .filters,
+        .eng-head .chev,
+        .step-head .chev,
+        #timeline,
+        #scope,
+        .btn,
+        .linkbtn,
+        .tip,
+        footer .no-print {
+          display: none !important;
+        }
+        .demo-banner,
+        .cover,
+        .kpi,
+        .plan,
+        .plan-col,
+        .finding,
+        .tag,
+        .badge,
+        pre.log,
+        .align div,
+        th,
+        .verdict,
+        .bound > div {
+          -webkit-print-color-adjust: exact;
+          print-color-adjust: exact;
+        }
+        header.top {
+          padding: 8px 0;
+        }
+        .hero {
+          grid-template-columns: 1.2fr 0.8fr;
+          gap: 12px;
+        }
+        .kpis {
+          grid-template-columns: 1fr;
+          grid-template-rows: none;
+        }
+        .cover {
+          padding: 16px 20px;
+        }
+        .cover h2 {
+          font-size: 19pt;
+        }
+        .kpi {
+          padding: 8px 14px;
+        }
+        .kpi .k-value {
+          font-size: 20pt;
+        }
+        .plan {
+          break-inside: avoid;
+          break-after: page;
+        }
+        .plan-cols {
+          grid-template-columns: repeat(3, minmax(0, 1fr));
+        }
+        section.block {
+          border: 0;
+          padding: 0;
+          margin-top: 0;
+        }
+        .block > h2 {
+          font-size: 16pt;
+        }
+        .finding {
+          break-inside: auto;
+          margin: 8px 0 12px;
+          padding: 10px 14px;
+        }
+        .f-head,
+        .f-grid {
+          break-inside: avoid;
+        }
+        .f-head h4 {
+          font-size: 13pt;
+        }
+        .eng-body,
+        .step-body {
+          display: block !important;
+        }
+        .eng-head {
+          padding-top: 8px;
+          pointer-events: none;
+        }
+        .step-head {
+          border: 0;
+          padding: 2px 0;
+          background: none !important;
+        }
+        .step {
+          break-inside: avoid-page;
+        }
+        .chart,
+        .tw,
+        .align,
+        pre.log,
+        .bound {
+          break-inside: avoid;
+        }
+        pre.log {
+          white-space: pre-wrap;
+          font-size: 8.5pt;
+        }
+        table {
+          font-size: 9.5pt;
+        }
+        .layer-head {
+          break-after: avoid;
+        }
+        .finding[hidden],
+        .layer[hidden] {
+          display: block !important;
+        }
+        .print-only {
+          display: block !important;
+        }
+      }
+      .print-only {
+        display: none;
+      }
+
+      /* ---- 通用模板补充 ---- */
+      [hidden] {
+        display: none !important;
+      }
+      .layer-empty {
+        margin: 6px 0 4px;
+        padding: 10px 14px;
+        background: var(--surface);
+        border-radius: 5px;
+        color: var(--ink);
+        font-size: 14.5px;
+      }
+      .layer-empty::before {
+        content: "";
+        display: inline-block;
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: var(--ok);
+        margin-right: 8px;
+        vertical-align: middle;
+      }
+      .layer-more {
+        margin: 2px 0 10px;
+      }
+      .plan-col li.none {
+        color: var(--muted);
+      }
+      .plan-more {
+        font-size: 13.5px;
+        margin-top: 4px;
+      }
+      .plan-empty {
+        background: #fff;
+        border: 1px solid var(--line2);
+        border-left: 4px solid var(--ok);
+        border-radius: 6px;
+        padding: 12px 16px;
+        margin-top: 10px;
+      }
+      .plan-empty.unknown {
+        border-left-color: var(--muted);
+      }
+      .plan-cols {
+        grid-template-columns: repeat(var(--cols, 3), minmax(0, 1fr));
+      }
+      @media (max-width: 1000px) {
+        .plan-cols {
+          grid-template-columns: 1fr;
+        }
+      }
+      @media print {
+        .plan-cols {
+          grid-template-columns: repeat(var(--cols, 3), minmax(0, 1fr)) !important;
+        }
+      }
+      .plan-trend {
+        margin-top: 10px;
+        background: #fff;
+        border: 1px solid var(--line2);
+        border-left: 4px solid #8ca9bf;
+        border-radius: 6px;
+        padding: 8px 14px;
+        font-size: 14px;
+        line-height: 1.7;
+      }
+      .plan-trend a {
+        font-weight: 600;
+        text-decoration: none;
+      }
+      .plan-trend a:hover {
+        text-decoration: underline;
+      }
+      .k-trend {
+        display: block;
+        margin-top: 2px;
+        color: var(--muted);
+      }
+      .node .std {
+        display: inline-block;
+        margin-top: 5px;
+        font-size: 12px;
+        color: #5a4a1f;
+        background: #f6efdc;
+        border-radius: 3px;
+        padding: 0 6px;
+        line-height: 1.7;
+      }
+      .std-note {
+        margin: 18px 0 0;
+        padding: 10px 14px;
+        border: 1px dashed var(--line);
+        border-radius: 5px;
+        color: var(--ink);
+        font-size: 14.5px;
+        background: #fafcfe;
+      }
+      td.out {
+        color: var(--muted);
+      }
+      .kpi.calm .k-value {
+        color: var(--ok);
+      }
+      .kpi.unknown .k-value {
+        color: var(--muted);
+      }
+      .biz.uncertain {
+        color: var(--muted);
+        background: var(--surface);
+      }
+      /* 关联分析 */
+      .chain-card {
+        border: 1px solid var(--line2);
+        border-left: 4px solid var(--g);
+        border-radius: 5px;
+        background: #fafcfe;
+        padding: 14px 18px;
+        margin: 14px 0;
+      }
+      .cc-head {
+        display: flex;
+        gap: 10px;
+        align-items: baseline;
+        flex-wrap: wrap;
+      }
+      .cc-head h3 {
+        font-size: 17px;
+      }
+      .cc-head .cc-f {
+        color: var(--muted);
+        font-size: 13px;
+      }
+      .flow {
+        list-style: none;
+        display: grid;
+        grid-auto-flow: column;
+        grid-auto-columns: minmax(0, 1fr);
+        gap: 26px;
+        padding: 0;
+        margin: 12px 0 8px;
+      }
+      .node {
+        position: relative;
+        background: #fff;
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        padding: 9px 12px;
+        min-width: 0;
+      }
+      .node:not(:last-child)::after {
+        content: "";
+        position: absolute;
+        right: -21px;
+        top: 50%;
+        width: 14px;
+        height: 14px;
+        margin-top: -7px;
+        border-top: 2px solid var(--navy);
+        border-right: 2px solid var(--navy);
+        transform: rotate(45deg);
+      }
+      .node .dom {
+        display: inline-block;
+        font-size: 12px;
+        font-weight: 700;
+        color: #fff;
+        background: var(--navy);
+        border-radius: 3px;
+        padding: 0 7px;
+        line-height: 1.7;
+      }
+      .node b {
+        display: block;
+        color: var(--ink);
+        margin-top: 4px;
+        overflow-wrap: anywhere;
+      }
+      .node .what {
+        display: block;
+        font-size: 14px;
+        line-height: 1.55;
+      }
+      .node .time {
+        display: block;
+        font-size: 12.5px;
+        color: var(--muted);
+        margin-top: 3px;
+      }
+      .cc-foot {
+        display: flex;
+        gap: 12px;
+        align-items: center;
+        flex-wrap: wrap;
+      }
+      .cc-foot p {
+        flex: 1;
+        min-width: 240px;
+        margin: 0;
+        font-size: 14.5px;
+      }
+      .cc-foot .btn {
+        min-height: 32px;
+        padding: 3px 12px;
+        font-size: 14px;
+      }
+      /* 时间线聚合 */
+      .mkb.cluster {
+        width: 26px;
+        height: 26px;
+        margin: -13px 0 0 -13px;
+        border-radius: 50%;
+        background: var(--navy);
+        color: #fff;
+        font:
+          700 12px/26px "Segoe UI",
+          sans-serif;
+        box-shadow: 0 0 0 2px #fff;
+      }
+      .mkb.cluster:hover,
+      .mkb.cluster.sel {
+        background: #2f6db5;
+      }
+      .tl-detail ul {
+        margin: 4px 0 0;
+        padding-left: 18px;
+        font-size: 14px;
+      }
+      .tl-other .tl-label {
+        color: var(--muted);
+      }
+      .obj-input {
+        min-width: 200px;
+      }
+      .xrow {
+        display: none;
+      }
+      .tw.all .xrow {
+        display: table-row;
+      }
+      .tw-more {
+        margin: -2px 0 8px;
+      }
+      .chart svg {
+        max-width: 1000px;
+      }
+      @media (max-width: 680px) {
+        .flow {
+          grid-auto-flow: row;
+          grid-auto-columns: auto;
+          gap: 22px;
+        }
+        .node:not(:last-child)::after {
+          right: auto;
+          left: 50%;
+          top: auto;
+          bottom: -17px;
+          margin: 0 0 0 -7px;
+          transform: rotate(135deg);
+        }
+        .obj-input {
+          min-width: 0;
+          width: 100%;
+        }
+        .filters .fgroup,
+        .tl-tools .fgroup {
+          max-width: 100%;
+          min-width: 0;
+        }
+        select.sel {
+          max-width: calc(100vw - 110px);
+        }
+        .ev-list thead {
+          display: none;
+        }
+        .ev-list,
+        .ev-list tbody {
+          display: block;
+        }
+        .ev-list tr {
+          display: block;
+          padding: 8px 12px;
+          border-bottom: 1px solid #e3eaf1;
+        }
+        .ev-list td {
+          display: inline-block;
+          border: 0;
+          padding: 0 10px 0 0;
+          font-size: 13.5px;
+          color: var(--muted);
+        }
+        .ev-list td:nth-child(4) {
+          display: block;
+          font-size: 14.5px;
+          color: var(--ink);
+          padding: 2px 0;
+        }
+      }
+      @media print {
+        .chain-card {
+          break-inside: avoid;
+          -webkit-print-color-adjust: exact;
+          print-color-adjust: exact;
+        }
+        .node .dom {
+          -webkit-print-color-adjust: exact;
+          print-color-adjust: exact;
+        }
+        .xrow {
+          display: table-row !important;
+        }
+        .layer-more,
+        .tw-more,
+        .plan-more,
+        .cc-foot .btn {
+          display: none !important;
+        }
+        .hero {
+          grid-template-columns: 1fr !important;
+        }
+        .kpis {
+          grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+        }
+        .cover h2 {
+          margin: 4px 0 8px;
+        }
+        .step {
+          break-inside: auto;
+        }
+        .step-head {
+          break-after: avoid;
+        }
+        .eng {
+          display: none !important;
+        }
+        #chains + #findings {
+          break-before: page;
+        }
+        .finding {
+          break-inside: avoid;
+        }
+        .cover .exec {
+          font-size: 10pt;
+          line-height: 1.6;
+          padding: 8px 12px;
+          margin-top: 8px;
+        }
+        .plan {
+          padding: 8px 12px;
+          margin-top: 10px;
+        }
+        .plan-cols {
+          gap: 8px;
+          margin-top: 6px;
+        }
+        .plan-col {
+          padding: 6px 10px;
+        }
+        .plan-col li {
+          padding: 3px 0;
+          font-size: 9.5pt;
+          line-height: 1.4;
+        }
+        .plan-col .pm {
+          font-size: 8.5pt;
+        }
+      }
+      @media (max-width: 680px) {
+        header.top .btn {
+          display: none;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="shell" id="app"></div>
+    __DEEP_FINDING_COPY__
+    <script id="report-data" type="application/json">
+      __REPORT_VIEW_JSON__
+    </script>
+    <script>
+      (function () {
+        "use strict";
+
+        const SETS = Object.create(null);
+        SETS.A = JSON.parse(document.getElementById("report-data").textContent);
+        function hashParams() {
+          const o = {};
+          location.hash
+            .replace(/^#/, "")
+            .split("&")
+            .forEach((p) => {
+              let m = /^data=(\w+)$/.exec(p);
+              if (m) o.data = m[1];
+              m = /^evidence-([\w.-]+)$/.exec(p);
+              if (m) o.evidence = m[1];
+            });
+          return o;
+        }
+        const HP = hashParams();
+        const KEY = SETS[HP.data] ? HP.data : Object.keys(SETS)[0];
+        const R = SETS[KEY];
+        const M = R.meta || {};
+        document.title = M.title;
+        const esc = (s) =>
+          String(s == null ? "" : s).replace(
+            /[&<>"]/g,
+            (c) =>
+              ({
+                "&": "&amp;",
+                "<": "&lt;",
+                ">": "&gt;",
+                '"': "&quot;",
+              })[c],
+          );
+        const $ = (s, r) => (r || document).querySelector(s),
+          $$ = (s, r) => Array.from((r || document).querySelectorAll(s));
+        const DAYS = M.windowDays || null;
+        const LAYERS = [
+          {
+            id: "current",
+            name: "当前隐患",
+            desc: "本次记录中的配置或运行隐患",
+            empty: "未发现当前隐患",
+          },
+          {
+            id: "history",
+            name: "历史异常",
+            desc: "保存记录中的历史异常，恢复情况须结合本次证据核对",
+            empty: DAYS ? "近 " + DAYS + " 天未发现历史异常" : "保存资料未形成可信历史异常",
+          },
+          {
+            id: "trend",
+            name: "趋势",
+            desc: "按当前采样需要关注的变化，预测受资料覆盖范围限制",
+            empty: "未发现需要关注的趋势",
+          },
+        ];
+        const LEVELS = ["P1", "P2", "P3"],
+          WHEN = {
+            P1: "本周内",
+            P2: "本月内",
+            P3: "下次维护窗口",
+          };
+        const IMPACT = {
+          affected: ["已影响业务", "impact"],
+          possible: ["可能影响业务", ""],
+          none: ["暂不影响业务", ""],
+          unknown: ["", ""],
+        };
+        const BIZ = {
+          unknown: 'uncertain',
+          none: "ok",
+          minor: "warn",
+          affects: "bad",
+        };
+        const TYPE = {
+          down: "断连",
+          alarm: "告警",
+          event: "事件",
+          change: "变更",
+        };
+        const F = (R.findings || []).slice();
+        const copySource = document.getElementById("deep-copy-source");
+        const publicCopy = new Map(Array.from(copySource?.querySelectorAll("[data-deep-copy]") || [], node => [node.dataset.deepCopy, node]));
+        const publicRecords = new Map(Array.from(copySource?.querySelectorAll("[data-deep-records]") || [], node => [node.dataset.deepRecords, node]));
+        const copyHTML = (key) => publicCopy.get(key)?.outerHTML || "";
+        const recordsHTML = (key) => publicRecords.get(key)?.outerHTML || "";
+        F.forEach((f, i) => {
+          f.no = f.no || i + 1;
+          f._i = i;
+          f.rank = f.rank == null ? 100 : f.rank;
+        });
+        const byId = Object.create(null);
+        F.forEach((f) => (byId[f.id] = f));
+        const CH = R.chains || [];
+        const HANDLE = F.filter((f) => f.layer !== "trend"),
+          TREND = F.filter((f) => f.layer === "trend");
+        const cnt = {
+          P1: 0,
+          P2: 0,
+          P3: 0,
+        };
+        HANDLE.forEach((f) => (cnt[f.level] = (cnt[f.level] || 0) + 1));
+        const affected = F.filter((f) => f.impact === "affected");
+        const BIZTXT = {
+          unknown: "",
+          none: "业务不中断",
+          brief: "需短暂中断业务",
+          affects: "影响业务",
+        };
+        const planText = (f) => {
+          const p = f.plan || {};
+          if (p.source !== "supplied_definition") return "";
+          const window = p.window == null ? "" : p.window ? "需 " + p.window + " 次维护窗口" : "无需维护窗口";
+          return [window, BIZTXT[p.business] || "", p.note].filter(Boolean).join(" · ");
+        };
+        const STD = R.standard_findings_count || 0;
+        const PAGE = F.length > 14 ? 6 : 999,
+          PLAN_MAX = 5;
+        const fname = (f) => (f.layer === "trend" ? "趋势关注 " : "发现 ") + f.no;
+        const short = (f) => f.short || f.title;
+        let secNo = 0;
+        const sn = () => ("0" + ++secNo).slice(-2);
+        const charts = [];
+        function headline() {
+          const S = R.summary || {};
+          if (S.headline) return S.headline;
+          if (S.conclusion) return S.conclusion;
+          const n = HANDLE.length,
+            t = TREND.length;
+          if (!n && !t) return "未发现需要处理的问题";
+          if (n) return "需要处理 " + n + " 项" + (t ? "，另有趋势关注 " + t + " 项" : "");
+          return "趋势关注 " + t + " 项";
+        }
+        function maint() {
+          const S = R.summary || {};
+          return S.maintenance?.known ? S.maintenance : null;
+        }
+        function htmlTop() {
+          const S = R.summary || {};
+          let h = "";
+          if (M.banner) h += '<div class="demo-banner" role="note"><i>!</i>' + esc(M.banner) + "</div>";
+          h +=
+            '<header class="top"><div><h1><span class="brand-mark" aria-hidden' +
+            '="true">V</span><span>' +
+            esc(M.title) +
+            '</span></h1><p class="meta">巡检时间 ' +
+            esc(M.inspectedAt) +
+            (DAYS ? ' · 事件范围 ' + esc(M.windowStart) + ' 至 ' + esc(M.windowEnd) : '') +
+            ('</p></div><button class="btn no-print" type="button" data-act="p' + 'rint">打印 / 导出 PDF</button></header>');
+          const nav = [["conclusion", "结论", ""]];
+          if (CH.length) nav.push(["chains", "关联分析", CH.length + " 条"]);
+          if (F.length) nav.push(["findings", "发现清单", F.length + " 项"]);
+          if (((R.timeline || {}).events || []).length) nav.push(['timeline', '资料时间线', '']);
+          if (R.environment) nav.push(["scope", "巡检范围与资料", ""]);
+          h +=
+            '<nav class="toc" aria-label="报告目录">' +
+            nav.map((n) => '<a href="#' + n[0] + '">' + n[1] + (n[2] ? "<span>" + n[2] + "</span>" : "") + "</a>").join("") +
+            "</nav>";
+          const MT = maint();
+          const unavailable = S.data_state === 'unavailable';
+          const incomplete = S.data_state !== 'complete';
+          const nH = HANDLE.length,
+            nT = TREND.length;
+          h +=
+            '<section id="conclusion" style="scroll-margin-top:64px"><div clas' +
+            's="hero"><div class="cover"><div class="kicker">' +
+            esc(M.kicker || "深度巡检") +
+            "</div><h2>" +
+            esc(headline()) +
+            "</h2><dl>" +
+            (M.customer ? "<dt>客户</dt><dd>" + esc(M.customer) + "</dd>" : "") +
+            (M.target ? "<dt>对象</dt><dd>" + esc(M.target) + "</dd>" : "") +
+            (M.scopeText ? "<dt>范围</dt><dd>" + esc(M.scopeText) + "</dd>" : "") +
+            "</dl>" +
+            (S.scope_note ? '<div class="exec">' + esc(S.scope_note) + "</div>" : "") +
+            '</div><div class="kpis">' +
+            (nH
+              ? '<div class="kpi"><div class="k-label">需要处理</div><div class="k-value">' +
+                nH +
+                "<small>项</small></div>" +
+                '<div class="levelbar" aria-hidden="true">' +
+                LEVELS.filter((l) => cnt[l])
+                  .map((l) => '<span style="flex:' + cnt[l] + ";background:var(--" + l.toLowerCase() + ')"></span>')
+                  .join("") +
+                "</div>" +
+                '<div class="k-detail">' +
+                LEVELS.filter((l) => cnt[l])
+                  .map((l) => '<span class="badge ' + l + '">' + l + "</span> " + cnt[l] + " 项")
+                  .join(" · ") +
+                (nT ? '<span class="k-trend">另有趋势关注 ' + nT + " 项</span>" : "") +
+                "</div></div>"
+              : nT
+                ? '<div class="kpi unknown"><div class="k-label">趋势关注</div><div class="' +
+                  'k-value">' +
+                  nT +
+                  '<small>项</small></div><div class="k-detail">趋势需结合采样与业务情况复核</div></div>'
+                : '<div class="kpi ' + (incomplete ? 'unknown' : 'calm') + '"><div class="k-label">需要处理</div><div class="' +
+                  'k-value">' + (unavailable ? '资料不足' : incomplete ? '待复核' : '0<small>项</small>') + '</div><div class="k-detail">' +
+                  (unavailable ? '本次尚未形成可信判断' : '以已覆盖范围为限') + '</div></div>') +
+            (S.affectedKnown || affected.length ? '<div class="kpi alert' +
+            '"><div class="k-label">已影响业务</div><div class="k-value">' +
+            esc(S.affectedDisplay == null ? affected.length : S.affectedDisplay) +
+            "<small>" +
+            esc(S.affectedUnit === undefined ? "项" : S.affectedUnit) +
+            '</small></div><div class="k-detail">' +
+            esc(S.affectedDetail || affected.map(short).join("；")) +
+            "</div></div>" : "") +
+            (MT ? '<div class="kpi"><div class="k-label">维护窗口</div><div class="k-value">' +
+            esc(MT.value) +
+            '</div><div class="k-detail">' +
+            esc(MT.detail || "") +
+            "</div></div>" : "") +
+            "</div></div>";
+          const lvShown = LEVELS.filter((l) => cnt[l]);
+          const trendRow = nT
+            ? '<div class="plan-trend"><b>趋势关注 ' +
+              nT +
+              " 项：</b>" +
+              TREND.slice()
+                .sort((a, b) => a.rank - b.rank || a._i - b._i)
+                .slice(0, PLAN_MAX)
+                .map((f) => '<a href="#' + f.id + '" data-goto="' + f.id + '">' + esc(short(f)) + "</a>")
+                .join("；") +
+              (nT > PLAN_MAX ? " 等" : "") +
+              "</div>"
+            : "";
+          if (!nH && !nT) {
+            h += '<div class="plan-empty' + (incomplete ? ' unknown' : '') + '"><b>' +
+              (unavailable ? '尚未形成可信判断。' : '已覆盖范围未发现需要处理的问题。') + '</b>' +
+              (S.data_state === 'complete' ? '建议按原周期继续巡检。' : '请补齐资料或确认读取条件后重新复核。') + '</div>';
+          } else if (!nH) {
+            h +=
+              '<div class="plan"><div class="plan-head"><h3>处理顺序</h3></div><div ' +
+              'class="plan-empty">没有需要处理的问题。</div>' +
+              trendRow +
+              "</div>";
+          } else {
+            h +=
+              '<div class="plan"><div class="plan-head"><h3>处理顺序</h3></div><div ' +
+              'class="plan-cols" style="--cols:' +
+              lvShown.length +
+              '">' +
+              lvShown
+                .map((l) => {
+                  const list = HANDLE.filter((f) => f.level === l).sort((a, b) => a.rank - b.rank || a._i - b._i);
+                  const top = list.slice(0, PLAN_MAX);
+                  return (
+                    '<div class="plan-col" style="--g:var(--' +
+                    l.toLowerCase() +
+                    ')"><h4><span class="badge ' +
+                    l +
+                    '">' +
+                    l +
+                    "</span>" +
+                    list.length +
+                    ' 项<span class="when">' +
+                    WHEN[l] +
+                    "</span></h4><ul>" +
+                    top
+                      .map(
+                        (f) =>
+                          '<li><a href="#' +
+                          f.id +
+                          '" data-goto="' +
+                          f.id +
+                          '">' +
+                          esc(short(f)) +
+                          '</a><div class="pm">' +
+                          esc(planText(f)) +
+                          "</div></li>",
+                      )
+                      .join("") +
+                    "</ul>" +
+                    (list.length > PLAN_MAX
+                      ? '<button class="linkbtn plan-more" type="button" data-level="' + l + '">另有 ' + (list.length - PLAN_MAX) + " 项 →</button>"
+                      : "") +
+                    "</div>"
+                  );
+                })
+                .join("") +
+              "</div>" +
+              trendRow +
+              "</div>";
+          }
+          h += "</section>";
+          return h;
+        }
+        function htmlChains() {
+          if (!CH.length) return "";
+          return (
+            '<section class="block" id="chains"><h2><span class="sec-no">' +
+            sn() +
+            '</span>关联分析<span class="h2-note">' +
+            CH.length +
+            " 条跨领域关联</span></h2>" +
+            CH.map((c) => {
+              const f = byId[c.finding] || {};
+              const lv = f.layer === "trend" ? "趋势关注" : f.level || "";
+              return (
+                '<div class="chain-card" style="--g:var(--' +
+                (f.layer === "trend" ? "muted" : (lv || "P3").toLowerCase()) +
+                ')"><div class="cc-head"><span class="badge ' +
+                lv +
+                '">' +
+                lv +
+                "</span><h3>" +
+                esc(c.title) +
+                "</h3>" +
+                (f.id ? '<span class="cc-f">' + fname(f) + "</span>" : "") +
+                "</div>" +
+                '<ol class="flow">' +
+                (c.nodes || [])
+                  .map(
+                    (n) =>
+                      '<li class="node"><span class="dom">' +
+                      esc(n.domain) +
+                      "</span><b>" +
+                      esc(n.object) +
+                      '</b><span class="what">' +
+                      esc(n.what) +
+                      "</span>" +
+                      (n.time ? '<span class="time">' + esc(n.time) + "</span>" : "") +
+                      (n.standard ? '<span class="std">巡检报告已列：' + esc(n.standard) + "</span>" : "") +
+                      "</li>",
+                  )
+                  .join("") +
+                "</ol>" +
+                '<div class="cc-foot"><p>' +
+                esc(c.conclusion || "") +
+                "</p>" +
+                (f.id ? '<button class="btn" type="button" data-evidence="' + f.id + '">查看证据链 →</button>' : "") +
+                "</div></div>"
+              );
+            }).join("") +
+            "</section>"
+          );
+        }
+        function tableHTML(b, limit) {
+          const cols = (b.columns || []).map((column) => typeof column === "string" ? {label: column} : column);
+          const layout = b.layout === "incident" ? " incident-table" : b.layout === "fields" ? " history-fields" : "";
+          const lim = limit || 12;
+          const tr = (r, idx) => {
+            const cells = r.cells || r;
+            let last = cells.length - 1;
+            while (last > 0 && cells[last] === "") last--;
+            return (
+              '<tr class="' +
+              (r.hl ? "hl " : "") +
+              (idx >= lim ? "xrow" : "") +
+              '">' +
+              cells
+                .slice(0, last + 1)
+                .map(
+                  (v, i) =>
+                    "<td" +
+                    (cols[i] && cols[i].num ? ' class="num"' : "") +
+                    (i === last && last < cols.length - 1 ? ' colspan="' + (cols.length - last) + '"' : "") +
+                    ">" +
+                    esc(v) +
+                    "</td>",
+                )
+                .join("") +
+              "</tr>"
+            );
+          };
+          const one = (rows, lm) => {
+            const big = rows.length > lm;
+            return (
+              '<div class="tw' + layout + '">' +
+              "<table><thead><tr>" +
+              cols.map((c) => "<th" + (c.num ? ' class="num"' : "") + ">" + esc(c.label) + "</th>").join("") +
+              "</tr></thead><tbody>" +
+              rows.map((r, i) => tr(r, i)).join("") +
+              "</tbody></table></div>" +
+              (big ? '<div class="tw-more"><button class="linkbtn" type="button" data-a' + 'ct="rows">显示全部 ' + rows.length + " 行</button></div>" : "")
+            );
+          };
+          const rows = b.rows || [];
+          if (b.split === 2 && rows.length > 4) {
+            const h = Math.ceil(rows.length / 2);
+            return '<div class="two">' + one(rows.slice(0, h), 999) + one(rows.slice(h), 999) + "</div>";
+          }
+          return one(rows, lim);
+        }
+        function blockHTML(b) {
+          switch (b.kind) {
+            case "table":
+              return tableHTML(b);
+            case "log":
+              return (
+                (b.title ? '<p class="log-title">' + esc(b.title) + '</p>' : '') + '<pre class="log">' +
+                (b.lines || (b.text ? [{ts:'', src:'', msg:b.text}] : []))
+                  .map(
+                    (l) =>
+                      '<span class="ts">' +
+                      esc(l.ts) +
+                      "</span> " +
+                      esc((l.src || "").padEnd(10)) +
+                      " " +
+                      (l.tone ? '<span class="' + (l.tone === "bad" ? "hot" : "good") + '">' + esc(l.msg) + "</span>" : esc(l.msg)),
+                  )
+                  .join("\n") +
+                "</pre>"
+              );
+            case "sequence":
+              return (
+                '<div class="align" style="grid-template-columns:repeat(' +
+                Math.min(6, (b.items || []).length) +
+                ',minmax(0,1fr))">' +
+                (b.items || [])
+                  .map(
+                    (it) =>
+                      '<div class="' +
+                      (it.tone === "bad" ? "a-bad" : it.tone === "good" ? "a-ok" : "") +
+                      '"><b>' +
+                      esc(it.time) +
+                      "</b>" +
+                      esc(it.text) +
+                      "</div>",
+                  )
+                  .join("") +
+                "</div>"
+              );
+            case "verdict":
+              return '<div class="verdict">' + esc(b.text) + "</div>";
+            case "note":
+              return '<p class="note">' + esc(b.text) + "</p>";
+            case "text":
+              return "<p>" + esc(b.text) + "</p>";
+            case "chart": {
+              const c = b.chart;
+              const i = charts.push(c) - 1;
+              return (
+                '<div class="chart" data-chart="' +
+                i +
+                '"><div class="chart-title">' +
+                esc(c.title || "") +
+                "</div>" +
+                (c.sub ? '<div class="chart-sub">' + esc(c.sub) + "</div>" : "") +
+                (c.legend && c.legend.length > 1
+                  ? '<div class="legend">' +
+                    c.legend
+                      .map(
+                        (g) =>
+                          "<span" +
+                          (g.style === "dash" ? ' style="color:' + g.color + '"' : "") +
+                          '><i class="' +
+                          (g.style || "") +
+                          '" style="background:' +
+                          (g.style === "band" ? g.color + "26" : g.color) +
+                          '"></i>' +
+                          (g.style === "dash" ? '<span style="color:#24364A">' + esc(g.label) + "</span>" : esc(g.label)) +
+                          "</span>",
+                      )
+                      .join("") +
+                    "</div>"
+                  : "") +
+                "</div>"
+              );
+            }
+            default:
+              return "";
+          }
+        }
+        function card(f) {
+          const im = IMPACT[f.impact] || IMPACT.unknown;
+          const L = LAYERS.find((x) => x.id === f.layer) || LAYERS[0];
+          const names = (f.objects || []).map((o) => o.name);
+          const objLine = f.objectsSummary || names.slice(0, 6).join("、") + (names.length > 6 ? " 等 " + names.length + " 个对象" : "");
+          let h =
+            '<article class="finding" id="' +
+            esc(f.id) +
+            '" style="--g:var(--' +
+            (f.layer === "trend" ? "muted" : (f.level || "P3").toLowerCase()) +
+            ')" data-layer="' +
+            f.layer +
+            '" data-level="' +
+            (f.level || "") +
+            '" data-impact="' +
+            (f.impact === "affected" ? 1 : 0) +
+            '">' +
+            '<div class="f-head"><span class="badge ' +
+            (f.level || "") +
+            '">' +
+            (f.layer === "trend" ? "趋势" : f.level) +
+            '</span><div class="f-titles"><span class="f-no">' +
+            fname(f) +
+            "</span><h4>" +
+            esc(f.title) +
+            '</h4><div class="tags">' +
+            (f.impact === "affected" ? '<span class="tag impact">' + im[0] + "</span>" : "") +
+            (f.tags || []).map((t) => '<span class="tag cross">' + esc(t) + "</span>").join("") +
+            '<span class="tag">' +
+            L.name +
+            "</span>" +
+            (f.impact !== "affected" && im[0] ? '<span class="tag">' + im[0] + "</span>" : "") +
+            "</div></div></div>" +
+            (objLine ? '<p class="f-obj">涉及：<b>' + esc(objLine) + "</b></p>" : "") +
+            '<div class="f-grid">' +
+            copyHTML(f.id) +
+            (f.effect ? '<div class="fld"><span class="fl">影响</span><p>' + esc(f.effect) + '</p></div>' : '') +
+            ((f.steps || []).length ? '<div class="fld wide"><span class="fl">处理步骤</span><ol class="steps">' +
+                f.steps
+                  .map((s) => "<li>" + esc(s.text) + '<span class="biz ' + (BIZ[s.business] || "ok") + '">' + esc(s.businessText || "") + "</span></li>")
+                  .join("") +
+                "</ol></div>" : "") + "</div>";
+          if ((f.object_records || []).length)
+            h += '<details><summary>逐对象记录</summary>' +
+              recordsHTML(f.id) + '</details>';
+          if ((f.incident_rows || []).length)
+            h += '<h4>随之发生</h4>' + tableHTML({columns: ["故障锚点（北京时间）", "事项", "发生时间"], rows: f.incident_rows, layout: "incident"});
+          const ev = f.evidence || [];
+          if (ev.length || (f.verify || []).length || f.boundary) {
+            h +=
+              '<div class="eng"><button class="eng-head" type="button" aria-expa' +
+              'nded="false"><span>工程师：证据链 · 复核指引 · 诊断边界</span><span class="eh-su' +
+              'b">' +
+              ev.length +
+              ' 步证据</span><span class="chev"></span></button><div class="eng-body">';
+            if (ev.length) {
+              const lanes = laneOf(f.id);
+              h +=
+                '<h5>证据链<span class="mini">' +
+                (ev.length > 1 ? '<button class="linkbtn" type="button" data-steps="open">展开全部步骤</b' + "utton>" : "") +
+                (ev.length > 1 && lanes ? " · " : "") +
+                (lanes ? '<button class="linkbtn" type="button" data-tl="' + esc(lanes) + '">在时间线中查看</button>' : "") +
+                '</span></h5><div class="chain">' +
+                ev
+                  .map(
+                    (s, i) =>
+                      '<div class="step"><span class="step-no">' +
+                      (i + 1) +
+                      ('</span><button class="step-head" type="button" aria-expanded="fal' + 'se"><span class="step-title">') +
+                      esc(s.title) +
+                      '</span><span class="step-sum">' +
+                      esc(s.summary || "") +
+                      '</span><span class="chev"></span></button><div class="step-body">' +
+                      (s.blocks || []).map(blockHTML).join("") +
+                      "</div></div>",
+                  )
+                  .join("") +
+                "</div>";
+            }
+            if ((f.verify || []).length)
+              h +=
+                '<h5>复核指引</h5><div class="tw"><table><thead><tr><th>复核什么</th><th>去' +
+                "哪看</th><th>命令或操作</th></tr></thead><tbody>" +
+                f.verify
+                  .map(
+                    (v) =>
+                      "<tr><td>" +
+                      esc(v.what) +
+                      "</td><td>" +
+                      esc(v.where) +
+                      "</td><td>" +
+                      (v.how || []).map((x) => (x.cmd ? '<span class="cmd">' + esc(x.text) + "</span>" : esc(x.text))).join("<br>") +
+                      "</td></tr>",
+                  )
+                  .join("") +
+                "</tbody></table></div>";
+            if (f.boundary)
+              h +=
+                '<h5>诊断边界</h5><div class="bound"><div class="can"><h6>这次能确定</h6><ul>' +
+                (f.boundary.can || []).map((x) => "<li>" + esc(x) + "</li>").join("") +
+                '</ul></div><div class="cannot"><h6>这次不能确定</h6><ul>' +
+                ((f.boundary.cannot || []).length ? f.boundary.cannot.map((x) => "<li>" + esc(x) + "</li>").join("") : "<li>无</li>") +
+                "</ul></div></div>";
+            const rel = (f.related || []).filter((id) => byId[id]);
+            if (rel.length)
+              h +=
+                '<p class="related">相关发现：' +
+                rel.map((id) => '<a href="#' + id + '" data-goto="' + id + '">' + fname(byId[id]) + " · " + esc(short(byId[id])) + "</a>").join("") +
+                "</p>";
+            h += "</div></div>";
+          }
+          return h + "</article>";
+        }
+        const OBJS = (() => {
+          const seen = new Set(),
+            out = [];
+          F.forEach((f) =>
+            (f.objects || []).forEach((o) => {
+              if (!seen.has(o.name)) {
+                seen.add(o.name);
+                out.push(o);
+              }
+            }),
+          );
+          const order = ["主机", "集群", "数据存储", "存储阵列", "网络", "网卡", "vCenter", "虚拟机"];
+          return out.sort((a, b) => ((order.indexOf(a.type) + 99) % 99) - ((order.indexOf(b.type) + 99) % 99) || a.name.localeCompare(b.name, "zh"));
+        })();
+        function htmlFindings() {
+          if (!F.length) return "";
+          const lc = (id) => F.filter((f) => f.layer === id).length;
+          let h =
+            '<section class="block" id="findings"><h2><span class="sec-no">' +
+            sn() +
+            '</span>发现清单<span class="h2-note">' +
+            LAYERS.map((l) => l.name + " " + lc(l.id)).join(" · ") +
+            "</span></h2>";
+          if (F.length) {
+            h +=
+              '<div class="filters" role="group" aria-label="筛选发现"><div class="f' +
+              'group" data-fg="layer"><span class="fl">分层</span><button class="c' +
+              'hip" type="button" data-v="all" aria-pressed="true">全部<span class' +
+              '="n">' +
+              F.length +
+              "</span></button>" +
+              LAYERS.filter((l) => lc(l.id))
+                .map(
+                  (l) =>
+                    '<button class="chip" type="button" data-v="' +
+                    l.id +
+                    '" aria-pressed="false">' +
+                    l.name +
+                    '<span class="n">' +
+                    lc(l.id) +
+                    "</span></button>",
+                )
+                .join("") +
+              "</div>" +
+              ('<div class="fgroup" data-fg="level"><span class="fl">等级</span><bu' +
+                'tton class="chip" type="button" data-v="all" aria-pressed="true">' +
+                "全部</button>") +
+              LEVELS.filter((l) => cnt[l])
+                .map((l) => '<button class="chip" type="button" data-v="' + l + '" aria-pressed="false">' + l + "</button>")
+                .join("") +
+              "</div>" +
+              (OBJS.length > 1
+                ? '<div class="fgroup"><span class="fl">对象</span>' +
+                  (OBJS.length > 40
+                    ? '<input class="sel obj-input" id="f-obj" list="obj-list" placehold' +
+                      'er="输入对象名称（共 ' +
+                      OBJS.length +
+                      ' 个）" aria-label="按对象筛选"><datalist id="obj-list">' +
+                      OBJS.map((o) => '<option value="' + esc(o.name) + '">' + esc(o.type) + "</option>").join("") +
+                      "</datalist>"
+                    : '<select class="sel" id="f-obj" aria-label="按对象筛选"><option value="' +
+                      '">全部对象</option>' +
+                      OBJS.map((o) => '<option value="' + esc(o.name) + '">' + esc(o.name) + "</option>").join("") +
+                      "</select>") +
+                  "</div>"
+                : "") +
+              (affected.length ? '<label class="chk"><input type="checkbox" id="f-impact"> 只看已影响业务<' + "/label>" : "") +
+              ('<button class="btn" id="expand-all" type="button">展开全部证据</button>' +
+                '</div><div class="empty" id="f-empty" hidden>没有符合条件的发现</div>');
+          }
+          LAYERS.forEach((L) => {
+            const list = F.filter((f) => f.layer === L.id);
+            if (!list.length) return;
+            h +=
+              '<div class="layer" data-layer="' +
+              L.id +
+              '"><div class="layer-head"><h3>' +
+              L.name +
+              '</h3><span class="ln">' +
+              (list.length ? esc(L.desc) : "") +
+              "</span></div>" +
+              (list.length
+                ? list.map(card).join("") +
+                  ('<div class="layer-more" hidden><button class="btn" type="button" ' + 'data-act="layer-more" data-layer="') +
+                  L.id +
+                  '"></button></div>'
+                : '<p class="layer-empty">' + (R.summary?.data_state === 'complete' ? L.empty : '本层未形成可信发现；未覆盖资料不能作正常判断。') + '</p>') +
+              "</div>";
+          });
+          if (STD) h += '<p class="std-note">' + esc(R.standard_count_text || ("标准巡检另有 " + STD + " 项问题，见巡检报告")) + "</p>";
+          return h + "</section>";
+        }
+        function htmlTimeline() {
+          const T = R.timeline || {};
+          if (!(T.events || []).length) return "";
+          return (
+            '<section class="block" id="timeline"><h2><span class="sec-no">' +
+            sn() +
+            '</span>已保存资料时间线<span class="h2-note">' +
+            esc(T.start) +
+            " 至 " +
+            esc(T.end) +
+            '</span></h2><p>按已保存事件与代表日志命中点绘制；点数不等于全部发生次数。</p>' +
+            ('<div class="tl-tools" role="group" aria-label="时间线筛选"><div class=' +
+              '"fgroup" id="tl-types"><span class="fl">类型</span></div><div class' +
+              '="fgroup"><span class="fl">对象</span><span id="tl-objbox"></span><' +
+              '/div><span class="note" id="tl-count"></span></div>') +
+            ('<div class="tl-scroll"><div class="tl" id="tl"></div></div><div c' + 'lass="tl-detail" id="tl-detail" aria-live="polite" hidden></div>') +
+            ('<div class="tw"><table class="ev-list"><thead><tr><th>时间</th><th>' +
+              "对象</th><th>类型</th><th>内容</th><th>对应发现</th></tr></thead><tbody id=" +
+              '"ev-body"></tbody></table></div><div class="more"><button class="' +
+              'btn" id="ev-more" type="button"></button></div></section>')
+          );
+        }
+        function htmlEnv() {
+          const E = R.environment;
+          if (!E) return "";
+          let h = '<section class="block" id="scope"><h2><span class="sec-no">' + sn() + "</span>巡检范围与资料</h2>";
+          if ((E.limitations || []).length) {
+            h += '<ul>' + E.limitations.map(value => '<li>' + esc(value) + '</li>').join('') + '</ul>';
+          }
+          const logs = R.log_collection;
+          if (logs) {
+            h += '<h3 class="sub">本次日志采集周期</h3><p>' + esc(logs.summary) + '</p>';
+            const periodTable = rows => '<div class="tw"><table><thead><tr>' +
+              ['主机', '日志类别', '来源', '实际时间范围（北京时间）', '时长', '说明'].map(value => '<th>' + esc(value) + '</th>').join('') +
+              '</tr></thead><tbody>' + rows.map(row => '<tr>' +
+                [row.host, row.category, row.source, row.period, row.duration].map(value => '<td>' + esc(value) + '</td>').join('') +
+                '<td' + (row.complete ? '' : ' class="gap"') + '>' + esc(row.note) + '</td></tr>').join('') + '</tbody></table></div>';
+            if (logs.rows.length) h += periodTable(logs.rows.slice(0, logs.preview_count));
+            if (logs.rows.length > logs.preview_count) {
+              h += '<details><summary>展开其余 ' + (logs.rows.length - logs.preview_count) + ' 条日志明细（共 ' + logs.rows.length + ' 条）</summary>' +
+                periodTable(logs.rows.slice(logs.preview_count)) + '</details>';
+            }
+          }
+          if ((E.kpis || []).length)
+            h +=
+              '<div class="scope-grid">' +
+              E.kpis
+                .map(
+                  (k) =>
+                    '<div class="kpi"><div class="k-label">' +
+                    esc(k.label) +
+                    '</div><div class="k-value">' +
+                    esc(k.value) +
+                    '</div><div class="k-detail">' +
+                    esc(k.detail || "") +
+                    "</div></div>",
+                )
+                .join("") +
+              "</div>";
+          (E.tables || []).forEach((t) => {
+            h +=
+              '<h3 class="sub">' +
+              esc(t.title) +
+              "</h3>" +
+              tableHTML({
+                columns: t.columns,
+                rows: t.rows,
+              }) +
+              (t.note ? '<p class="note">' + esc(t.note) + "</p>" : "");
+          });
+          if ((E.sources || []).length)
+            h +=
+              '<h3 class="sub">本次分析用到的资料</h3><div class="tw"><table><thead><tr><' +
+              "th>资料</th><th>范围</th><th>情况</th></tr></thead><tbody>" +
+              E.sources
+                .map(
+                  (s) =>
+                    "<tr><td>" +
+                    esc(s.name) +
+                    "</td><td>" +
+                    esc(s.range || "—") +
+                    "</td><td" +
+                    (s.status === "missing" ? ' class="gap"' : s.status === "out" ? ' class="out"' : "") +
+                    ">" +
+                    esc(s.text || (s.status === "missing" ? "资料不足" : s.status === "out" ? "不在本次范围" : "")) +
+                    "</td></tr>",
+                )
+                .join("") +
+              "</tbody></table></div>";
+          return h + "</section>";
+        }
+        const T = R.timeline || {};
+        function parseT(s) {
+          const m = /(\d{4})-(\d{2})-(\d{2})(?:\s+(\d{2}):(\d{2}))?/.exec(s || "");
+          return m ? new Date(+m[1], +m[2] - 1, +m[3], +(m[4] || 0), +(m[5] || 0)).getTime() : NaN;
+        }
+        const EV = (T.events || [])
+          .map((e, i) =>
+            Object.assign({}, e, {
+              _i: i,
+              _t: parseT(e.time),
+            }),
+          )
+          .filter((e) => !isNaN(e._t));
+        const T0 = parseT(T.start || M.windowStart),
+          T1 = parseT(T.end) || T0 + DAYS * 864e5,
+          NOW = parseT(M.inspectedAt);
+        const disp = (e) => e.display || e.time.slice(5, 16);
+        const LANEINFO = Object.create(null);
+        (T.lanes || []).forEach((value) => {
+          const lane = typeof value === "string" ? {id: value} : value;
+          if (lane && typeof lane.id === "string") LANEINFO[lane.id] = lane;
+        });
+        const ALL_LANES = (() => {
+          if (Object.keys(LANEINFO).length) return Object.keys(LANEINFO);
+          const sc = Object.create(null);
+          EV.forEach((e) => {
+            sc[e.lane] = sc[e.lane] || {
+              n: 0,
+              m: 0,
+              t: e._t,
+            };
+            sc[e.lane].n++;
+            if (e.major) sc[e.lane].m++;
+          });
+          return Object.keys(sc).sort((a, b) => sc[b].m - sc[a].m || sc[b].n - sc[a].n || sc[a].t - sc[b].t);
+        })();
+        const UNLINKED_LANE = "对象资料不足";
+        const UNLINKED_LABEL = "未关联到具体对象";
+        function timelineLaneLabel(id) {
+          if (id === UNLINKED_LANE) return UNLINKED_LABEL;
+          if (id === UNLINKED_LABEL && ALL_LANES.includes(UNLINKED_LANE)) return id + "（对象名）";
+          return id;
+        }
+        function laneOf(fid) {
+          const ls = [];
+          EV.forEach((e) => {
+            if (e.finding === fid && ls.indexOf(e.lane) < 0) ls.push(e.lane);
+          });
+          return ls.length ? ls[0] : "";
+        }
+        const app = $("#app");
+        function htmlHistoricalAttention() {
+          const items = R.historical_attention || [];
+          if (!items.length) return "";
+          const body = items.map((item, index) =>
+            '<h3 class="sub">' + esc(item.title) + '</h3>' + tableHTML({
+              columns: ["项目", "内容"],
+              rows: [["对象", item.objectsSummary], ["发生时间", item.period], ["状态", item.state], ["依据", item.recovery]].filter(row => row[1]),
+              layout: "fields",
+            }) + '<div class="f-grid">' + copyHTML("attention-" + (index + 1)) + '</div>' +
+              recordsHTML("attention-" + (index + 1)) + ((item.incident_rows || []).length
+              ? '<h4>随之发生</h4>' + tableHTML({columns: ["故障锚点（北京时间）", "事项", "发生时间"], rows: item.incident_rows, layout: "incident"}) : ""),
+          ).join("");
+          return '<section class="block" id="historical-attention"><h2><span class="sec-no">' + sn() +
+            "</span>历史关注</h2>" + body + "</section>";
+        }
+        app.innerHTML = htmlTop() + htmlChains() + htmlFindings() + htmlHistoricalAttention() +
+          htmlTimeline() + htmlEnv() + "<footer>VStackLens · " + esc(M.title) + "</footer>";
+        const mountedRecords = new Set(Array.from(app.querySelectorAll("[data-deep-records]"), node => node.dataset.deepRecords));
+        for (const node of app.querySelectorAll("[data-deep-copy]")) {
+          const key = node.dataset.deepCopy;
+          if (!publicRecords.has(key) || mountedRecords.has(key))
+            publicCopy.get(key)?.closest("article")?.remove();
+        }
+        if (copySource && !copySource.children.length) copySource.remove();
+        function setOpen(box, open) {
+          box.classList.toggle("open", open);
+          const h = box.querySelector(":scope>.eng-head,:scope>.step-head");
+          if (h) h.setAttribute("aria-expanded", open ? "true" : "false");
+        }
+        function openEvidence(f, all) {
+          const e = $(".eng", f);
+          if (e) setOpen(e, true);
+          if (all) $$(".step", f).forEach((s) => setOpen(s, true));
+          else {
+            const s = $(".step", f);
+            if (s) setOpen(s, true);
+          }
+        }
+        let fs = {
+          layer: "all",
+          level: "all",
+          obj: "",
+          impact: false,
+        };
+        const more = Object.create(null);
+        function match(f) {
+          const el = document.getElementById(f.id);
+          const names = (f.objects || []).map((o) => o.name);
+          return (
+            (fs.layer === "all" || f.layer === fs.layer) &&
+            (fs.level === "all" || f.level === fs.level) &&
+            (!fs.obj || names.indexOf(fs.obj) >= 0 || names.some((n) => n.toLowerCase().indexOf(fs.obj.toLowerCase()) >= 0)) &&
+            (!fs.impact || f.impact === "affected")
+          );
+        }
+        function applyF() {
+          if (!F.length) return;
+          const active = fs.layer !== "all" || fs.level !== "all" || fs.obj || fs.impact;
+          let shown = 0;
+          LAYERS.forEach((L) => {
+            const box = $('.layer[data-layer="' + L.id + '"]');
+            if (!box) return;
+            const list = F.filter((f) => f.layer === L.id);
+            const ok = list.filter(match);
+            list.forEach((f) => (document.getElementById(f.id).hidden = true));
+            const vis = more[L.id] ? ok : ok.slice(0, PAGE);
+            vis.forEach((f) => (document.getElementById(f.id).hidden = false));
+            shown += ok.length;
+            box.hidden = active ? !ok.length : false;
+            const mb = $(".layer-more", box);
+            if (mb) {
+              mb.hidden = ok.length <= PAGE;
+              const b = $("button", mb);
+              if (b) b.textContent = more[L.id] ? "收起" : "显示本层其余 " + (ok.length - PAGE) + " 项";
+            }
+          });
+          const empty = $("#f-empty");
+          if (empty) empty.hidden = shown > 0;
+        }
+        function resetF() {
+          fs = {
+            layer: "all",
+            level: "all",
+            obj: "",
+            impact: false,
+          };
+          $$(".filters .fgroup[data-fg]").forEach((g) =>
+            $$(".chip", g).forEach((c) => c.setAttribute("aria-pressed", c.dataset.v === "all" ? "true" : "false")),
+          );
+          const o = $("#f-obj");
+          if (o) o.value = "";
+          const im = $("#f-impact");
+          if (im) im.checked = false;
+          applyF();
+        }
+        function setChip(key, v) {
+          fs[key] = v;
+          $$('.filters .fgroup[data-fg="' + key + '"] .chip').forEach((c) => c.setAttribute("aria-pressed", c.dataset.v === v ? "true" : "false"));
+          applyF();
+        }
+        function gotoFinding(id, all, instant) {
+          const f = document.getElementById(id);
+          if (!f) return;
+          const d = byId[id];
+          if (f.hidden) {
+            if (!match(d)) resetF();
+            more[d.layer] = true;
+            applyF();
+          }
+          openEvidence(f, all);
+          f.scrollIntoView({
+            behavior: instant ? "auto" : "smooth",
+            block: "start",
+          });
+          f.classList.add("flash");
+          setTimeout(() => f.classList.remove("flash"), 1800);
+        }
+        $$(".filters .fgroup[data-fg]").forEach((g) => {
+          const key = g.dataset.fg;
+          $$(".chip", g).forEach((c) => c.addEventListener("click", () => setChip(key, c.dataset.v)));
+        });
+        const fo = $("#f-obj");
+        if (fo) {
+          fo.addEventListener(fo.tagName === "INPUT" ? "input" : "change", () => {
+            fs.obj = fo.value.trim();
+            applyF();
+          });
+        }
+        const fi = $("#f-impact");
+        if (fi)
+          fi.addEventListener("change", () => {
+            fs.impact = fi.checked;
+            applyF();
+          });
+        let expanded = false;
+        const ea = $("#expand-all");
+        if (ea)
+          ea.addEventListener("click", () => {
+            expanded = !expanded;
+            $$(".eng").forEach((e) => setOpen(e, expanded));
+            $$(".step").forEach((s) => setOpen(s, expanded));
+            ea.textContent = expanded ? "收起全部证据" : "展开全部证据";
+          });
+        applyF();
+        document.addEventListener("click", (ev) => {
+          const t = ev.target.closest("button,a");
+          if (!t) return;
+          if (t.classList.contains("eng-head") || t.classList.contains("step-head")) {
+            setOpen(t.parentNode, !t.parentNode.classList.contains("open"));
+            return;
+          }
+          if (t.dataset.goto) {
+            ev.preventDefault();
+            gotoFinding(t.dataset.goto);
+            return;
+          }
+          if (t.dataset.evidence) {
+            gotoFinding(t.dataset.evidence, true);
+            return;
+          }
+          if (t.dataset.steps) {
+            const steps = $$(".step", t.closest(".eng-body"));
+            const all = steps.every((s) => s.classList.contains("open"));
+            steps.forEach((s) => setOpen(s, !all));
+            t.textContent = all ? "展开全部步骤" : "收起全部步骤";
+            return;
+          }
+          if (t.dataset.level && t.classList.contains("plan-more")) {
+            resetF();
+            setChip("level", t.dataset.level);
+            LAYERS.forEach((L) => (more[L.id] = true));
+            applyF();
+            $("#findings").scrollIntoView({
+              behavior: "smooth",
+            });
+            return;
+          }
+          if (t.dataset.act === "layer-more") {
+            const l = t.dataset.layer;
+            more[l] = !more[l];
+            applyF();
+            return;
+          }
+          if (t.dataset.act === "rows") {
+            const tw = t.closest(".tw-more").previousElementSibling;
+            tw.classList.toggle("all");
+            t.textContent = tw.classList.contains("all") ? "收起" : "显示全部 " + $$("tbody tr", tw).length + " 行";
+            return;
+          }
+          if (t.dataset.act === "print") {
+            window.print();
+            return;
+          }
+          if (t.dataset.tl !== undefined && TL) {
+            TL.setObj(t.dataset.tl);
+            $("#timeline").scrollIntoView({
+              behavior: "smooth",
+            });
+          }
+        });
+        const TL = EV.length
+          ? (function () {
+              const ts = {
+                down: true,
+                alarm: true,
+                event: true,
+                change: true,
+              };
+              let tobj = "",
+                sel = null,
+                selGroup = null,
+                pageN = 10;
+              const MAXL = 8;
+              $("#tl-types").insertAdjacentHTML(
+                "beforeend",
+                Object.keys(TYPE)
+                  .filter((k) => EV.some((e) => e.type === k))
+                  .map(
+                    (k) =>
+                      '<button class="tchip" type="button" data-type="' +
+                      k +
+                      '" aria-pressed="true"><span class="mk ' +
+                      k +
+                      '"></span>' +
+                      TYPE[k] +
+                      '<span class="n" data-n="' +
+                      k +
+                      '"></span></button>',
+                  )
+                  .join(""),
+              );
+              $$(".tchip").forEach((c) =>
+                c.addEventListener("click", () => {
+                  const k = c.dataset.type;
+                  ts[k] = !ts[k];
+                  c.setAttribute("aria-pressed", ts[k] ? "true" : "false");
+                  render();
+                }),
+              );
+              const box = $("#tl-objbox");
+              if (ALL_LANES.length > 25) {
+                box.innerHTML =
+                  '<input class="sel obj-input" id="tl-obj" list="tl-list" placehold' +
+                  'er="输入对象（共 ' +
+                  ALL_LANES.length +
+                  ' 个）" aria-label="按对象筛选时间线"><datalist id="tl-list">' +
+                  ALL_LANES.map((l) => '<option value="' + esc(timelineLaneLabel(l)) + '">').join("") +
+                  "</datalist>";
+              } else
+                box.innerHTML =
+                  '<select class="sel" id="tl-obj" aria-label="按对象筛选时间线"><option val' +
+                  'ue="">全部对象</option>' +
+                  ALL_LANES.map((l) => '<option value="' + esc(l) + '">' + esc(timelineLaneLabel(l)) + "</option>").join("") +
+                  "</select>";
+              const objEl = $("#tl-obj");
+              const isInput = objEl.tagName === "INPUT";
+              objEl.addEventListener("change", () => {
+                const selected = isInput ? ALL_LANES.find(id => timelineLaneLabel(id) === objEl.value) : objEl.value;
+                tobj = ALL_LANES.includes(selected) ? selected : "";
+                render();
+              });
+              const pct = (t) => (((t - T0) / (T1 - T0)) * 100).toFixed(3) + "%";
+              const mk = (type) => '<span class="mk ' + type + '"></span>';
+              function visible() {
+                return EV.filter((e) => ts[e.type] && (!tobj || e.lane === tobj));
+              }
+              function render() {
+                const tl = $("#tl");
+                const tw = Math.max(700, (tl.clientWidth || 920) - 204);
+                const thr = (12 / tw) * (T1 - T0);
+                const vis = visible();
+                const lanes = tobj ? [tobj] : ALL_LANES;
+                let shownL = lanes,
+                  other = [];
+                if (!tobj && lanes.length > MAXL) {
+                  shownL = lanes.slice(0, MAXL - 1);
+                  other = lanes.slice(MAXL - 1);
+                }
+                const rows = shownL.map((l) => ({
+                  id: l,
+                  label: timelineLaneLabel(l),
+                  sub: typeof LANEINFO[l]?.sub === "string" ? LANEINFO[l].sub : "",
+                  ev: vis.filter((e) => e.lane === l),
+                }));
+                if (other.length)
+                  rows.push({
+                    id: "__other",
+                    label: "其他 " + other.length + " 个对象",
+                    sub: "已合并显示",
+                    ev: vis.filter((e) => other.indexOf(e.lane) >= 0),
+                    other: true,
+                  });
+                const days = (T1 - T0) / 864e5,
+                  step = days <= 16 ? 1 : days <= 32 ? 2 : days <= 70 ? 5 : 7;
+                let h = "";
+                rows.forEach((r) => {
+                  h +=
+                    '<div class="tl-row' +
+                    (r.other ? " tl-other" : "") +
+                    '"><div class="tl-label">' +
+                    esc(r.label) +
+                    (r.sub ? "<small>" + esc(r.sub) + "</small>" : "") +
+                    '</div><div class="tl-track">';
+                  for (let d = 0; d < days; d += step) h += '<div class="tl-grid" style="left:' + pct(T0 + d * 864e5) + '"></div>';
+                  if (NOW > T0 && NOW < T1) h += '<div class="tl-now" style="left:' + pct(NOW) + '"></div>';
+                  const evs = r.ev.slice().sort((a, b) => a._t - b._t);
+                  const groups = [];
+                  evs.forEach((e) => {
+                    const g = groups[groups.length - 1];
+                    if (g && e._t - g[g.length - 1]._t < thr) g.push(e);
+                    else groups.push([e]);
+                  });
+                  groups.forEach((g, gi) => {
+                    if (g.length === 1 || g.length === 2) {
+                      g.forEach((e, k) => {
+                        const off = g.length === 2 ? (k ? "-3px" : "-19px") : "";
+                        h +=
+                          '<button type="button" class="mkb ' +
+                          e.type +
+                          (e.major ? " long" : "") +
+                          (sel === e ? " sel" : "") +
+                          '" style="left:' +
+                          pct(e._t) +
+                          (off ? ";margin-top:" + off : "") +
+                          '" data-ev="' +
+                          e._i +
+                          '" title="' +
+                          esc(disp(e) + "  " + e.text) +
+                          '" aria-label="' +
+                          esc(disp(e) + " " + TYPE[e.type] + " " + e.text) +
+                          '">' +
+                          mk(e.type) +
+                          "</button>";
+                      });
+                    } else {
+                      const mid = g.reduce((s, e) => s + e._t, 0) / g.length;
+                      h +=
+                        '<button type="button" class="mkb cluster' +
+                        (selGroup && selGroup[0] === g[0] ? " sel" : "") +
+                        '" style="left:' +
+                        pct(mid) +
+                        '" data-grp="' +
+                        g.map((e) => e._i).join(",") +
+                        '" title="' +
+                        g.length +
+                        ' 条事件" aria-label="' +
+                        g.length +
+                        ' 条事件">' +
+                        g.length +
+                        "</button>";
+                    }
+                  });
+                  h += "</div></div>";
+                });
+                h += '<div class="tl-row axis"><div class="tl-label"></div><div class="' + 'tl-track tl-axis" style="height:30px">';
+                for (let d = 0; d < days; d += step) {
+                  const dt = new Date(T0 + d * 864e5);
+                  if (NOW > T0 && NOW < T1 && Math.abs(dt.getTime() - NOW) / (T1 - T0) < 0.035) continue;
+                  h +=
+                    '<span class="tick" style="left:' +
+                    pct(dt.getTime()) +
+                    '">' +
+                    ("0" + (dt.getMonth() + 1)).slice(-2) +
+                    "-" +
+                    ("0" + dt.getDate()).slice(-2) +
+                    "</span>";
+                }
+                if (NOW > T0 && NOW < T1) h += '<span class="tick now" style="left:' + pct(NOW) + '">巡检</span>';
+                h += "</div></div>";
+                tl.innerHTML = h;
+                $$(".mkb[data-ev]", tl).forEach((b) => b.addEventListener("click", () => select(EV[+b.dataset.ev])));
+                $$(".mkb[data-grp]", tl).forEach((b) => b.addEventListener("click", () => selectGroup(b.dataset.grp.split(",").map((i) => EV[+i]))));
+                const base = EV.filter((e) => !tobj || e.lane === tobj);
+                $$("[data-n]").forEach((s) => {
+                  s.textContent = " " + base.filter((e) => e.type === s.dataset.n).length;
+                });
+                $("#tl-count").textContent = "共 " + vis.length + " 条";
+                list();
+              }
+              function list() {
+                const vis = visible().sort((a, b) => b._t - a._t);
+                const body = $("#ev-body");
+                body.innerHTML = vis
+                  .slice(0, pageN)
+                  .map((e) => {
+                    const f = byId[e.finding];
+                    return (
+                      '<tr data-ev="' +
+                      e._i +
+                      '"' +
+                      (sel === e ? ' class="sel"' : "") +
+                      "><td>" +
+                      esc(disp(e)) +
+                      "</td><td>" +
+                      esc(timelineLaneLabel(e.lane)) +
+                      '</td><td><span class="ev-type">' +
+                      mk(e.type) +
+                      TYPE[e.type] +
+                      "</span></td><td>" +
+                      esc(e.text) +
+                      "</td><td>" +
+                      (f ? '<a href="#' + f.id + '" data-goto="' + f.id + '">' + fname(f) + "</a>" : "—") +
+                      "</td></tr>"
+                    );
+                  })
+                  .join("");
+                $$("tr[data-ev]", body).forEach((tr) =>
+                  tr.addEventListener("click", (ev) => {
+                    if (ev.target.closest("a")) return;
+                    select(EV[+tr.dataset.ev]);
+                  }),
+                );
+                const mb = $("#ev-more");
+                mb.hidden = vis.length <= 10;
+                mb.textContent = pageN >= vis.length ? "收起" : "再显示 " + Math.min(20, vis.length - pageN) + " 条（共 " + vis.length + " 条）";
+                mb.onclick = () => {
+                  pageN = pageN >= vis.length ? 10 : pageN + 20;
+                  list();
+                };
+              }
+              function select(e) {
+                sel = e;
+                selGroup = null;
+                const f = byId[e.finding];
+                const d = $("#tl-detail");
+                d.hidden = false;
+                d.innerHTML =
+                  '<div class="d-main"><div class="d-when">' +
+                  esc(disp(e)) +
+                  " · " +
+                  esc(timelineLaneLabel(e.lane)) +
+                  " · " +
+                  TYPE[e.type] +
+                  "</div><div>" +
+                  esc(e.text) +
+                  "</div></div>" +
+                  (f ? '<button class="btn" type="button" data-evidence="' + f.id + '">查看' + fname(f) + " · " + esc(short(f)) + " →</button>" : "");
+                render();
+              }
+              function selectGroup(g) {
+                sel = null;
+                selGroup = g;
+                const d = $("#tl-detail");
+                d.hidden = false;
+                const fs2 = [...new Set(g.map((e) => e.finding).filter(Boolean))];
+                d.innerHTML =
+                  '<div class="d-main"><div class="d-when">' +
+                  g.length +
+                  " 条事件 · " +
+                  esc(disp(g[0])) +
+                  " 至 " +
+                  esc(disp(g[g.length - 1])) +
+                  "</div><ul>" +
+                  g
+                    .slice(0, 6)
+                    .map((e) => "<li>" + esc(disp(e)) + " · " + esc(timelineLaneLabel(e.lane)) + " · " + TYPE[e.type] + "：" + esc(e.text) + "</li>")
+                    .join("") +
+                  (g.length > 6 ? "<li>另有 " + (g.length - 6) + " 条，见下方列表</li>" : "") +
+                  "</ul></div>" +
+                  fs2
+                    .slice(0, 2)
+                    .map((id) => '<button class="btn" type="button" data-evidence="' + id + '">查看' + fname(byId[id]) + " →</button>")
+                    .join("");
+                render();
+              }
+              const fid = CH.length ? CH[0].finding : null;
+              const cand = EV.filter((e) => e.major && (!fid || e.finding === fid)).sort((a, b) => b._t - a._t);
+              render();
+              if (cand.length) select(cand.find((e) => e.type === "down") || cand[0]);
+              const sc = $(".tl-scroll");
+              if (sc) sc.scrollLeft = sc.scrollWidth;
+              window.addEventListener("resize", () => {
+                clearTimeout(window.__tlr);
+                window.__tlr = setTimeout(render, 150);
+              });
+              return {
+                setObj(v) {
+                  tobj = ALL_LANES.indexOf(v) >= 0 ? v : "";
+                  objEl.value = isInput ? timelineLaneLabel(tobj) : tobj;
+                  render();
+                },
+              };
+            })()
+          : null;
+        const NS = "http://www.w3.org/2000/svg";
+        function E(tag, a, p) {
+          const e = document.createElementNS(NS, tag);
+          for (const k in a) e.setAttribute(k, a[k]);
+          if (p) p.appendChild(e);
+          return e;
+        }
+        function Tx(p, x, y, s, a) {
+          const t = E(
+            "text",
+            Object.assign(
+              {
+                x,
+                y,
+              },
+              a || {},
+            ),
+            p,
+          );
+          t.textContent = s;
+          return t;
+        }
+        function drawChart(host, c) {
+          const W = 760,
+            L = 56,
+            RR = 744,
+            mk = c.markers || [];
+          const rows = mk.length ? Math.max(...mk.map((m) => m.row || 0)) + 1 : 0;
+          let y = rows ? rows * 16 + 14 : 12;
+          const P = (c.panels || []).map((p, i) => {
+            if (p.title) y += 18;
+            const o = {
+              t: y,
+              b: y + (p.height || 150),
+              p,
+            };
+            y = o.b + (i < c.panels.length - 1 ? 10 : 0);
+            return o;
+          });
+          const H = y + 28;
+          const svg = E(
+            "svg",
+            {
+              viewBox: "0 0 " + W + " " + H,
+              role: "img",
+              "aria-label": c.title || "图表",
+            },
+            host,
+          );
+          const X = (x) => L + ((x - c.xMin) / (c.xMax - c.xMin)) * (RR - L);
+          const Yf = (o) => {
+            const p = o.p;
+            if (p.scale === "log") {
+              const a = Math.log10(p.min || 1),
+                b = Math.log10(p.max);
+              return (v) => o.b - ((Math.log10(Math.max(v, p.min || 1)) - a) / (b - a)) * (o.b - o.t);
+            }
+            return (v) => o.b - ((v - p.min) / (p.max - p.min)) * (o.b - o.t);
+          };
+          const top = P[0].t,
+            bot = P[P.length - 1].b;
+          (c.bands || []).forEach((b) =>
+            E(
+              "rect",
+              {
+                x: X(b.x0),
+                y: top,
+                width: X(b.x1) - X(b.x0),
+                height: bot - top,
+                fill: "#B3261E",
+                opacity: 0.09,
+              },
+              svg,
+            ),
+          );
+          P.forEach((o) => {
+            const p = o.p,
+              Y = Yf(o);
+            (p.ticks || []).forEach((v) => {
+              E(
+                "line",
+                {
+                  x1: L,
+                  x2: RR,
+                  y1: Y(v),
+                  y2: Y(v),
+                  stroke: "#E3EAF1",
+                },
+                svg,
+              );
+              Tx(svg, L - 6, Y(v) + 4, v + (p.tickSuffix || ""), {
+                "text-anchor": "end",
+              });
+            });
+            E(
+              "line",
+              {
+                x1: L,
+                x2: RR,
+                y1: o.b,
+                y2: o.b,
+                stroke: "#94A3B8",
+              },
+              svg,
+            );
+            if (p.title)
+              Tx(svg, RR, o.t - 6, p.title, {
+                "text-anchor": "end",
+                class: "ink",
+              });
+            (p.refs || []).forEach((r) => {
+              E(
+                "line",
+                {
+                  x1: L,
+                  x2: RR,
+                  y1: Y(r.y),
+                  y2: Y(r.y),
+                  stroke: r.color || "#94A3B8",
+                  "stroke-width": r.dotted ? 1 : 1.5,
+                  "stroke-dasharray": r.dotted ? "2 3" : "6 4",
+                },
+                svg,
+              );
+              Tx(svg, L + 6, Y(r.y) - 6, r.label || "", {
+                class: r.dotted ? "" : "ink",
+              });
+            });
+            (p.series || []).forEach((s) => {
+              let d = "",
+                pen = false;
+              const pts = [];
+              s.points.forEach((pt) => {
+                if (pt[1] == null) {
+                  pen = false;
+                  return;
+                }
+                const px = X(pt[0]),
+                  py = Y(pt[1]);
+                pts.push([px, py, pt[1]]);
+                d += (pen ? "L" : "M") + px.toFixed(1) + " " + py.toFixed(1);
+                pen = true;
+              });
+              if (s.fill && pts.length)
+                E(
+                  "path",
+                  {
+                    d: d + "L" + pts[pts.length - 1][0] + " " + o.b + "L" + pts[0][0] + " " + o.b + "Z",
+                    fill: s.color,
+                    opacity: 0.12,
+                  },
+                  svg,
+                );
+              E(
+                "path",
+                {
+                  d,
+                  fill: "none",
+                  stroke: s.color,
+                  "stroke-width": 2,
+                  "stroke-linejoin": "round",
+                  "stroke-dasharray": s.dashed ? "6 4" : "none",
+                },
+                svg,
+              );
+              pts.forEach((q) => {
+                if (s.dots || (s.dotsAbove != null && q[2] > s.dotsAbove))
+                  E(
+                    "circle",
+                    {
+                      cx: q[0],
+                      cy: q[1],
+                      r: 4,
+                      fill: s.color,
+                      stroke: "#fff",
+                      "stroke-width": 2,
+                    },
+                    svg,
+                  );
+              });
+            });
+            (p.labels || []).forEach((l) => {
+              const px = X(l.x),
+                py = Y(l.y);
+              if (l.dot)
+                E(
+                  "circle",
+                  {
+                    cx: px,
+                    cy: py,
+                    r: 4,
+                    fill: l.hollow ? "#fff" : "#2F6DB5",
+                    stroke: "#2F6DB5",
+                    "stroke-width": 2,
+                  },
+                  svg,
+                );
+              Tx(svg, px + (l.dx || 0), py + (l.dy == null ? 4 : l.dy), l.text, {
+                "text-anchor": l.anchor || "start",
+                class: l.strong ? "strong" : "ink",
+              });
+            });
+          });
+          (c.bands || []).forEach((b) => {
+            if (b.label == null) return;
+            const o = P[b.panel || 0];
+            const cy = (o.t + o.b) / 2;
+            Tx(svg, (X(b.x0) + X(b.x1)) / 2, cy, b.label, {
+              "text-anchor": "middle",
+              class: "strong",
+            });
+            if (b.sub)
+              Tx(svg, (X(b.x0) + X(b.x1)) / 2, cy + 15, b.sub, {
+                "text-anchor": "middle",
+              });
+          });
+          mk.forEach((m) => {
+            const x = X(m.x),
+              ly = 12 + (m.row || 0) * 16;
+            E(
+              "line",
+              {
+                x1: x,
+                x2: x,
+                y1: top - 2,
+                y2: bot,
+                stroke: "#163B63",
+                "stroke-dasharray": "4 3",
+                "stroke-width": 1.2,
+              },
+              svg,
+            );
+            Tx(svg, m.anchor === "end" ? x - 4 : m.anchor === "start" ? x + 4 : x, ly, m.label, {
+              "text-anchor": m.anchor || "middle",
+              class: "ink",
+            });
+          });
+          (c.xTicks || []).forEach((t) => {
+            const x = X(t.x);
+            E(
+              "line",
+              {
+                x1: x,
+                x2: x,
+                y1: bot,
+                y2: bot + 4,
+                stroke: "#94A3B8",
+              },
+              svg,
+            );
+            Tx(svg, x, bot + 18, t.label, {
+              "text-anchor": "middle",
+            });
+          });
+          const tips = c.tips || [];
+          if (!tips.length) return;
+          const tip = document.createElement("div");
+          tip.className = "tip";
+          host.appendChild(tip);
+          const g = E(
+            "line",
+            {
+              x1: 0,
+              x2: 0,
+              y1: top,
+              y2: bot,
+              stroke: "#163B63",
+              "stroke-width": 1,
+              opacity: 0,
+            },
+            svg,
+          );
+          const r = E(
+            "rect",
+            {
+              x: L,
+              y: 0,
+              width: RR - L,
+              height: H,
+              fill: "transparent",
+            },
+            svg,
+          );
+          const xs = tips.map((t) => X(t.x));
+          r.addEventListener("mousemove", (ev) => {
+            const b = svg.getBoundingClientRect(),
+              sx = ((ev.clientX - b.left) * W) / b.width;
+            let bi = 0,
+              bd = 1e9;
+            xs.forEach((x, i) => {
+              const d = Math.abs(x - sx);
+              if (d < bd) {
+                bd = d;
+                bi = i;
+              }
+            });
+            g.setAttribute("x1", xs[bi]);
+            g.setAttribute("x2", xs[bi]);
+            g.setAttribute("opacity", 0.5);
+            const hb = host.getBoundingClientRect();
+            tip.innerHTML = esc(tips[bi].text).replace(/\n/g, "<br>");
+            tip.style.display = "block";
+            tip.style.left = b.left - hb.left + (xs[bi] * b.width) / W + "px";
+            tip.style.top = b.top - hb.top + (top * b.height) / H - 4 + "px";
+          });
+          r.addEventListener("mouseleave", () => {
+            tip.style.display = "none";
+            g.setAttribute("opacity", 0);
+          });
+        }
+        $$(".chart[data-chart]").forEach((h) => drawChart(h, charts[+h.dataset.chart]));
+        window.addEventListener("beforeprint", () => $$(".eng,.step").forEach((e) => e.classList.add("open")));
+        if (HP.evidence && byId[HP.evidence]) setTimeout(() => gotoFinding(HP.evidence, true, true), 30);
+        window.addEventListener("hashchange", () => {
+          const p = hashParams();
+          if ((p.data || KEY) !== KEY && SETS[p.data]) {
+            location.reload();
+            return;
+          }
+          if (p.evidence && byId[p.evidence]) gotoFinding(p.evidence, true);
+        });
+      })();
+    </script>
+  </body>
+</html>

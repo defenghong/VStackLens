@@ -2,6 +2,7 @@
 from copy import deepcopy
 from pathlib import Path
 import json
+from qt_refresh_utils import wait_for_exit, wait_for_refresh
 
 import pytest
 from PySide6.QtCore import Qt
@@ -142,9 +143,9 @@ def archive_window(tmp_path,qt_application_lifetime,monkeypatch):
     for key,product,customer in (("a","nsx","离线客户甲"),("b","avi","离线客户甲"),("other","nsx","离线客户乙")):
         ids[key]=store.save_target(db,product=product,name=key+" 产品目标",customer_name=customer,address="192.0.2.110")
     service.save_config(DesktopInspectionConfig(db_path=db,report_output_dir=tmp_path/"reports",rulepack_path=ROOT/"rulepacks/builtin-vsphere-v1"))
-    window=MainWindow(service=service,auth_service=AuthService(tmp_path/"auth.json"));window.show();qt_application_lifetime.processEvents()
+    window=MainWindow(service=service,auth_service=AuthService(tmp_path/"auth.json"));window.show();qt_application_lifetime.processEvents();wait_for_refresh(window,qt_application_lifetime)
     yield window,db,ids,service
-    window._begin_exit();qt_application_lifetime.processEvents()
+    window._begin_exit();wait_for_exit(window,qt_application_lifetime)
 
 
 def save_run(db,ids,run_id,states,tmp_path,*,whole_state="partial",kinds=("html","docx","pdf"),json_result=True):
@@ -162,6 +163,7 @@ def save_run(db,ids,run_id,states,tmp_path,*,whole_state="partial",kinds=("html"
 
 
 def select_archive(window,target_id):
+    wait_for_refresh(window)
     row=next(i for i in range(window.environment_table.rowCount()) if window.environment_table.item(i,0).data(Qt.UserRole)==target_id)
     window.environment_table.setCurrentCell(row,0);window._environment_selected()
     return window._selected_environment()
@@ -198,6 +200,7 @@ def test_archive_selection_history_rename_and_reopen_keep_stable_identity(archiv
     assert "a-old" in window.environment_history_scope.text()
     window.environment_table.sortItems(0,Qt.DescendingOrder)
     window._refresh_all_data()
+    wait_for_refresh(window)
     assert window._selected_environment().environment_id==ids["a"]
     assert window.environment_tasks.item(window.environment_tasks.currentRow(),0).data(Qt.UserRole)=="a-old"
     select_archive(window,ids["other"])
@@ -206,15 +209,15 @@ def test_archive_selection_history_rename_and_reopen_keep_stable_identity(archiv
     store.save_target(db,product="nsx",target_id=ids["a"],name="改名后的目标",customer_name="离线客户甲",address="192.0.2.110")
     window._refresh_all_data();select_archive(window,ids["a"])
     assert window._selected_environment().name=="改名后的目标" and window.environment_tasks.rowCount()==2
-    window._begin_exit();qt_application_lifetime.processEvents()
-    reopened=MainWindow(service=service,auth_service=AuthService(tmp_path/"reopen-auth.json"));reopened.show();qt_application_lifetime.processEvents()
+    window._begin_exit();wait_for_exit(window,qt_application_lifetime)
+    reopened=MainWindow(service=service,auth_service=AuthService(tmp_path/"reopen-auth.json"));reopened.show();qt_application_lifetime.processEvents();wait_for_refresh(reopened,qt_application_lifetime)
     try:
         select_archive(reopened,ids["a"])
         assert reopened.environment_tasks.rowCount()==2
         assert all("other-customer" not in reopened.environment_tasks.item(row,0).toolTip() for row in range(2))
         assert "仅失败诊断" in reopened._selected_environment().report_result
     finally:
-        reopened._begin_exit();qt_application_lifetime.processEvents()
+        reopened._begin_exit();wait_for_exit(reopened,qt_application_lifetime)
 
 
 def test_missing_file_is_reflected_in_list_history_and_details(archive_window,tmp_path):
@@ -227,26 +230,33 @@ def test_missing_file_is_reflected_in_list_history_and_details(archive_window,tm
     assert env.report_result in window.environment_history_scope.text()
 
 
-def test_old_failed_target_delivery_is_diagnostic_in_product_results_and_report_details(archive_window,tmp_path):
+def test_old_failed_target_delivery_is_diagnostic_in_product_results_and_report_details(archive_window, tmp_path):
+    from product_result_ui_helpers import open_target
     from vstacklens.desktop.product_inspection import execution_label
-    window,db,ids,_=archive_window
-    save_run(db,ids,"old-mixed-completed-delivery",{"a":"failed","b":"completed"},tmp_path)
-    saved=store.load_run(db,"old-mixed-completed-delivery")
-    old_module=next(module for module in saved["modules"] if module["target_id"]==ids["a"])
-    old_module["delivery_state"]="completed"
-    store.save_module(db,"old-mixed-completed-delivery",old_module)
-    window._show_product_results(target_id=ids["a"],run_id="old-mixed-completed-delivery")
-    summary=window.product_result_summary.text()
-    assert "仅失败诊断" in summary and "失败诊断 JSON" in summary
-    assert "交付：完成" not in summary
-    window._refresh_all_data()
-    item=next(item for item in window._report_items if item.run_id=="old-mixed-completed-delivery")
-    window._product_report_selected(item)
-    failed_line=next(line for line in window.report_detail.toPlainText().splitlines() if line.startswith("NSX ·"))
-    assert "仅失败诊断" in failed_line and "交付：完成" not in failed_line
+
+    window, db, ids, _ = archive_window
+    run_id = "old-mixed-completed-delivery"
+    save_run(db, ids, run_id, {"a": "failed", "b": "completed"}, tmp_path)
+    previous = store.load_run(db, run_id)
+    old_module = next(m for m in previous["modules"] if m["target_id"] == ids["a"])
+    old_module["delivery_state"] = "completed"
+    store.save_module(db, run_id, old_module)
+    saved = deepcopy(store.load_run(db, run_id))
+    panel = open_target(window, ids["a"], run_id)
+    assert "仅失败诊断" in panel.summary.text() and "失败诊断 JSON" in panel.summary.text()
+    assert "交付：完成" not in panel.summary.text()
+    window.go_to_module("report_center")
+    wait_for_refresh(window)
+    item = next(item for item in window._report_items if item.run_id == run_id)
+    window._populate_reports([item])
+    window._report_selection_changed()
+    assert "仅失败诊断" in window._nov_report_result_text(item)
+    line = next(line for line in window.report_detail.toPlainText().splitlines() if line.startswith("NSX ·"))
+    assert "仅失败诊断" in line and "交付：完成" not in line
     assert "JSON" not in window._report_formats(item)
-    assert set(window._report_formats(item))=={"HTML","Word","PDF"}
-    assert execution_label("diagnostic_only")=="仅失败诊断"
+    assert set(window._report_formats(item)) == {"HTML", "Word", "PDF"}
+    assert store.load_run(db, run_id) == saved
+    assert execution_label("diagnostic_only") == "仅失败诊断"
 
 
 def test_archive_visual_evidence(archive_window,tmp_path,qt_application_lifetime):
@@ -263,75 +273,166 @@ def test_archive_visual_evidence(archive_window,tmp_path,qt_application_lifetime
 
 
 @pytest.mark.parametrize("selected", ["a", "b", "other"])
-def test_product_archive_entry_syncs_stable_customer_site_and_top_context(archive_window,selected):
-    window,db,ids,_=archive_window
-    originals={ref.target_id:ref for ref in store.list_targets(db,include_vcenter=False)}
-    for key in ("a","other"):
-        ref=originals[ids[key]]
-        store.save_target(db,product=ref.product,target_id=ref.target_id,name="同名管理目标",
-            customer_id=ref.customer_id,customer_name=ref.customer_name,site_name="站点-"+key,
-            address="192.0.2.110")
+def test_product_archive_entry_syncs_stable_customer_site_and_top_context(archive_window, selected):
+    window, db, ids, service = archive_window
+    refs = {t.target_id: t for t in store.list_targets(db, include_vcenter=False)}
+    parents = {}
+    for index, key in enumerate(("a", "b", "other")):
+        ref = refs[ids[key]]
+        parent = service.save_environment_archive(
+            db, name=f"父环境-{key}", address=f"192.0.2.{20 + index}",
+            customer_id=ref.customer_id, customer_name=ref.customer_name, site_name=f"站点-{key}",
+        )
+        parents[key] = parent
+        store.save_target(
+            db, product=ref.product, target_id=ref.target_id, name="同名管理目标",
+            address="192.0.2.110", owner_vcenter_id=parent,
+        )
     window._refresh_all_data()
-    env=select_archive(window,ids[selected])
-    window._select_product_archive(env)
-    assert [ref.target_id for ref in window._selected_product_targets()]==[ids[selected]]
-    assert window.customer_input.text()==env.customer_name
-    assert window.site_input.text()==env.site_name
-    assert window.customer_input.isReadOnly() and window.site_input.isReadOnly()
-    assert env.customer_name in window.current_object_label.text()
-    assert env.name in window.current_object_label.text()
-    assert "手动输入目标" not in window.current_object_label.text()
-    assert window._product_scope_target_id==env.environment_id
+    wait_for_refresh(window)
+    window._open_standard_inspection()
+    combo = window.inspection_environment_combo
+    combo.setCurrentIndex(combo.findData(parents[selected]))
+    wait_for_refresh(window)
+    window.customer_input.setText("本次展示客户")
+    window.customer_input.textEdited.emit(window.customer_input.text())
+    product = refs[ids[selected]].product
+    window.product_scope_checks[product].setChecked(True)
+    candidates = window._nov_product_candidates(product, combo.currentData())
+    assert {target.target_id for target in candidates} == {ids[selected]}
+    window._nov_choose_product(product, ids[selected])
+    targets = window._selected_product_targets()
+    assert [target.target_id for target in targets] == [ids[selected]]
+    target = targets[0]
+    assert target.owner_vcenter_id == parents[selected]
+    assert target.customer_id == refs[ids[selected]].customer_id
+    assert target.site_name == f"站点-{selected}"
+    assert combo.currentData() == window._inspection_environment_id == parents[selected]
+    assert window.environment_tab_buttons[parents[selected]].isChecked()
+    assert window.customer_input.text() == "本次展示客户" and not window.customer_input.isReadOnly()
+    assert not window.site_input.isVisible() and window.site_input.text() == target.site_name
+    # A same-name, same-address target of another customer cannot join the run.
+    other = "a" if selected == "other" else "other"
+    current = {item.target_id: item for item in store.list_targets(db)}
+    with pytest.raises(ValueError, match="同一客户"):
+        store.create_run(db, "rejected-mixed", [current[parents[selected]], current[ids[other]]], "隔离测试")
+    assert store.load_run(db, "rejected-mixed") is None
 
 
 def test_product_only_customer_is_not_overwritten_by_legacy_vcenter_picker(archive_window):
-    window,db,ids,service=archive_window
-    legacy_id=service.save_environment_archive(db,name="原 vCenter 档案",customer_name="VC 档案客户",
-        site_name="VC 档案站点",address="192.0.2.20",username="offline-user")
-    window._refresh_all_data();window._select_inspection_environment(legacy_id)
-    env=select_archive(window,ids["a"]);window._select_product_archive(env)
+    window, db, ids, service = archive_window
+    refs = {t.target_id: t for t in store.list_targets(db, include_vcenter=False)}
+    parents = {}
+    for index, key in enumerate(("a", "other")):
+        target = refs[ids[key]]
+        parents[key] = service.save_environment_archive(
+            db, name=f"环境-{key}", address=f"192.0.2.{30 + index}",
+            customer_id=target.customer_id, customer_name=target.customer_name, site_name=f"现场-{key}",
+        )
+        store.save_target(
+            db, product=target.product, target_id=target.target_id, name=target.name,
+            address=target.address, owner_vcenter_id=parents[key],
+        )
+    window._refresh_all_data()
+    wait_for_refresh(window)
+    window._open_standard_inspection()
+    combo = window.inspection_environment_combo
+    combo.setCurrentIndex(combo.findData(parents["a"]))
+    wait_for_refresh(window)
+    window.customer_input.setText("本次展示名")
+    window.customer_input.textEdited.emit(window.customer_input.text())
+    window.product_scope_checks["nsx"].setChecked(True)
+    window._nov_choose_product("nsx", ids["a"])
+    fields = window._product_forms["nsx"]
+    window.password_input.setText("offline-vc-only")
+    fields["password"].setText("offline-product-only")
     window._populate_environment_picker()
-    assert window.customer_input.text()==env.customer_name and window.site_input.text()==env.site_name
-    assert window.customer_input.isReadOnly() and window.site_input.isReadOnly()
-    window.product_scope_checks["vcenter"].setChecked(True)
-    assert window._inspection_environment_id==legacy_id
-    assert window.customer_input.text()=="VC 档案客户"
-    assert window.site_input.text()=="VC 档案站点"
+    assert window.customer_input.text() == "本次展示名"
+    assert not window.customer_input.isReadOnly()
+    assert window.password_input.text() == "offline-vc-only"
+    assert fields["password"].text() == "offline-product-only"
+    combo.setCurrentIndex(combo.findData(parents["other"]))
+    wait_for_refresh(window)
+    assert window._inspection_environment_id == parents["other"]
+    assert window.customer_input.text() == refs[ids["other"]].customer_name
+    assert window.site_input.text() == "现场-other"
+    assert not window.password_input.text()
+    assert fields["password"].text() != "offline-product-only"
+    candidates = window._nov_product_candidates("nsx", parents["other"])
+    assert {target.target_id for target in candidates} == {ids["other"]}
+    assert all(t.customer_id == refs[ids["other"]].customer_id for t in window._selected_product_targets())
 
 
 def test_product_archive_mixed_and_manual_vcenter_restore_unconfirmed_draft(archive_window):
-    window,_,ids,_=archive_window
-    window._select_inspection_environment(None)
-    window.customer_input.setText("尚未保存的手动客户")
-    window.site_input.setText("尚未保存的手动站点")
-    env=select_archive(window,ids["a"]);window._select_product_archive(env)
-    assert window.customer_input.text()==env.customer_name and window.customer_input.isReadOnly()
-    window.product_scope_checks["vcenter"].setChecked(True)
-    assert window.customer_input.text()=="尚未保存的手动客户"
-    assert window.site_input.text()=="尚未保存的手动站点"
-    assert not window.customer_input.isReadOnly() and not window.site_input.isReadOnly()
-    window.product_scope_checks["nsx"].setChecked(False)
-    window._select_inspection_environment(None)
-    assert window.customer_input.text()=="尚未保存的手动客户"
-    assert not window.customer_input.isReadOnly()
-
-
-def test_clear_environment_scope_really_clears_result_filter_without_changing_request(archive_window,tmp_path):
-    window,db,ids,_=archive_window
-    save_run(db,ids,"scope-a",{"a":"completed"},tmp_path,whole_state="completed")
-    save_run(db,ids,"scope-other",{"other":"completed"},tmp_path,whole_state="completed")
+    window, db, ids, service = archive_window
+    ref = next(t for t in store.list_targets(db, include_vcenter=False) if t.target_id == ids["a"])
+    parent = service.save_environment_archive(
+        db, name="首选环境", address="192.0.2.40", customer_id=ref.customer_id,
+        customer_name=ref.customer_name, site_name=ref.site_name,
+    )
     window._refresh_all_data()
-    env=select_archive(window,ids["a"]);window._select_product_archive(env)
-    window._product_forms["nsx"]["password"].setText("offline-fixture-only")
-    window._show_product_results(target_id=ids["a"])
-    assert window.product_result_target.currentData()==ids["a"]
-    checked={key:value.isChecked() for key,value in window.product_scope_checks.items()}
+    wait_for_refresh(window)
+    window._open_standard_inspection()
+    combo = window.inspection_environment_combo
+    combo.setCurrentIndex(combo.findData(parent))
+    wait_for_refresh(window)
+    window.customer_input.setText("尚未保存的客户草稿")
+    window.customer_input.textEdited.emit(window.customer_input.text())
+    window.site_input.setText("尚未保存的站点草稿")
+    window.password_input.setText("isolated-vc-draft")
+    for product, key in (("nsx", "a"), ("avi", "b")):
+        window.product_scope_checks[product].setChecked(True)
+        window._nov_choose_product(product, ids[key])
+    assert {t.target_id for t in window._selected_product_targets()} == {ids["a"], ids["b"]}
+    assert window.product_scope_checks["vcenter"].isChecked()
+    window.product_scope_checks["nsx"].setChecked(False)
+    assert [t.target_id for t in window._selected_product_targets()] == [ids["b"]]
+    assert combo.currentData() == window._inspection_environment_id == parent
+    assert window.customer_input.text() == "尚未保存的客户草稿" and not window.customer_input.isReadOnly()
+    assert window.site_input.text() == "尚未保存的站点草稿" and not window.site_input.isVisible()
+    assert window.password_input.text() == "isolated-vc-draft"
+    window.product_scope_checks["avi"].setChecked(False)
+    combo.setCurrentIndex(combo.findData(None))
+    assert window.customer_input.text() == ""
+    assert not window.password_input.text()
+
+
+def test_clear_environment_scope_really_clears_result_filter_without_changing_request(archive_window, tmp_path):
+    from product_result_ui_helpers import open_target
+
+    window, db, ids, service = archive_window
+    save_run(db, ids, "scope-a", {"a": "completed"}, tmp_path, whole_state="completed")
+    save_run(db, ids, "scope-other", {"other": "completed"}, tmp_path, whole_state="completed")
+    owner = next(t for t in store.list_targets(db) if t.target_id == ids["a"])
+    parent = service.save_environment_archive(
+        db, name="当前 vCenter", address="parent.invalid", customer_id=owner.customer_id,
+        customer_name=owner.customer_name, site_name=owner.site_name,
+    )
+    window._refresh_all_data()
+    wait_for_refresh(window)
+    window._open_standard_inspection()
+    window.inspection_environment_combo.setCurrentIndex(window.inspection_environment_combo.findData(parent))
+    wait_for_refresh(window)
+    window.product_scope_checks["nsx"].setChecked(True)
+    window._nov_choose_product("nsx", ids["a"])
+    window.password_input.setText("offline-vcenter-only")
+    fields = window._product_forms["nsx"]
+    fields["password"].setText("offline-nsx-only")
+    checked = {key: value.isChecked() for key, value in window.product_scope_checks.items()}
+    open_target(window, ids["other"], "scope-other")
+    assert window._product_scope_target_id == ids["other"]
+    assert set(window._group_product_data()["runs"]) == {"scope-other"}
     window._clear_environment_scope()
-    assert window._product_scope_target_id is None and window.product_result_target.currentData() is None
-    assert {window.product_result_run.itemData(i) for i in range(window.product_result_run.count())}=={"scope-a","scope-other"}
-    assert {key:value.isChecked() for key,value in window.product_scope_checks.items()}==checked
-    assert [ref.target_id for ref in window._selected_product_targets()]==[ids["a"]]
-    assert window._product_forms["nsx"]["password"].text()=="offline-fixture-only"
+    wait_for_refresh(window)
+    assert window._product_scope_target_id is None
+    assert set(window._group_product_data()["runs"]) == {"scope-a"}
+    assert window._active_environment_group.representative_id == parent
+    assert window._inspection_environment_id == parent
+    assert {key: value.isChecked() for key, value in window.product_scope_checks.items()} == checked
+    assert [ref.target_id for ref in window._selected_product_targets()] == [ids["a"]]
+    assert window.password_input.text() == "offline-vcenter-only" and fields["password"].text() == "offline-nsx-only"
+    open_target(window, ids["other"], "scope-other")
+    assert set(window._group_product_data()["runs"]) == {"scope-other"}
 
 
 def test_product_archive_history_reopen_uses_same_real_task_label_as_report_center(archive_window,tmp_path):

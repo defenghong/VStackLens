@@ -8,6 +8,22 @@ from typing import Any, Iterable
 
 
 CAPACITY_NOTE = '容量按 1 GB = 1024³ 字节计算，与 vCenter 界面一致。'
+INTERNAL_UUID = re.compile(
+    r'(?<![A-Za-z0-9_./\\-])[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}(?![A-Za-z0-9_/\\-]|\.[A-Za-z0-9])'
+)
+
+
+def sentence_punctuation(text: str) -> str:
+    return re.sub(r'([。！？])[ \t]*[；;]+', r'\1', text)
+
+
+def recorded_object_name(value: Any) -> Any:
+    """Label a name already lost in an older record, keeping the saved suffix."""
+    marker = '[敏感字段已隐藏]'
+    if isinstance(value, str) and value.startswith(marker):
+        suffix = value.removeprefix(marker).removeprefix('-')
+        return '名称资料不足' + (f' · {suffix}' if suffix else '')
+    return value
 
 
 def _decimal(value: Any) -> Decimal | None:

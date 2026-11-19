@@ -7,8 +7,9 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QFormLayout, QF
 from PySide6.QtWidgets import QSizePolicy
 from vstacklens.desktop.widgets import (EmptyState, MetricValueLabel, NumberSummary, NoWheelComboBox, PageHeader,
     PathLineEdit, RiskTrendChart, SectionCard, muted_label, risk_badge, status_badge)
-from vstacklens.desktop.presentation import local_time, object_name, ui_text, task_numbers, current_sentence
+from vstacklens.desktop.presentation import local_time, object_name, ui_text, current_sentence
 from vstacklens.desktop.theme import COLORS, SIZES, TYPOGRAPHY
+from vstacklens.reports.customer_names import hide_rule_ids
 
 def button(text, callback, *, primary=False, quiet=False):
     item = QPushButton(text)
@@ -58,10 +59,40 @@ def fill_table(widget, rows):
 
 def page_layout(title):
     page = QWidget(); layout = QVBoxLayout(page)
-    layout.setContentsMargins(SIZES["page_margin"], SIZES["page_top"], SIZES["page_margin"], SIZES["card_padding"]); layout.setSpacing(SIZES["card_gap"])
+    layout.setContentsMargins(SIZES["page_margin"], SIZES["page_top"], SIZES["page_margin"], 24); layout.setSpacing(SIZES["card_gap"])
     layout.addWidget(PageHeader(title)); return page, layout
 
 class Layout3aMixin:
+    def _customer_name_edited(self, text):
+        self._customer_draft = text
+        self._customer_draft_explicit = True
+        self._update_report_name_preview()
+
+    def _manual_target_customer_reset(self, *_args):
+        if not self._inspection_environment_id:
+            self._customer_draft = ''
+            self._customer_draft_explicit = False
+            self.customer_input.clear()
+
+    def _save_customer_preference(self):
+        cfg = self.service.load_config()
+        cfg.customer_name = self.customer_input.text().strip()
+        self.service.save_config(cfg)
+
+    def _update_report_name_preview(self, *_args):
+        from vstacklens.application.report_names import preview_title, report_environment
+
+        selected = getattr(self, "_inspection_environment_id", None)
+        env = next((e for e in getattr(self, "_environment_archives", []) if e.environment_id == selected), None)
+        snapshot = getattr(self, "_last_desktop_display_result", None)
+        model = getattr(snapshot, "home_view", None) or {}
+        address = self.vcenter_input.text().strip()
+        name = report_environment(env.name, env.address, host=getattr(env, "host", None)) if env else address
+        checks = self.__dict__.get("product_scope_checks", {})
+        products = [key for key in ("nsx", "avi") if key in checks and checks[key].isChecked()]
+        title = preview_title(self.customer_input.text(), name, model.get("report_names", []), products=products)
+        self.report_title_input.setText(title)
+
     def _short_task(self, run_id):
         label = getattr(self, "_task_numbers", {}).get(run_id)
         if label:
@@ -69,8 +100,9 @@ class Layout3aMixin:
         product_label = self._product_task_label(run_id) if hasattr(self, "_product_task_label") else None
         return product_label or ("编号待确认" if run_id else "—")
 
-    def _arrange_page_actions(self):
-        for card in self.pages.findChildren(QFrame):
+    def _arrange_page_actions(self, root=None):
+        root = root or self.pages
+        for card in root.findChildren(QFrame):
             if card.objectName() not in {"sectionCard", "moduleCard", "pageCard", "infoCard"}: continue
             layout = QWidget.layout(card)
             if layout is None: continue
@@ -78,7 +110,7 @@ class Layout3aMixin:
             if card.minimumHeight() == card.maximumHeight():
                 card.setMaximumHeight(16777215)
                 card.setMinimumHeight(layout.minimumSize().height())
-        for page in self.pages.findChildren(QWidget):
+        for page in root.findChildren(QWidget):
             headers = page.findChildren(PageHeader, options=Qt.FindDirectChildrenOnly)
             if not headers: continue
             actions = [b for b in page.findChildren(QPushButton) if b.objectName() == "primaryButton" and not b.property("keepInPanel")]
@@ -96,6 +128,9 @@ class Layout3aMixin:
         empty_layout.setContentsMargins(0, 0, 0, 0)
         empty_card = SectionCard("从一次标准巡检开始")
         empty_card.layout.addWidget(muted_label("选择客户环境，完成标准巡检后，这里会展示本次结论、资产与重点问题。"))
+        self.dashboard_empty_task_status = muted_label("最近标准任务：连接失败")
+        self.dashboard_empty_task_status.hide()
+        empty_card.layout.addWidget(self.dashboard_empty_task_status)
         empty_layout.addWidget(empty_card); empty_layout.addStretch(1)
         self.dashboard_stack.addWidget(empty)
         data = QWidget(); content = QVBoxLayout(data)
@@ -204,8 +239,8 @@ class Layout3aMixin:
         return self._scroll_page(page)
 
     def _populate_dashboard(self, data):
-        self._task_numbers = task_numbers(self._db_path())
         self._overview = data; self.dashboard_stack.setCurrentIndex(1 if data.has_data else 0)
+        self.dashboard_empty_task_status.setVisible(not data.has_data and data.latest_environment_connection_failed)
         caliber = data.customer_caliber or {}; counts = caliber.get("counts", {})
         self.dashboard_health_value.setText(data.health_status)
         health_key = self._dashboard_health_status_key(data.health_status)
@@ -220,12 +255,19 @@ class Layout3aMixin:
         n = caliber.get("non_report_total")
         self.dashboard_non_reported.setText(f"另有 {n} 项不进入客户报告 ›" if n is not None else "当次资料不足，未重算问题数量")
         self.dashboard_non_reported.setEnabled(bool(n))
-        formats = self.service.desktop_report_formats(self._db_path(), data.run_id) if data.run_id else {}
+        formats = self._desktop_report_formats.get(data.run_id, {}) if data.run_id else {}
         self.dashboard_standard_report.setEnabled(bool(formats))
         task_status = {"success": "已完成", "running": "进行中", "failed": "失败", "cancelled": "已取消"}.get(data.run_status, "已有基础结果" if data.has_data else "等待开始")
         status_key = data.run_status if data.run_status in {"success", "running", "failed", "cancelled"} else "unknown"
-        self.dashboard_task_state.setText(task_status); self.dashboard_task_state.setProperty("status", status_key)
-        self.dashboard_task_hint.setText("可直接查看已生成的标准报告" if formats else "本次已有基础结果，尚无生成成功的报告")
+        if data.latest_environment_connection_failed:
+            task_status, status_key = "连接失败", "failed"
+        self.dashboard_task_state.setText(task_status)
+        if self.dashboard_task_state.property("status") != status_key:
+            self.dashboard_task_state.setProperty("status", status_key)
+            self.dashboard_task_state.style().unpolish(self.dashboard_task_state)
+            self.dashboard_task_state.style().polish(self.dashboard_task_state)
+        self.dashboard_task_hint.setText("最近任务连接失败；上方结论仍为上一次有效巡检。" if data.latest_environment_connection_failed else
+            "可直接查看已生成的标准报告" if formats else "本次已有基础结果，尚无生成成功的报告")
         rows = caliber.get("categories", [])
         fill_table(self.dashboard_issues, [(r["priority"], r["title"], self._category_objects(r), r.get("remediation_zh") or "请查看问题详情") for r in rows[:5]])
         self.dashboard_issues.setVisible(bool(rows)); self.dashboard_issues_empty.setVisible(not rows)
@@ -242,6 +284,8 @@ class Layout3aMixin:
             label.setText("—" if value is None else str(value))
         trend_available = len(data.risk_trend) >= 2
         self.trend_fold.toggle.setVisible(trend_available); self.trend_fold.setVisible(trend_available)
+        self.trend_fold.toggle.setText(("▸ " if self.trend_fold.body.isHidden() else "▾ ") + self.trend_fold.title)
+        self.trend_chart.setVisible(trend_available)
         self.trend_chart.set_data(data.risk_trend if trend_available else [])
         self.trend_text.setText(f"最近 {len(data.risk_trend)} 次有效巡检，按统一口径展示问题类别数量。")
         self._populate_desktop_tasks(self.dashboard_reports_table, data.recent_reports[:5], reports_only=True)
@@ -253,13 +297,22 @@ class Layout3aMixin:
         self.dashboard_reports_table.setVisible(reports_available); self.dashboard_reports_empty.setVisible(not reports_available)
 
     def _populate_desktop_tasks(self, target, rows, *, reports_only=False):
-        if reports_only: rows = [r for r in rows if self.service.desktop_report_formats(self._db_path(), r.run_id)][:5]
+        if reports_only: rows = [r for r in rows if self._desktop_report_formats.get(r.run_id)][:5]
         else: rows = rows[:5]
+        # Qt disposes replaced cell widgets later. Hide the previous controls
+        # immediately so an old status cannot paint over the new task row.
+        columns = (4,) if reports_only else (3, 5)
+        for old_row in range(target.rowCount()):
+            for column in columns:
+                old_widget = target.cellWidget(old_row, column)
+                if old_widget is not None:
+                    old_widget.hide()
         values = []
         for r in rows:
-            row = [local_time(r.finished_at or r.updated_at, compact=True), "标准巡检", f"{self._short_task(r.run_id)}\n{r.customer_name} · {r.vcenter}" if reports_only else self._short_task(r.run_id)]
-            if not reports_only: row.append(ui_text(r.run_status))
-            row += [" · ".join(self.service.desktop_report_formats(self._db_path(), r.run_id)) or "—", ""]
+            kind = "连接诊断" if reports_only and getattr(r, 'connection_failed', False) else "标准巡检"
+            row = [local_time(r.finished_at or r.updated_at, compact=True), kind, f"{self._short_task(r.run_id)}\n{r.customer_name} · {r.vcenter}" if reports_only else self._short_task(r.run_id)]
+            if not reports_only: row.append("连接失败" if getattr(r, 'connection_failed', False) else ui_text(r.run_status))
+            row += [" · ".join(self._desktop_report_formats.get(r.run_id, {})) or "—", ""]
             values.append(row)
         fill_table(target, values)
         for i, task in enumerate(rows):
@@ -268,9 +321,16 @@ class Layout3aMixin:
                 for column in (0,2):
                     font=QFont(target.font());font.setPixelSize(TYPOGRAPHY["secondary"]);target.item(i,column).setFont(font)
             target.item(i, 2).setToolTip(f"客户：{task.customer_name}\nvCenter：{task.vcenter}\n完整任务ID：{task.run_id}")
-            action = button("查看报告" if reports_only else "查看", lambda checked=False, item=task: self._open_task_report(item))
-            action.setEnabled(bool(self.service.desktop_report_formats(self._db_path(), task.run_id))); target.setCellWidget(i, 4 if reports_only else 5, action)
-            if not reports_only: target.setCellWidget(i, 3, status_badge(task.run_status, ui_text(task.run_status)))
+            action_text = ("查看诊断" if getattr(task, 'connection_failed', False) else "查看报告") if reports_only else "查看"
+            action = button(action_text, lambda checked=False, item=task: self._open_task_report(item))
+            action.setEnabled(bool(self._desktop_report_formats.get(task.run_id, {}))); target.setCellWidget(i, 4 if reports_only else 5, action)
+            if not reports_only:
+                label = "连接失败" if getattr(task, 'connection_failed', False) else ui_text(task.run_status)
+                # The cell widget paints the status. Leaving the item text in
+                # place paints it a second time underneath the transparent badge.
+                target.item(i, 3).setText("")
+                target.item(i, 3).setToolTip(label)
+                target.setCellWidget(i, 3, status_badge(task.run_status, label))
 
     def _category_objects(self, category):
         kinds={x.get("object_type") for x in category.get("affected_objects",[]) if x.get("object_type")}
@@ -350,12 +410,19 @@ class Layout3aMixin:
         self.view_standard_report_button.setFixedHeight(SIZES["primary_button" if result else "secondary_button"])
         for control in (self.start_button, self.view_standard_report_button):
             control.style().unpolish(control); control.style().polish(control)
+        if result and getattr(result, 'stage', '') == 'connection_failed':
+            title.setText('连接失败')
+            self.scope_label.setText('环境清单资料不足')
+            self.scope_hint.setText('请按下方诊断建议处理后重新巡检。')
+            return
         if result:
             caliber = result.customer_caliber
             title.setText("结果摘要")
             self.scope_label.setText(f"{caliber.get('problem_count', '—')} 类问题 · {caliber.get('affected_total', '—')} 个对象\n{caliber.get('health', {}).get('label', '旧口径')}")
-            data = self.service.get_dashboard_data(self._db_path(), run_id=result.run_id)
-            self.scope_hint.setText("完成时间：" + local_time(data.finished_at))
+            # The completed result already carries this timestamp. Rebuilding
+            # all history from the GUI thread merely to format it can freeze
+            # the window after a successful inspection.
+            self.scope_hint.setText("完成时间：" + local_time(getattr(result, 'finished_at', None)))
         else:
             title.setText("任务摘要"); self.inspection_result_label.clear(); self.view_standard_report_button.setEnabled(False)
             self.scope_hint.setText("填写本次巡检资料即可开始"); self._update_task_summary()
@@ -365,34 +432,46 @@ class Layout3aMixin:
             self.standard_result_actions.setDirection(QHBoxLayout.TopToBottom if self.pages.width() < 850 else QHBoxLayout.LeftToRight)
         if hasattr(self,"_resize_batch_pages"):self._resize_batch_pages()
         from PySide6.QtCore import QTimer
-        QTimer.singleShot(0, self._resize_desktop_tables)
+        # Bind the callback to the window's native lifetime; a queued resize
+        # must not access children after the window has been destroyed.
+        QTimer.singleShot(0, self, self._resize_desktop_tables)
 
     def _resize_desktop_tables(self):
-        # Main-window resize precedes its child page layout. This queued pass sees the settled content width.
-        if hasattr(self, "dashboard_task_row"):
+        # Only resize legacy controls after a consumer has requested the old view.
+        state = self.__dict__
+        if state.get("dashboard_task_row") is not None:
             compact_home = self.pages.width() < 1020
             self.dashboard_task_row.setDirection(QHBoxLayout.TopToBottom if compact_home else QHBoxLayout.LeftToRight)
-            self.dashboard_metric_row.setDirection(QHBoxLayout.TopToBottom if self.pages.width() < 850 else QHBoxLayout.LeftToRight)
-            self.dashboard_summary_divider.setVisible(self.pages.width() >= 850)
-        if hasattr(self,"dashboard_issues"):
-            width=self.dashboard_issues.viewport().width()
-            grade_width = SIZES["badge_width"] + 2*SIZES["cell_padding"]
-            for column, column_width in ((0, grade_width), (1, round(width*.27)), (2, round(width*.16))):
-                self.dashboard_issues.horizontalHeader().setSectionResizeMode(column, QHeaderView.Fixed)
-                self.dashboard_issues.setColumnWidth(column, column_width)
-        if hasattr(self,"risk_examples"):
-            width=self.risk_examples.viewport().width()
-            self.risk_examples.horizontalHeader().setSectionResizeMode(0,QHeaderView.Fixed);self.risk_examples.setColumnWidth(0,round(width*0.21))
-            self.risk_examples.horizontalHeader().setSectionResizeMode(1,QHeaderView.Fixed);self.risk_examples.setColumnWidth(1,round(width*(1-SIZES["examples_value_share"]-0.21)))
+            compact_metrics = self.pages.width() < 850
+            direction = QHBoxLayout.TopToBottom if compact_metrics else QHBoxLayout.LeftToRight
+            self.dashboard_metric_row.setDirection(direction)
+            self.dashboard_summary_divider.setVisible(not compact_metrics)
+        issues = state.get("dashboard_issues")
+        if issues is not None:
+            width = issues.viewport().width()
+            grade_width = SIZES["badge_width"] + 2 * SIZES["cell_padding"]
+            for column, column_width in ((0, grade_width), (1, round(width * .27)), (2, round(width * .16))):
+                issues.horizontalHeader().setSectionResizeMode(column, QHeaderView.Fixed)
+                issues.setColumnWidth(column, column_width)
+        examples = state.get("risk_examples")
+        if examples is not None:
+            width = examples.viewport().width()
+            examples.horizontalHeader().setSectionResizeMode(0, QHeaderView.Fixed)
+            examples.setColumnWidth(0, round(width * .21))
+            examples.horizontalHeader().setSectionResizeMode(1, QHeaderView.Fixed)
+            examples.setColumnWidth(1, round(width * (1 - SIZES["examples_value_share"] - .21)))
         for name in ("dashboard_issues", "dashboard_reports_table", "inspection_tasks_table", "risk_examples"):
-            widget = getattr(self, name, None)
-            if widget is None: continue
+            widget = state.get(name)
+            if widget is None:
+                continue
             widget.resizeRowsToContents()
-            if name=="dashboard_issues" and widget.rowCount():
-                height=max(widget.rowHeight(row) for row in range(widget.rowCount()))
-                for row in range(widget.rowCount()):widget.setRowHeight(row,height)
-            height = SIZES["table_header"] + sum(widget.rowHeight(i) for i in range(widget.rowCount()))
-            widget.setMinimumHeight(height); widget.setMaximumHeight(height)
+            if name == "dashboard_issues" and widget.rowCount():
+                tallest = max(widget.rowHeight(row) for row in range(widget.rowCount()))
+                for row in range(widget.rowCount()):
+                    widget.setRowHeight(row, tallest)
+            height = SIZES["table_header"] + sum(widget.rowHeight(row) for row in range(widget.rowCount()))
+            widget.setMinimumHeight(height)
+            widget.setMaximumHeight(height)
 
     def _inspection_config_panel(self):
         card = SectionCard("巡检配置"); form = QFormLayout(); form.setVerticalSpacing(10)
@@ -406,9 +485,17 @@ class Layout3aMixin:
         self.vcenter_input = QLineEdit(); self.vcenter_input.setPlaceholderText("请输入 vCenter IP 或 FQDN")
         self.username_input = QLineEdit(); self.password_input = QLineEdit(); self.password_input.setEchoMode(QLineEdit.Password)
         self.customer_input = QLineEdit(); self.report_title_input = QLineEdit(); self.site_input = QLineEdit(); self.site_input.hide()
+        self.report_title_input.setReadOnly(True)
+        self.customer_input.textEdited.connect(self._customer_name_edited)
+        self.vcenter_input.textEdited.connect(self._manual_target_customer_reset)
+        self.customer_input.editingFinished.connect(self._save_customer_preference)
+        self.customer_input.textChanged.connect(self._update_report_name_preview)
         for label, item in (("地址", self.vcenter_input), ("用户名", self.username_input), ("密码", self.password_input)): form.addRow(label, item)
+        self.connection_test_button = button("测试连接", self._start_connection_test)
+        self.connection_test_button.setMaximumWidth(140)
+        form.addRow("", self.connection_test_button)
         self._build_product_scope(card, form)
-        advanced = SectionCard(); advanced.layout.addWidget(muted_label("HTTPS 端口：443\n使用现有连接和证书校验设置；本页不更改连接流程。"))
+        advanced = SectionCard(); advanced.layout.addWidget(muted_label("HTTPS 端口：443"))
         self.connection_fold = FoldSection("高级连接设置", advanced); card.layout.addWidget(self.connection_fold)
         output = QFormLayout(); output.addRow("客户名称", self.customer_input); output.addRow("报告名称", self.report_title_input)
         card.layout.addWidget(QLabel("报告设置")); card.layout.addLayout(output)
@@ -420,10 +507,18 @@ class Layout3aMixin:
 
     def _inspection_log_panel(self):
         card = SectionCard("执行进度"); self.stage_label = QLabel("等待开始"); self.progress_bar = QProgressBar(); self.progress_bar.setRange(0, 100)
-        self.status_label = muted_label("选择产品并填写对应目标的连接资料后启动。")
+        self.status_label = QLabel("选择产品并填写对应目标的连接资料后启动。")
+        self.status_label.setWordWrap(True)
+        self.status_label.setTextFormat(Qt.PlainText)
         card.layout.addWidget(self.stage_label); card.layout.addWidget(self.progress_bar); card.layout.addWidget(self.status_label)
         logs = SectionCard(); self.result_summary = QTextEdit(); self.result_summary.setReadOnly(True); self.result_summary.setMinimumHeight(150)
-        logs.layout.addWidget(self.result_summary); logs.layout.addWidget(button("复制运行记录", lambda: QApplication.clipboard().setText(self.result_summary.toPlainText())), alignment=Qt.AlignRight)
+        logs.layout.addWidget(self.result_summary)
+        log_actions = QHBoxLayout(); log_actions.addStretch(1)
+        self.copy_diagnostic_button = button("复制诊断信息", self._copy_connection_diagnostic)
+        self.copy_diagnostic_button.setEnabled(False)
+        log_actions.addWidget(self.copy_diagnostic_button)
+        log_actions.addWidget(button("复制运行记录", lambda: QApplication.clipboard().setText(self.result_summary.toPlainText())))
+        logs.layout.addLayout(log_actions)
         self.logs_fold = FoldSection("详细运行记录", logs); card.layout.addWidget(self.logs_fold)
         actions = QHBoxLayout(); self.cancel_inspection_button = button("取消巡检", self._cancel_inspection); self.cancel_inspection_button.hide(); self.cancel_inspection_button.setEnabled(False)
         self.start_button = button("开始标准巡检", self._start_inspection, primary=True)
@@ -454,7 +549,7 @@ class Layout3aMixin:
 
         page = RiskPage(); self.risk_page = page
         layout = QVBoxLayout(page)
-        layout.setContentsMargins(SIZES["page_margin"], SIZES["page_top"], SIZES["page_margin"], SIZES["card_padding"])
+        layout.setContentsMargins(SIZES["page_margin"], SIZES["page_top"], SIZES["page_margin"], 24)
         layout.setSpacing(SIZES["card_gap"])
         heading = PageHeader("风险中心")
         self.risk_caliber_summary = heading.subtitle_label
@@ -645,29 +740,71 @@ class Layout3aMixin:
 
     def _risk_selection_changed(self, *args):
         entry = self.risk_list.currentItem()
-        if entry is None or entry.data(Qt.UserRole) is None: return
+        if entry is None or entry.data(Qt.UserRole) is None:
+            return
         category, items, reason = self._risk_groups[entry.data(Qt.UserRole)]
-        self._selected_risk_objects = items; self.risk_title.setText(ui_text(category["title"]))
+        self._selected_risk_objects = items
+        self.risk_title.setText(ui_text(category["title"]))
         self.risk_title.setToolTip(ui_text(category["title"]))
-        self.risk_title_strip.setStyleSheet(f"background:{COLORS.get(category['priority'],COLORS['subtext'])};border:none;")
+        color = COLORS.get(category["priority"], COLORS["subtext"])
+        self.risk_title_strip.setStyleSheet(f"background:{color};border:none;")
         self._clear_layout(self.risk_badge_row)
-        self.risk_badge_row.addWidget(QLabel("不进入客户报告：" + reason) if reason else risk_badge(category["priority"]), alignment=Qt.AlignLeft)
-        self.risk_object_count.setText(f"影响对象：{category['affected_object_count']} 个")
-        self.risk_current.setText("\n".join(dict.fromkeys(current_sentence(x) for x in items)))
-        self.risk_advice.setText(ui_text(category.get("remediation_zh") or (items[0].remediation if items else "") or "请核查具体对象及对应证据。"))
-        unknown = {"", "未记录", "—", "None"}
-        limited = not items or any(str(item.current_observed or "").strip() in unknown
-                                  or str(getattr(item, "status", "")).upper() in {"NOT_EVALUATED", "INSUFFICIENT_DATA", "UNAVAILABLE", "UNSUPPORTED"}
-                                  for item in items)
-        self.risk_evidence_hint.setText("资料不足：部分对象缺少有效的当前值，不能据此判断正常。" if limited else "")
+        badge = QLabel("不进入客户报告：" + reason) if reason else risk_badge(category["priority"])
+        self.risk_badge_row.addWidget(badge, alignment=Qt.AlignLeft)
+        count = category.get("affected_object_count")
+        self.risk_object_count.setText(f"影响对象：{count} 个" if count is not None else "")
+        model = self._list_result_model() if hasattr(self, "_list_result_model") else {}
+        run_id = model.get("run_id") or self.__dict__.get("_caliber_run_id")
+        projection = self.__dict__.get("_customer_risk_view", {}).get(run_id, {})
+        display = projection.get("categories", {}).get(category.get("category_id"))
+        if reason:
+            self.risk_current.setText("本项不进入客户报告。")
+            self.risk_advice.setText(ui_text(reason))
+            self.risk_examples.setRowCount(0)
+            limited = False
+        elif display is None:
+            self.risk_current.setText("本次问题说明暂不可用。")
+            self.risk_advice.clear()
+            self.risk_examples.setRowCount(0)
+            limited = True
+        else:
+            self.risk_title.setText(ui_text(display["title"]))
+            self.risk_title.setToolTip(self.risk_title.text())
+            self.risk_current.setText(ui_text(display.get("current") or ""))
+            advice = [display.get("remediation") or ""]
+            advice.extend(display.get("steps") or [])
+            self.risk_advice.setText("\n".join(dict.fromkeys(ui_text(text) for text in advice if text)))
+            technical = display.get("technical")
+            if technical:
+                headers = technical["headers"]
+                examples = technical["rows"][:5]
+            else:
+                headers = ["对象", "所在范围", display.get("basis_label") or "判断依据"]
+                examples = [[row["name"], row.get("location", ""), row.get("basis", "")]
+                            for row in display.get("objects", [])[:5]]
+            self.risk_examples.clearSpans()
+            self.risk_examples.setWordWrap(False)
+            self.risk_examples.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+            self.risk_examples.horizontalHeader().setStretchLastSection(False)
+            self.risk_examples.setColumnCount(len(headers))
+            self.risk_examples.setHorizontalHeaderLabels(headers)
+            fill_table(self.risk_examples, examples)
+            self.risk_examples.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
+            self.risk_examples.resizeColumnsToContents()
+            self.risk_examples.horizontalScrollBar().setValue(0)
+            self.risk_examples.resizeRowsToContents()
+            limited = False
+        self.risk_evidence_hint.setText("资料不足，不能据此判断正常，请查看工程师详细记录。" if limited else "")
         self.risk_evidence_hint.setVisible(limited)
-        fill_table(self.risk_examples, [(object_name(x.object_type), x.object_name, current_sentence(x)) for x in items[:5]])
         for row in range(self.risk_examples.rowCount()):
             for column in range(self.risk_examples.columnCount()):
                 cell = self.risk_examples.item(row, column)
-                if cell is not None: cell.setToolTip(cell.text())
-        if items: self._engineer_risk_detail(items[0])
-        else: self.risk_detail.clear()
+                if cell is not None:
+                    cell.setToolTip(cell.text())
+        if items:
+            self._engineer_risk_detail(items[0])
+        else:
+            self.risk_detail.clear()
     def _show_object_details(self):
         dialog = QDialog(self); dialog.setWindowTitle("对象明细"); dialog.resize(760, 540); layout = QVBoxLayout(dialog); text = QTextEdit(); text.setReadOnly(True)
         details = []
@@ -676,43 +813,94 @@ class Layout3aMixin:
         text.setPlainText(ui_text("\n\n".join(details))); layout.addWidget(text); dialog.exec()
 
     def _localize_visible_text(self):
-        # Display only: editable fields, identifiers, stored values and reports remain untouched.
-        for item in self.findChildren(QLabel):
-            text = item.text(); shown = ui_text(text)
-            for run_id, short in getattr(self, "_task_numbers", {}).items():
+        """Localize the active surface without touching hidden panels or editable drafts."""
+        page = self.pages.currentWidget()
+        if page is None:
+            return
+        numbers = getattr(self, "_task_numbers", {})
+        other_ids = {key: label for key, label in numbers.items() if not key.startswith("run_")}
+
+        def shown_text(original, *, translate=True):
+            shown = ui_text(original) if translate else original
+            replacements = numbers if "run_" in shown else other_ids
+            numbered = False
+            for run_id, short in replacements.items():
                 if run_id in shown:
-                    item.setToolTip(text); shown = shown.replace(run_id, short)
-            if shown != text: item.setText(shown)
-        for widget in self.findChildren(QTableWidget):
-            for i in range(widget.rowCount()):
-                for j in range(widget.columnCount()):
-                    cell = widget.item(i, j)
-                    if cell:
-                        shown = ui_text(cell.text())
-                        for run_id, short in getattr(self, "_task_numbers", {}).items():
-                            if run_id in shown:
-                                cell.setToolTip(cell.text()); shown = shown.replace(run_id, short)
-                        cell.setText(shown)
-                        header = widget.horizontalHeaderItem(j)
-                        numeric = header and header.text() in {"涉及对象", "对象数", "数量", "风险数", "问题数量", "问题类别", "新增", "减少"}
-                        alignment = (Qt.AlignRight if numeric else Qt.AlignLeft) | Qt.AlignVCenter
-                        cell.setTextAlignment(alignment)
-                        if header: header.setTextAlignment(alignment)
-        for widget in self.findChildren(QTextEdit):
-            if widget.isReadOnly() and widget not in (self.result_summary, self.risk_detail):
-                text = widget.toPlainText(); shown = ui_text(text)
-                for run_id, short in getattr(self, "_task_numbers", {}).items():
-                    if run_id in shown: widget.setToolTip(text); shown = shown.replace(run_id, short)
-                if shown != text: widget.setPlainText(shown)
-        for widget in self.findChildren(QListWidget):
+                    shown = shown.replace(run_id, short)
+                    numbered = True
+            return shown, numbered
+
+        def visible(kind):
+            return (widget for widget in page.findChildren(kind) if widget.isVisibleTo(page))
+
+        # Transient status labels can be attached directly to the window before their first paint.
+        # Include those labels without traversing the inactive pages in the stack.
+        window_labels = self.findChildren(QLabel, options=Qt.FindDirectChildrenOnly)
+        for label in (*window_labels, *visible(QLabel)):
+            original = label.text()
+            shown, numbered = shown_text(original)
+            if numbered:
+                label.setToolTip(hide_rule_ids(original))
+            if shown != original:
+                label.setText(shown)
+
+        numeric_headers = {"涉及对象", "对象数", "数量", "风险数", "问题数量", "问题类别", "新增", "减少", "涉及"}
+        for table in visible(QTableWidget):
+            blocked = table.blockSignals(True)
+            try:
+                for column in range(table.columnCount()):
+                    if table.isColumnHidden(column):
+                        continue
+                    header = table.horizontalHeaderItem(column)
+                    numeric = header is not None and header.text() in numeric_headers
+                    alignment = (Qt.AlignRight if numeric else Qt.AlignLeft) | Qt.AlignVCenter
+                    if header is not None and header.textAlignment() != alignment:
+                        header.setTextAlignment(alignment)
+                    for index in range(table.rowCount()):
+                        cell = table.item(index, column)
+                        if cell is None:
+                            continue
+                        original = cell.text()
+                        shown, numbered = shown_text(original)
+                        if numbered:
+                            cell.setToolTip(hide_rule_ids(original))
+                        if shown != original:
+                            cell.setText(shown)
+                        if cell.textAlignment() != alignment:
+                            cell.setTextAlignment(alignment)
+            finally:
+                table.blockSignals(blocked)
+
+        preserved = (self.__dict__.get("result_summary"), self.__dict__.get("risk_detail"))
+        for widget in visible(QTextEdit):
+            if widget in preserved or not widget.isReadOnly():
+                continue
+            original = widget.toPlainText()
+            shown, numbered = shown_text(original)
+            if numbered:
+                widget.setToolTip(hide_rule_ids(original))
+            if shown != original:
+                widget.setPlainText(shown)
+
+        for widget in visible(QListWidget):
             for index in range(widget.count()):
-                item = widget.item(index); text = item.text()
-                for run_id, short in getattr(self, "_task_numbers", {}).items():
-                    if run_id in text: item.setToolTip(item.text()); text = text.replace(run_id, short)
-                if text != item.text(): item.setText(text)
-        for widget in self.findChildren(NoWheelComboBox):
-            for index in range(widget.count()):
-                text = widget.itemText(index)
-                for run_id, short in getattr(self, "_task_numbers", {}).items():
-                    if run_id in text: widget.setItemData(index, text, Qt.ToolTipRole); text = text.replace(run_id, short)
-                if text != widget.itemText(index): widget.setItemText(index, text)
+                item = widget.item(index)
+                original = item.text()
+                shown, numbered = shown_text(original, translate=False)
+                if numbered:
+                    item.setToolTip(hide_rule_ids(original))
+                    item.setText(shown)
+
+        for combo in visible(NoWheelComboBox):
+            if combo.isEditable():
+                continue
+            blocked = combo.blockSignals(True)
+            try:
+                for index in range(combo.count()):
+                    original = combo.itemText(index)
+                    shown, numbered = shown_text(original, translate=False)
+                    if numbered:
+                        combo.setItemData(index, hide_rule_ids(original), Qt.ToolTipRole)
+                        combo.setItemText(index, shown)
+            finally:
+                combo.blockSignals(blocked)

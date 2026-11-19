@@ -22,10 +22,10 @@ def test_c1_lifecycle_separates_cleared_active_unknown_and_preserves_severity(pr
     report=fixture(product,alerts=alerts);before=report.model_dump()
     view=product_report_view(report);body=view["sections"][0]["body"]
     assert [c["object"] for c in body["concerns"]]==["活动对象","未知对象"]
-    assert "MEDIUM" in body["concerns"][0]["status"] and "活动" in body["concerns"][0]["status"]
+    assert body["concerns"][0]["status"] == "中 · 活动"
     assert "状态待确认" in body["concerns"][1]["status"]
     history=next(t for t in body["tables"] if t["title"]=="已清除告警历史")
-    assert history["rows"][0][0]=="已清除对象" and cleared in history["rows"][0][2]
+    assert history["rows"][0][:1] == ["已清除对象"] and history["rows"][0][2:4] == ["中", "已清除"]
     assert report.model_dump()==before and report.risk_summary.total==0
 
 
@@ -39,15 +39,16 @@ def test_c3_nonempty_controller_sample_is_in_shared_body_with_window_and_missing
     report=fixture(checks=[valid,resource_check([metric])]);original=deepcopy(report.product_modules)
     body=product_report_view(report)["sections"][0]["body"]
     text=str(body["tables"])
-    for expected in ("controller_stats.avg_cpu_usage","12.345678 %","缺样 14","00:14:00","间隔 60 秒","窗口不完整"):
+    for expected in ("Controller CPU 使用率","12.345678 %","缺少 14 个读数","00:14:00","间隔 60 秒","本时段读数不完整"):
         assert expected in text
     assert report.product_modules==original
+    assert report.product_modules[0]["checks"][1]["values"]["metrics"][0]["metric_id"] == "controller_stats.avg_cpu_usage"
 
 
 def test_missing_samples_are_not_zero_and_management_scope_leaks_reject():
     valid=deepcopy(fixture().product_modules[0]["checks"][0])
     body=product_report_view(fixture(checks=[valid,resource_check([])]))["sections"][0]["body"]
-    assert "未返回资源样本" in str(body) and "0 %" not in str(body)
+    assert "未取得节点资源使用率" in str(body) and "0 %" not in str(body)
     report=fixture();report.product_modules[0]["checks"].append(make_check("AVI-C5","后端池","not_deployed",values={"count":0}))
     with pytest.raises(ValueError,match="范围外"):
         product_report_view(report)
@@ -89,14 +90,25 @@ def test_real_three_formats_share_sample_and_alarm_lifecycle(tmp_path):
     with pymupdf.open(pdf) as rendered: pdf_text="\n".join(p.get_text() for p in rendered)
     for text in (word_text,pdf_text,json.dumps(payload,ensure_ascii=False)):
         normalized="".join(text.replace("\u200b", "").split())
-        for expected in ("12.345678","controller_stats.avg_cpu_usage","缺样14","MEDIUM","已清除告警历史","ALERT_STATE_OFF","活动"):
+        for expected in ("12.345678","ControllerCPU使用率","缺少14个读数","中","已清除告警历史","已清除","活动"):
             assert expected in normalized
         assert "ServiceEngine" not in normalized and "后端池" not in normalized
     assert report.model_dump()==before
     for t in doc.tables:
         for row in t.rows:
             for cell in row.cells:
-                if "E-" in cell.text: assert cell._tc.xpath("./w:tcPr/w:noWrap")
+                import re
+                native_summary = any("设备自身告警" in heading.text for heading in t.rows[0].cells)
+                if not native_summary and re.fullmatch(r"E-[A-F0-9]{12}", cell.text):
+                    assert cell._tc.xpath("./w:tcPr/w:noWrap")
+                # Grouped reference lists may wrap; every original reference
+                # must still be indexed and present in the complete body.
+    table = next(t for t in product_report_view(report)["sections"][0]["body"]["tables"] if t.get("role") == "native_alerts")
+    assert table["record_total"] == 2
+    assert len(table["evidence_ids"]) == 2
+    word_refs = "".join(word_text.replace(chr(0x200b), "").split())
+    pdf_refs = "".join(pdf_text.replace(chr(0x200b), "").split())
+    assert all(reference in word_refs and reference in pdf_refs for reference in table["evidence_ids"])
 
 
 def test_wholly_unavailable_still_blocks_customer_health_report():
@@ -125,5 +137,5 @@ def test_failed_vcenter_target_is_not_removed_from_a_mixed_manager_scope():
 def test_management_cloud_is_configuration_not_runtime_health():
     report=fixture();report.product_modules[0]["inventory"]=[{"object_type":"cloud","object_id":"cloud-registration","object_name":"配置登记Cloud","values":{"name":"配置登记Cloud","vtype":"CLOUD_VCENTER"}}]
     text=str(product_report_view(report)["sections"][0]["body"]["tables"])
-    assert "Cloud 登记配置" in text and "不据此判断运行连接状态" in text
+    assert "已登记 Cloud" in text and "连接正常" not in text
     assert "运行详情见证据" not in text

@@ -217,7 +217,7 @@ def test_shared_execution_statistics_hide_absent_data_and_use_projected_passed_c
         ]})
     assert customer_check_statistics(report())['text'] == ''
     old = [{'rule_id': 'old', 'rule_name': 'wrong', 'risk_level': 'P3', 'passed': 1}]
-    assert [row['label'] for row in shared_passed_checks(report(), old, {})] == ['projected']
+    assert [row['label'] for row in shared_passed_checks(report(), old, {})] == ['其他检查通过']
 
 
 def test_missing_saved_results_do_not_borrow_environment_totals_or_publish_zero():

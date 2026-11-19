@@ -243,3 +243,4 @@ def test_real_health_query_exceptions_keep_unavailable_evidence(
     assert result["issue_count"] is None
     assert result["collection_error"] == f"vSAN API unavailable: {reason}"
     assert warnings == [("vsan.optional_api", fault)]
+

@@ -130,7 +130,7 @@ class WordV2ViewModelBuilder:
     def _cover(self, report: ReportData) -> CoverView:
         generated = str(report.report_info.generated_at or "未采集")
         return CoverView(
-            customer_name=str(report.customer_info.customer_name or "未指定客户"),
+            customer_name=str(report.customer_info.customer_name),
             report_title="虚拟化平台健康巡检报告",
             inspection_date=generated[:10] if generated else "未采集",
             report_version=str(report.report_info.report_version or "V1.0"),

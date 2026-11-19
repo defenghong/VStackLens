@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import http.client
 import json
 import math
 import ssl
@@ -11,13 +12,21 @@ import hashlib
 import threading
 import urllib.error
 import urllib.parse
-import urllib.request
+from collections import Counter
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, Callable
+from time import monotonic
+from typing import Any, Callable, NamedTuple
 
+from vstacklens.collection.collection_metrics import CollectionMetrics
 from vstacklens.collection.collection_plan import CollectionPlan
+from vstacklens.collection import maintenance_sdk, standard_network, tls_policy, vcenter_appliance, vsan_standard_health
+from vstacklens.collection.dvs_checks import distributed_switch_checks
 from vstacklens.core.context import RunContext
+from vstacklens.inventory.system_vm import classify_system_vm, network_identity
+from vstacklens.inventory.vm_roles import capture_vm_identity
 from vstacklens.collection.license_state import query_entity_license, fields as license_fields, expiration_state
 
 
@@ -26,7 +35,6 @@ VSAN_DATASTORE_USED_ATTENTION_PERCENT = 75.0
 HOST_CPU_OVERCOMMIT_RATIO_WARNING = 4.0
 HOST_MEMORY_OVERCOMMIT_RATIO_WARNING = 1.5
 LOCAL_DATASTORE_TYPES = {"vmfs"}
-SHARED_DATASTORE_TYPES = {"nfs", "nfs41", "vsan", "vvolds"}
 VSAN_HEALTH_OK_VALUES = {"", "green", "healthy", "ok", "passed", "normal", "compliant"}
 VSAN_HEALTH_UNKNOWN_VALUES = {"unknown", "notavailable", "not_available", "not collected", "not_collected", "skipped"}
 VSAN_HEALTH_BAD_TOKENS = {
@@ -44,10 +52,6 @@ VSAN_HEALTH_BAD_TOKENS = {
     "inaccessible",
 }
 VSAN_DISK_BAD_STATES = {"red", "yellow", "error", "degraded", "failed", "unhealthy", "offline", "absent", "lost", "notmounted"}
-SYSTEM_VM_NAME_PATTERNS = (
-    re.compile(r"^vCLS(?:-|$)", re.IGNORECASE),
-    re.compile(r"^VMware\s+vCLS(?:-|$|\s)", re.IGNORECASE),
-)
 PORTGROUP_SECURITY_COLLECTOR_SOURCE = (
     "host.config.network.portgroup[].computedPolicy.security, "
     "host.config.network.portgroup[].spec.policy.security, "
@@ -65,9 +69,10 @@ POWER_POLICY_COLLECTOR_SOURCE = "host.config.powerSystemInfo.currentPolicy"
 DATASTORE_CLUSTER_COLLECTOR_SOURCE = "datastore.host[].key.parent"
 HOST_RESOURCE_COLLECTOR_SOURCE = (
     "host.hardware.cpuInfo.numCpuCores, host.hardware.cpuInfo.numCpuThreads, "
-    "host.hardware.memorySize, host.vm[].config.hardware.numCPU, "
-    "host.vm[].config.hardware.memoryMB"
+    "host.hardware.memorySize, host.vm[].runtime.powerState, host.vm[].config.template, "
+    "host.vm[].config.hardware.numCPU, host.vm[].config.hardware.memoryMB"
 )
+HOST_RESOURCE_ALLOCATION_SCOPE = "只统计开机、非模板的虚拟机（含系统虚拟机）。"
 GUEST_OS_COLLECTOR_SOURCE = (
     "vm.guest.guestFullName, vm.config.guestFullName, vm.config.guestId, "
     "vm.guest.toolsRunningStatus"
@@ -81,6 +86,16 @@ VSAN_COLLECTOR_SOURCE = (
     "vim.cluster.VsanObjectSystem.QuerySyncingVsanObjectsSummary"
 )
 _VSAN_SSL_CONTEXT_LOCK = threading.RLock()
+_REST_POLICY_SOURCE = "vcenter_rest.GET /api/vcenter/vm/{vm}/storage/policy/compliance"
+_REST_POLICY_WORKERS = 4
+_NTP_SERVICE_PATH = "host.config.service.service[].running"
+_HARDWARE_STATUS_PATH = "host.runtime.healthSystemRuntime.hardwareStatusInfo"
+_DVS_CHECK_FIELDS = {"dvs_member_issue_count", "dvs_health_issue_count"}
+
+
+class _AlarmRead(NamedTuple):
+    rows: list[tuple[str, dict[str, Any]]] | None
+    unread_count: int | None
 
 
 class PyVmomiCollector:
@@ -92,19 +107,28 @@ class PyVmomiCollector:
         port: int = 443,
         ssl_verify: bool = False,
         timeout: float = 8.0,
+        retry_attempts: int = 0,
+        cancel_requested: Callable[[], bool] | None = None,
     ) -> None:
         self.host = host
+        self._vcenter_guest_addresses = {address} if (address := network_identity(host)) else set()
         self.username = username
         self.password = password
         self.port = port
-        self.ssl_verify = ssl_verify
+        self.ssl_verify = tls_policy.verify_peer_certificate()
         self.timeout = timeout
-        self.cancel_requested = lambda: False
+        self.retry_attempts = retry_attempts
+        self._soap_recovery = None
+        self.cancel_requested = cancel_requested or (lambda: False)
         self.identity_validator = None
         self._collection_warnings: list[dict[str, Any]] = []
         self._collection_diagnostics: list[dict[str, Any]] = []
         self._service_instance: Any | None = None
         self._rest_session_id: str | None = None
+        self._rest_connection: http.client.HTTPSConnection | None = None
+        self._rest_policy_circuit: tuple[str, str] | None = None
+        self._rest_policy_skipped: set[str] = set()
+        self._rest_policy_catalog_loaded = False
         self._rest_policy_cache: dict[str, dict[str, Any]] = {}
         self._rest_policy_names: dict[str, str] = {}
         self._rest_policy_status: dict[str, Any] = {
@@ -113,6 +137,18 @@ class PyVmomiCollector:
         }
         self._vsan_policy_by_object_uuid: dict[str, dict[str, Any]] = {}
         self._property_snapshot_audit: dict[str, Any] = {}
+        self._metrics: CollectionMetrics | None = None
+        self._precheck_metrics: CollectionMetrics | None = None
+        self._permission_cache = None
+        self._progress = None
+        self._check_paths: set[str] = set()
+        self._vcenter_clock = None
+        self._restarts = {}
+        self._portgroup_usage_index = None
+        self._vm_power_states = {}
+        self._vm_template_states = {}
+        self._power_off_events: dict[str, datetime] = {}
+        self._reset_host_certificate_probe()
 
     def collect_vsan_management_inventory(
         self,
@@ -144,20 +180,37 @@ class PyVmomiCollector:
         except ImportError as exc:
             raise RuntimeError("pyVmomi is not installed. Install with: python -m pip install -e .") from exc
 
-        ssl_context = None
-        if not self.ssl_verify:
-            ssl_context = ssl._create_unverified_context()  # noqa: SLF001 - explicit customer-configurable option
-        service_instance = self._smart_connect(SmartConnect, ssl_context)
-        try:
-            content = service_instance.RetrieveContent()
-            if self.identity_validator:
-                self.identity_validator(str(getattr(getattr(content, "about", None), "instanceUuid", "") or ""))
-        finally:
-            self._rest_session_id = None
-            self._rest_policy_cache = {}
-            self._rest_policy_names = {}
-            self._service_instance = None
-            Disconnect(service_instance)
+        ssl_context = tls_policy.create_ssl_context()
+        metrics = self._precheck_metrics = CollectionMetrics()
+        from pyVmomi.SoapAdapter import SoapStubAdapter
+        from vstacklens.collection.property_snapshot import SnapshotCancelledError
+        from vstacklens.collection.soap_read_recovery import SoapReadRecovery
+
+        with metrics.phase("connection", 1):
+            try:
+                service_instance = self._connect_with_retry(metrics, SmartConnect, ssl_context)
+            except SnapshotCancelledError:
+                return
+            stub = getattr(service_instance, "_stub", None)
+            metrics.attach(stub)
+            recovery = SoapReadRecovery(stub, self.retry_attempts, self.cancel_requested, metrics) if isinstance(stub, SoapStubAdapter) else None
+            try:
+                content = service_instance.RetrieveContent()
+                if self.identity_validator:
+                    self.identity_validator(str(getattr(getattr(content, "about", None), "instanceUuid", "") or ""))
+            except SnapshotCancelledError:
+                return
+            finally:
+                try:
+                    self._rest_session_id = None
+                    self._rest_policy_cache = {}
+                    self._rest_policy_names = {}
+                    self._service_instance = None
+                    if recovery is not None:
+                        recovery.detach()
+                    Disconnect(service_instance)
+                finally:
+                    metrics.detach_all()
 
     def collect(
         self,
@@ -167,6 +220,10 @@ class PyVmomiCollector:
     ) -> dict[str, Any]:
         self._collection_warnings = []
         self._collection_diagnostics = []
+        self._close_rest_connection()
+        self._rest_policy_circuit = None
+        self._rest_policy_skipped.clear()
+        self._rest_policy_catalog_loaded = False
         self._rest_session_id = None
         self._rest_policy_cache = {}
         self._rest_policy_names = {}
@@ -176,34 +233,69 @@ class PyVmomiCollector:
         }
         self._vsan_policy_by_object_uuid = {}
         self._property_snapshot_audit = {}
+        self._portgroup_usage_index = None
+        self._vm_power_states = {}
+        self._vm_template_states = {}
+        self._power_off_events = {}
+        self._check_paths = set().union(*plan.properties.values())
+        self._vcenter_clock = None
+        self._restarts = {}
+        self._reset_host_certificate_probe()
+        collection_date = datetime.now().date().isoformat()
         try:
             from pyVim.connect import Disconnect, SmartConnect
             from pyVmomi import vim
             from vstacklens.collection.property_snapshot import begin_scope, SnapshotCancelledError
+            from vstacklens.deep.pyvmomi_types import register_reference_types
         except ImportError as exc:
             raise RuntimeError("pyVmomi is not installed. Install with: python -m pip install -e .") from exc
 
-        ssl_context = None
-        if not self.ssl_verify:
-            ssl_context = ssl._create_unverified_context()  # noqa: SLF001 - explicit customer-configurable option
+        register_reference_types()
+        ssl_context = tls_policy.create_ssl_context()
 
-        connected_instance = self._smart_connect(SmartConnect, ssl_context)
+        metrics = self._precheck_metrics or CollectionMetrics()
+        self._precheck_metrics = None
+        try:
+            connected_instance = metrics.measure("connection", self._connect_with_retry, metrics, SmartConnect, ssl_context, object_count=1)
+        except SnapshotCancelledError:
+            return {"objects": [], "collection_status": "cancelled", "collection_warnings": [], "collection_metrics": metrics.data}
+        self._metrics = metrics
+        self._progress = progress
+        self._permission_cache = None
+        raw_stub = getattr(connected_instance, "_stub", None)
+        metrics.attach(raw_stub)
         # One observation scope belongs to this authenticated connection and run.
-        # Runtime, guest and alarm properties deliberately keep their original reads.
+        # VM runtime, guest and summary are sampled in the same inventory scope.
+        # Alarm reads retain their own live observation.
         snapshot_events: list[dict[str, Any]] = []
         snapshot = None
         objects: list[dict[str, Any]] = []
         instance_uuid: str | None = None
+
+        def result(status: str) -> dict[str, Any]:
+            return {
+                "objects": objects, "collection_status": status, "collection_warnings": self._collection_warnings,
+                "collection_diagnostics": self._collection_diagnostics, "collection_metrics": metrics.data,
+            }
+
         try:
+            from pyVmomi.SoapAdapter import SoapStubAdapter
+            from vstacklens.collection.soap_read_recovery import SoapReadRecovery
+
+            if isinstance(raw_stub, SoapStubAdapter):
+                self._soap_recovery = SoapReadRecovery(
+                    raw_stub, self.retry_attempts, self.cancel_requested, metrics,
+                    lambda: self._renew_soap_session(raw_stub, ssl_context, instance_uuid),
+                )
             snapshot = begin_scope(
-                getattr(connected_instance, "_stub", None),
+                raw_stub,
                 cache_paths_by_type={
                     vim.ManagedEntity: ("name", "parent"),
-                    vim.ClusterComputeResource: ("configurationEx", "host", "datastore"),
-                    vim.HostSystem: ("config", "hardware", "vm", "configManager"),
+                    vim.ClusterComputeResource: ("configurationEx", "host", "datastore", "configIssue"),
+                    vim.HostSystem: ("config", "hardware", "summary", "runtime", "configIssue", "vm", "configManager"),
                     vim.Datastore: ("summary", "host", "info"),
-                    vim.VirtualMachine: ("config", "datastore", "snapshot"),
-                    vim.DistributedVirtualSwitch: ("config", "uuid"),
+                    vim.VirtualMachine: ("config", "datastore", "snapshot", "runtime", "guest", "summary"),
+                    vim.DistributedVirtualSwitch: ("config", "uuid", "runtime"),
                     vim.dvs.DistributedVirtualPortgroup: ("config", "key"),
                 },
                 cancelled=self.cancel_requested,
@@ -211,123 +303,227 @@ class PyVmomiCollector:
             )
             service_instance = snapshot.bind(connected_instance) if snapshot is not None else connected_instance
             self._service_instance = service_instance
-            content = service_instance.RetrieveContent()
-            instance_uuid = str(getattr(getattr(content, "about", None), "instanceUuid", "") or "") or None
+            content = metrics.measure("connection", service_instance.RetrieveContent)
+            about = self._safe_getattr(content, "about", context="vcenter.about")
+            instance_uuid = str(self._safe_getattr(about, "instanceUuid", context="vcenter.instanceUuid") or "") or None
             if self.identity_validator:
                 self.identity_validator(instance_uuid or "")
             self._emit_progress(progress, "collecting_environment", 20)
             self._emit_progress(progress, "collecting_clusters", 25)
-            clusters = self._collect_view(content, vim.ClusterComputeResource, lambda item: item)
+            with metrics.phase("inventory"):
+                clusters = self._collect_view(content, vim.ClusterComputeResource, lambda item: item)
+                metrics.count("object_count", len(clusters))
             if snapshot is not None:
-                snapshot.prefetch(content.propertyCollector, clusters)
+                metrics.measure("cluster", snapshot.prefetch, content.propertyCollector, clusters)
             self._emit_progress(progress, "collecting_hosts", 30)
-            hosts = self._collect_view(content, vim.HostSystem, lambda item: item)
+            with metrics.phase("inventory"):
+                hosts = self._collect_view(content, vim.HostSystem, lambda item: item)
+                metrics.count("object_count", len(hosts))
             if snapshot is not None:
-                snapshot.prefetch(content.propertyCollector, hosts)
-            host_license_map = self._host_license_assignments(content, hosts)
+                metrics.measure("host", snapshot.prefetch, content.propertyCollector, hosts)
+            host_license_map = metrics.measure("license", self._host_license_assignments, content, hosts, object_count=len(hosts))
             self._emit_progress(progress, "collecting_storage_network", 38)
-            datastores = self._collect_view(content, vim.Datastore, lambda item: item)
+            with metrics.phase("inventory"):
+                datastores = self._collect_view(content, vim.Datastore, lambda item: item)
+                metrics.count("object_count", len(datastores))
             if snapshot is not None:
-                snapshot.prefetch(content.propertyCollector, datastores)
-            distributed_portgroups = self._collect_distributed_portgroups(content, vim)
-            if snapshot is not None:
-                snapshot.prefetch(content.propertyCollector, distributed_portgroups)
+                metrics.measure("storage", snapshot.prefetch, content.propertyCollector, datastores)
+            dvs_details = {}
+            with metrics.phase("portgroups"):
+                distributed_portgroups = self._collect_distributed_portgroups(content, vim)
+                metrics.count("object_count", len(distributed_portgroups))
+                if snapshot is not None:
+                    snapshot.prefetch(content.propertyCollector, distributed_portgroups)
+                if _DVS_CHECK_FIELDS & self._check_paths:
+                    switches = maintenance_sdk.optional_read(
+                        self._collect_view, content, vim.DistributedVirtualSwitch, lambda item: item,
+                    )
+                    metrics.count("object_count", len(switches or ()))
+                    if snapshot is not None and switches:
+                        snapshot.prefetch(content.propertyCollector, switches)
+                    dvs_details = maintenance_sdk.optional_read(distributed_switch_checks, switches, distributed_portgroups, vim) or {}
             try:
-                distributed_portgroup_index = self._distributed_portgroup_index(distributed_portgroups)
+                distributed_portgroup_index = metrics.measure("portgroups", self._distributed_portgroup_index, distributed_portgroups)
             except Exception as exc:  # noqa: BLE001 - optional DVS labels must not stop inventory collection
                 self._record_collection_warning("distributed_portgroup_labels", exc)
                 distributed_portgroup_index = {}
             self._emit_progress(progress, "collecting_vms", 45)
-            vms = self._collect_view(content, vim.VirtualMachine, lambda item: item)
+            with metrics.phase("inventory"):
+                vms = self._collect_view(content, vim.VirtualMachine, lambda item: item)
+                metrics.count("object_count", len(vms))
             if snapshot is not None:
-                snapshot.prefetch(content.propertyCollector, vms)
+                metrics.measure("vm", snapshot.prefetch, content.propertyCollector, vms)
+            self._emit_progress(progress, "collecting_storage_network", 49)
+            metrics.measure(
+                "portgroups", self._prepare_portgroup_usage_index, content, vim, hosts, vms, distributed_portgroups,
+                lambda percent: self._emit_progress(progress, "collecting_storage_network", percent),
+                report_count=lambda current, total: self._emit_count("collecting_storage_network", current, total, 50),
+            )
+            self._emit_progress(progress, "collecting_vms", 51)
+            perf = metrics.measure("performance", _PerformanceSampler, content, plan, metrics=metrics)
+            with metrics.phase("vm"):
+                powered_off = set()
+                active_vms = []
+                for vm in vms:
+                    key = self._network_object_id(vm)
+                    if key not in self._vm_power_states:
+                        runtime = self._safe_getattr(vm, "runtime", None)
+                        self._vm_power_states[key] = self._safe_getattr(runtime, "powerState", None)
+                    if key not in self._vm_template_states:
+                        config = self._safe_getattr(vm, "config", None)
+                        self._vm_template_states[key] = self._safe_getattr(config, "template", None)
+                    if self._vm_power_states[key] == "poweredOff":
+                        if (moid := getattr(vm, "_moId", None)) is not None:
+                            powered_off.add(str(moid))
+                    elif self._vm_template_states[key] is not True:
+                        active_vms.append(vm)
+            with metrics.phase("performance"):
+                perf.preload(
+                    clusters, hosts, active_vms, self.cancel_requested,
+                    lambda: None,
+                    report_count=lambda current, total: self._emit_count("collecting_performance", current, total, 52),
+                )
             self._emit_progress(progress, "collecting_alarms_permissions", 52)
-            perf = _PerformanceSampler(content, plan)
             self._emit_progress(progress, "collecting_permissions", 53)
-            role_inheritance_issues = self._role_permission_inheritance_issues(content)
-            vsan_inventory = self._collect_vsan_inventory(service_instance, clusters, vms)
-            self._vsan_policy_by_object_uuid = self._vsan_policy_index(vsan_inventory)
-            vsan_host_ids = {
-                str(getattr(host, "_moId", ""))
-                for cluster in clusters
-                if self._cluster_has_vsan_datastore(cluster)
-                for host in (getattr(cluster, "host", []) or [])
-            }
+            role_inheritance_issues = metrics.measure(
+                "permissions", self._safe_call, self._role_permission_inheritance_issues, content, context="vcenter.role_permission_inheritance",
+            )
+            self._emit_count("collecting_vsan", 0, len(clusters), 53)
+            with metrics.phase("vsan", len(clusters)):
+                vsan_inventory = self._collect_vsan_inventory(service_instance, clusters, vms)
+                self._vsan_policy_by_object_uuid = self._vsan_policy_index(vsan_inventory)
+                vsan_host_ids = {
+                    str(getattr(host, "_moId", ""))
+                    for cluster in clusters
+                    if self._cluster_has_vsan_datastore(cluster)
+                    for host in (getattr(cluster, "host", []) or [])
+                }
+            self._emit_count("collecting_vsan", len(clusters), len(clusters), 53)
             try:
-                distributed_portgroup_security = self._distributed_portgroup_security_by_host(distributed_portgroups)
+                distributed_portgroup_security = metrics.measure("portgroups", self._distributed_portgroup_security_by_host, distributed_portgroups)
             except Exception as exc:  # noqa: BLE001 - optional DVS enrichment must not abort the inspection
                 self._record_collection_warning("distributed_portgroup_security", exc)
                 distributed_portgroup_security = {}
             self._emit_progress(progress, "building_vcenter_summary", 54)
-            objects.append(
-                self._vcenter_object(
-                    content,
-                    [getattr(content, "rootFolder", None), *clusters, *hosts, *datastores, *vms],
-                    role_inheritance_issues=role_inheritance_issues,
-                )
-            )
-            self._emit_progress(progress, "building_cluster_objects", 55)
-            for cluster in clusters:
+            diagnostic_start = len(self._collection_diagnostics)
+            alarm_read = metrics.measure("alarms", self._read_active_alarm_rows, content)
+            alarm_details_partial = len(self._collection_diagnostics) > diagnostic_start
+            alarm_counts = Counter(entity_id for entity_id, _ in alarm_read.rows or [])
+            certificate_total = len(hosts) + 1
+            self._emit_count("collecting_certificates", 0, certificate_total, 54)
+            objects.append(metrics.measure(
+                "inventory", self._vcenter_object, content, alarm_read, role_inheritance_issues,
+                alarm_details_partial=alarm_details_partial, object_count=1,
+            ))
+            objects[-1]["properties"]["lifecycle_collection_date"] = collection_date
+            objects[-1]["properties"].update(dvs_details)
+            self._emit_count("collecting_certificates", 1, certificate_total, 54)
+            if getattr(about, "apiType", None) == "VirtualCenter":
+                appliance = metrics.measure("appliance", self._collect_appliance_checks, getattr(about, "version", None))
+                objects[-1]["properties"].update(appliance)
+            self._emit_count("building_cluster_objects", 0, len(clusters), 55)
+            for index, cluster in enumerate(clusters, start=1):
+                self._check_soap_session()
                 if self.cancel_requested():
-                    return {"objects": objects, "collection_status": "cancelled", "collection_warnings": self._collection_warnings}
+                    return result("cancelled")
                 try:
-                    objects.append(self._cluster_object(cluster, perf))
+                    objects.append(metrics.measure("cluster", self._cluster_object, cluster, perf, object_count=1))
                 except Exception as exc:  # noqa: BLE001 - one slow cluster must not abort the inspection.
                     self._record_collection_warning("cluster_object", exc)
                     objects.append(self._failed_inventory_object(cluster, "ClusterComputeResource"))
-            self._emit_progress(progress, "building_host_objects", 56)
-            for offset in range(0, len(hosts), 10):
+                self._emit_count("building_cluster_objects", index, len(clusters), 55)
+            self._emit_count("building_host_objects", 0, len(hosts), 56)
+            if hosts and "host_clock_offset_seconds" in self._check_paths:
+                query = maintenance_sdk.field(service_instance, "CurrentTime")
+                if callable(query):
+                    self._vcenter_clock = metrics.measure("host", maintenance_sdk.sample_clock, query)
+            if hosts and "host_unplanned_restart_count" in self._check_paths:
+                self._restarts = metrics.measure(
+                    "tasks_events", maintenance_sdk.recent_restart_evidence, content, hosts, vim, datetime.now(UTC),
+                )
+            nfs_mounts = standard_network.nfs_mounts_by_host(datastores) if "service_uplink_issue_count" in self._check_paths else {}
+            portgroups = self._portgroup_usage_index[1] if self._portgroup_usage_index else {}
+            vmkernel_consistency = metrics.measure(
+                "host", standard_network.vmkernel_consistency, clusters, portgroups,
+                self._effective_standard_nic_order, self._effective_distributed_uplink_order,
+                self._physical_nic_switch_bindings,
+            ) if "vmkernel_consistency_issue_count" in self._check_paths else {}
+            for index, host in enumerate(hosts, start=1):
+                self._check_soap_session()
                 if self.cancel_requested():
-                    return {"objects": objects, "collection_status": "cancelled", "collection_warnings": self._collection_warnings}
-                for host in hosts[offset:offset + 10]:
-                    if self.cancel_requested():
-                        return {"objects": objects, "collection_status": "cancelled", "collection_warnings": self._collection_warnings}
-                    try:
-                        host_object = self._host_object(
-                            host,
-                            perf,
-                        host_license_map.get(str(host._moId)),
-                        distributed_portgroup_security,
-                        distributed_portgroup_index,
-                        distributed_portgroups,
-                        )
-                        host_object.setdefault("properties", {})["vsan_enabled"] = str(getattr(host, "_moId", "")) in vsan_host_ids
-                        objects.append(host_object)
-                    except Exception as exc:
-                        host_name = str(getattr(host, "name", getattr(host, "_moId", "unknown")))
-                        self._record_collection_warning("host:" + host_name, exc)
-                        objects.append({"object_type": "HostSystem", "object_key": str(getattr(host, "_moId", host_name)),
-                                        "object_name": host_name, "properties": {"collection_status": "failed"}})
-            self._emit_progress(progress, "building_storage_objects", 57)
-            for datastore in datastores:
-                if self.cancel_requested():
-                    return {"objects": objects, "collection_status": "cancelled", "collection_warnings": self._collection_warnings}
+                    return result("cancelled")
                 try:
-                    objects.append(self._datastore_object(datastore, perf, vsan_inventory))
+                    host_object = metrics.measure(
+                        "host", self._host_object, host, perf, host_license_map.get(str(host._moId)),
+                        distributed_portgroup_security, distributed_portgroup_index, distributed_portgroups,
+                        nfs_mounts=nfs_mounts.get(str(host._moId), ()), object_count=1,
+                    )
+                    host_object["properties"].update(vmkernel_consistency.get(str(host._moId), {}))
+                    host_object["properties"]["vsan_enabled"] = str(getattr(host, "_moId", "")) in vsan_host_ids
+                    host_object["properties"]["lifecycle_collection_date"] = collection_date
+                    objects.append(host_object)
+                except Exception as exc:
+                    failed_host = self._failed_inventory_object(host, "HostSystem")
+                    self._record_collection_warning("host:" + failed_host["object_name"], exc)
+                    failed_host["properties"]["connection_state"] = self._host_connection_state(host)
+                    objects.append(failed_host)
+                self._emit_count("collecting_certificates", index + 1, certificate_total, 56)
+                self._emit_count("building_host_objects", index, len(hosts), 56)
+            self._emit_count("building_storage_objects", 0, len(datastores), 57)
+            for index, datastore in enumerate(datastores, start=1):
+                self._check_soap_session()
+                if self.cancel_requested():
+                    return result("cancelled")
+                try:
+                    alarm_count = self._observed_alarm_count(alarm_counts[str(datastore._moId)], alarm_read.unread_count)
+                    objects.append(metrics.measure(
+                        "storage", self._datastore_object, datastore, perf, vsan_inventory, alarm_count=alarm_count, object_count=1,
+                    ))
                 except Exception as exc:  # noqa: BLE001 - preserve coverage and mark this object unknown.
                     self._record_collection_warning("datastore_object", exc)
                     objects.append(self._failed_inventory_object(datastore, "Datastore"))
+                self._emit_count("building_storage_objects", index, len(datastores), 57)
             self._emit_progress(progress, "building_vm_objects", 58)
+            self._emit_count("building_vm_objects", 0, len(vms), 58)
+            self._power_off_events = metrics.measure(
+                "tasks_events", self._read_power_off_events, content, powered_off,
+                lambda: self._emit_progress(progress, "building_vm_objects", 58), object_count=len(powered_off),
+            )
+            self._vcenter_guest_addresses = metrics.measure("vm", self._read_vcenter_guest_addresses, content, about) if vms else set()
             vm_total = max(len(vms), 1)
             for index, vm in enumerate(vms, start=1):
                 if self.cancel_requested():
-                    return {"objects": objects, "collection_status": "cancelled", "collection_warnings": self._collection_warnings}
+                    return result("cancelled")
                 # An object count remains meaningful even when the integer percent
                 # has not changed. Emit after each completed object, too.
                 self._emit_progress(progress, f"building_vm_objects:{index - 1}/{len(vms)}", 58 + min(1, int((index - 1) * 2 / vm_total)))
                 try:
-                    objects.append(self._vm_object(vm, vim, perf, content))
+                    objects.append(metrics.measure("vm", self._vm_object, vm, vim, perf, content, object_count=1))
                 except Exception as exc:  # noqa: BLE001 - preserve the rest of a large VM inventory.
                     self._record_collection_warning("vm_object", exc)
                     objects.append(self._failed_inventory_object(vm, "VirtualMachine"))
                 self._emit_progress(progress, f"building_vm_objects:{index}/{len(vms)}", 58 + min(1, int(index * 2 / vm_total)))
-            return {"objects": objects, "collection_warnings": self._collection_warnings, "collection_diagnostics": self._collection_diagnostics, "collection_status": "degraded" if self._collection_warnings else "collected"}
+            self._check_soap_session()
+            return result("degraded" if self._collection_warnings else "collected")
         except SnapshotCancelledError:
-            return {"objects": objects, "collection_status": "cancelled", "collection_warnings": self._collection_warnings, "collection_diagnostics": self._collection_diagnostics}
+            return result("cancelled")
         finally:
             try:
+                if self._rest_policy_circuit is not None:
+                    reason, error_type = self._rest_policy_circuit
+                    self._collection_diagnostics.append({
+                        "context": "storage_policy.circuit", "status": "short_circuited", "reason": reason,
+                        "error_type": error_type, "skipped_vm_count": len(self._rest_policy_skipped),
+                    })
+                self._close_rest_connection()
+                if self._host_certificate_stop is not None:
+                    self._collection_diagnostics.append({
+                        "context": "host_certificate_probe", "status": "short_circuited",
+                        "reason": self._host_certificate_stop, "skipped_host_count": self._host_certificate_skipped,
+                    })
                 if snapshot is not None:
                     self._capture_property_snapshot_audit(snapshot, context, instance_uuid, snapshot_events, objects)
+                    metrics.data["property_snapshot"] = snapshot.counters
             finally:
                 try:
                     if snapshot is not None:
@@ -337,7 +533,33 @@ class PyVmomiCollector:
                     self._rest_policy_cache = {}
                     self._rest_policy_names = {}
                     self._service_instance = None
-                    Disconnect(connected_instance)
+                    if self._soap_recovery is not None:
+                        self._soap_recovery.detach()
+                        self._soap_recovery = None
+                    try:
+                        metrics.measure("connection", Disconnect, connected_instance)
+                    finally:
+                        metrics.detach_all()
+                        self._metrics = None
+                        self._progress = None
+                        self._permission_cache = None
+                        self._check_paths.clear()
+                        self._vcenter_clock = None
+                        self._restarts = {}
+                        self._portgroup_usage_index = None
+                        self._vm_power_states.clear()
+                        self._vm_template_states.clear()
+                        self._power_off_events.clear()
+
+    def _check_soap_session(self) -> None:
+        if self._soap_recovery is not None:
+            self._soap_recovery.check()
+
+    def _measure_collection(self, stage, fn, *args, object_count=0, **kwargs):
+        self._check_soap_session()
+        if self._metrics is None:
+            return fn(*args, **kwargs)
+        return self._metrics.measure(stage, fn, *args, object_count=object_count, **kwargs)
 
     def _capture_property_snapshot_audit(self, snapshot, context, instance_uuid, events, objects) -> None:
         observations = snapshot.observations
@@ -362,8 +584,12 @@ class PyVmomiCollector:
                 }
 
     def _emit_progress(self, progress: Callable[[str, int], None] | None, stage: str, percent: int) -> None:
+        self._check_soap_session()
         if progress:
             progress(stage, percent)
+
+    def _emit_count(self, stage: str, current: int, total: int, percent: int) -> None:
+        self._emit_progress(self._progress, f"{stage}:{current}/{total}", percent)
 
     def _failed_inventory_object(self, obj: Any, object_type: str) -> dict[str, Any]:
         object_key = str(self._safe_getattr(obj, "_moId", "unknown", f"{object_type}.moid") or "unknown")
@@ -401,7 +627,7 @@ class PyVmomiCollector:
 
     def _record_collection_warning(self, context: str, exc: Exception) -> None:
         from vstacklens.collection.diagnostics import exception_details
-        details = exception_details(exc, secrets=(self.username, self.password, self._rest_session_id or ""), context=context)
+        details = exception_details(exc, secrets=(self.password, self._rest_session_id or ""), context=context)
         self._collection_diagnostics.append(details)
         warning = {
             "context": self._safe_warning_context(context),
@@ -424,12 +650,80 @@ class PyVmomiCollector:
             httpConnectionTimeout=self.timeout,
         )
 
+    def _connect_with_retry(self, metrics, smart_connect, ssl_context):
+        from vstacklens.collection.property_snapshot import SnapshotCancelledError
+        from vstacklens.collection.soap_read_recovery import transient_error, wait_for_retry
+
+        attempt = 0
+        while True:
+            if self.cancel_requested():
+                raise SnapshotCancelledError("连接读取已取消")
+            try:
+                return self._smart_connect(smart_connect, ssl_context)
+            except Exception as exc:
+                if not transient_error(exc) or attempt >= self.retry_attempts:
+                    raise
+                attempt += 1
+                wait_for_retry(attempt, self.cancel_requested)
+                metrics.count("object_count")
+                metrics.data["soap_retries"] += 1
+
+    def _renew_soap_session(self, raw_stub, ssl_context, expected_uuid) -> None:
+        from pyVim.connect import Connect, Disconnect, GetSi, SetSi
+
+        def renew():
+            previous = GetSi()
+            replacement = Connect(
+                host=self.host, user=self.username, pwd=self.password, port=self.port,
+                version=raw_stub.version, sslContext=ssl_context, httpConnectionTimeout=self.timeout,
+            )
+            usable = False
+            try:
+                renewed = replacement._stub
+                if self._metrics is not None:
+                    self._metrics.attach(renewed)
+                content = replacement.RetrieveContent()
+                about = getattr(content, "about", None)
+                uuid = str(getattr(about, "instanceUuid", "") or "")
+                if not expected_uuid or uuid != expected_uuid or renewed.version != raw_stub.version or not renewed.cookie:
+                    raise RuntimeError("重新登录后的 vCenter 身份或会话无法验证")
+                if self.identity_validator:
+                    self.identity_validator(uuid)
+                raw_stub.DropConnections()
+                raw_stub.SetSessionId(renewed.GetSessionId())
+                raw_stub.cookie = renewed.cookie
+                usable = True
+            finally:
+                try:
+                    if usable:
+                        renewed.DropConnections()
+                    else:
+                        Disconnect(replacement)
+                finally:
+                    if GetSi() is None or GetSi() is replacement:
+                        SetSi(previous)
+
+        self._measure_collection("connection", renew, object_count=1)
+
     def _collect_view(self, content: Any, vim_type: Any, mapper: Any) -> list[dict[str, Any]]:
-        view = content.viewManager.CreateContainerView(content.rootFolder, [vim_type], True)
-        try:
-            return [mapper(obj) for obj in view.view]
-        finally:
-            view.Destroy()
+        from pyVmomi import vim
+
+        recovery = self._soap_recovery
+        while True:
+            view = content.viewManager.CreateContainerView(content.rootFolder, [vim_type], True)
+            generation = recovery.generation if recovery is not None else 0
+            try:
+                return [mapper(obj) for obj in view.view]
+            except vim.fault.NotAuthenticated:
+                if recovery is None or recovery.generation == generation:
+                    raise
+            finally:
+                if recovery is None or recovery.generation == generation:
+                    try:
+                        view.Destroy()
+                    except vim.fault.NotAuthenticated:
+                        if recovery is None:
+                            raise
 
     def _collect_distributed_portgroups(self, content: Any, vim: Any) -> list[Any]:
         dvs_namespace = getattr(vim, "dvs", None)
@@ -544,42 +838,63 @@ class PyVmomiCollector:
     def _vcenter_object(
         self,
         content: Any,
-        alarm_entities: list[Any] | None = None,
+        alarm_read: _AlarmRead,
         role_inheritance_issues: list[dict[str, str]] | None = None,
+        *,
+        alarm_details_partial: bool = False,
     ) -> dict[str, Any]:
-        about = content.about
-        admin_principals = self._vcenter_admin_principals(content)
-        task_backlog = self._task_backlog_items(content)
-        entities = alarm_entities or [getattr(content, "rootFolder", None)]
-        alarm_warning_start = len(self._collection_warnings)
-        red_alarm_count = self._global_red_alarm_count(entities)
-        active_red_alarms = self._global_red_alarm_details(entities)
-        alarm_warnings = self._collection_warnings[alarm_warning_start:]
+        about = self._safe_getattr(content, "about", context="vcenter.about")
+        admin_principals = self._measure_collection(
+            "permissions", self._safe_call, self._vcenter_admin_principals, content, context="vcenter.admin_principals",
+        )
+        task_backlog, task_backlog_unread_count = self._measure_collection(
+            "tasks_events", self._safe_call, self._task_backlog, content, default=(None, None), context="vcenter.recent_tasks",
+        )
+        active_red_alarms = active_yellow_alarms = None
+        if alarm_read.rows is not None:
+            active_red_alarms = [detail for _, detail in alarm_read.rows if detail["status"] == "红色"]
+            active_yellow_alarms = [detail for _, detail in alarm_read.rows if detail["status"] == "黄色"]
+        alarm_status = "unavailable" if alarm_read.rows is None else (
+            "partial" if alarm_read.unread_count or alarm_details_partial else "collected"
+        )
+        self._vcenter_certificate_info = {}
+        certificate_days = self._measure_collection(
+            "certificates", self._safe_call, self._certificate_days_remaining, context="vcenter.certificate", object_count=1,
+        )
+        certificate = self._vcenter_certificate_info or {}
+        license_info = self._measure_collection(
+            "license", self._safe_call, self._vcenter_license_fields, content, default={}, context="vcenter.license", object_count=1,
+        )
         return {
             "object_type": "vCenter",
-            "object_key": getattr(about, "instanceUuid", self.host),
+            "object_key": self._safe_getattr(about, "instanceUuid", context="vcenter.instanceUuid") or self.host,
             "object_name": self.host,
             "object_path": self.host,
             "properties": {
                 "asset_location": "vCenter 根对象",
                 "connected": True,
-                "version": getattr(about, "version", None),
-                "build": getattr(about, "build", None),
+                "version": self._safe_getattr(about, "version", context="vcenter.version"),
+                "build": self._safe_getattr(about, "build", context="vcenter.build"),
                 "build_current": None,
-                "red_alarm_count": red_alarm_count,
+                "red_alarm_count": self._observed_alarm_count(len(active_red_alarms or []), alarm_read.unread_count),
                 "active_red_alarms": active_red_alarms,
-                "alarm_detail_collection_status": self._alarm_collection_status(
-                    red_alarm_count,
-                    active_red_alarms,
-                    alarm_warnings,
-                ),
+                "yellow_alarm_count": self._observed_alarm_count(len(active_yellow_alarms or []), alarm_read.unread_count),
+                "active_yellow_alarms": active_yellow_alarms,
+                "alarm_unread_count": alarm_read.unread_count,
+                "alarm_detail_collection_status": alarm_status,
                 "collection_warnings": self._collection_warnings,
-                "certificate_days_remaining": self._certificate_days_remaining(),
-                **self._vcenter_license_fields(content),
+                "certificate_days_remaining": certificate_days,
+                "certificate_not_after": certificate.get('not_after'),
+                "certificate_subject": certificate.get('subject'),
+                "certificate_issuer": certificate.get('issuer'),
+                "certificate_not_before": certificate.get('not_before'),
+                "certificate_san": certificate.get('san'),
+                **license_info,
                 "vcenter_admin_account_count": None if admin_principals is None else len(admin_principals),
                 "vcenter_admin_principals": admin_principals,
                 "task_backlog_count": None if task_backlog is None else len(task_backlog),
                 "task_backlog_items": task_backlog,
+                "task_backlog_unread_count": task_backlog_unread_count,
                 "role_permission_inheritance_issue_count": None
                 if role_inheritance_issues is None
                 else len(role_inheritance_issues),
@@ -593,26 +908,48 @@ class PyVmomiCollector:
         config = self._safe_getattr(cluster, "configurationEx", None, f"cluster[{cluster_name}].configurationEx")
         das = getattr(config, "dasConfig", None) if config else None
         drs = getattr(config, "drsConfig", None) if config else None
-        hosts = self._safe_sequence(self._safe_getattr(cluster, "host", None, f"cluster[{cluster_name}].host"), f"cluster[{cluster_name}].host") or []
-        host_count = len(hosts)
-        vmotion_enabled_host_count = self._cluster_vmotion_enabled_host_count(hosts)
-        missing_vmotion_hosts = self._missing_vmotion_hosts(hosts)
+        host_context = f"cluster[{cluster_name}].host"
+        hosts = self._safe_sequence(self._safe_getattr(cluster, "host", context=host_context), host_context)
+        host_count = None if hosts is None else len(hosts)
+        vmotion_enabled_host_count = self._cluster_vmotion_enabled_host_count(hosts or [])
+        missing_vmotion_hosts = self._missing_vmotion_hosts(hosts or [])
         cluster_vmotion_missing_host_count = (
             None
             if vmotion_enabled_host_count is None or host_count == 0
             else max(0, host_count - vmotion_enabled_host_count)
         )
-        evc_mode = self._cluster_evc_mode(cluster, config)
-        versions: set[str] = set()
-        for host in hosts:
-            host_name = str(self._safe_getattr(host, "name", self._safe_getattr(host, "_moId", "unknown")))
-            host_config = self._safe_getattr(host, "config", None, f"host[{host_name}].config.product")
-            product = self._safe_getattr(host_config, "product", None, f"host[{host_name}].product") if host_config else None
-            version = self._safe_getattr(product, "version", None, f"host[{host_name}].product.version") if product else None
-            if version:
-                versions.add(str(version))
+        cluster_summary = self._safe_getattr(cluster, "summary", context=f"cluster[{cluster_name}].summary")
+        evc_mode = self._cluster_evc_mode(cluster_summary, config)
+        versions = []
+        evc_mismatches = []
+        for host in hosts or []:
+            host_name = self._entity_name(host)
+            product = maintenance_sdk.field(maintenance_sdk.field(host, "config"), "product")
+            version = maintenance_sdk.field(product, "version")
+            build = maintenance_sdk.field(product, "build")
+            if version or build:
+                versions.append({"host": host_name, "version": version, "build": build})
+            if evc_mode and self._host_connection_state(host) == "connected":
+                effective = maintenance_sdk.field(maintenance_sdk.field(host, "summary"), "currentEVCModeKey")
+                if effective and effective != evc_mode:
+                    evc_mismatches.append({"host": host_name, "mode": effective})
+        distinct = max((len({row[field] for row in versions if row[field]}) for field in ("version", "build")), default=0)
+        version_count = distinct if distinct > 1 or (host_count and len(versions) == host_count) else None
         host_cpu_models = self._host_cpu_models(hosts)
         host_memory_capacity_gb_values = self._host_memory_capacity_gb_values(hosts)
+        maintenance_hosts = self._maintenance_hosts(hosts)
+        disabled_drs_rules = self._drs_disabled_rules(config)
+        checks = {}
+        if self._check_paths & {"ha_heartbeat_observed_count", "ha_vmcp_issue_count"}:
+            shared_types = maintenance_sdk.shared_datastore_types(maintenance_sdk.field(cluster, "datastore"))
+            checks.update(maintenance_sdk.ha_storage_checks(
+                cluster, das, shared_types, read_heartbeat="ha_heartbeat_observed_count" in self._check_paths,
+            ))
+        if "drs_placement_issue_count" in self._check_paths and getattr(drs, "enabled", None) is True:
+            from pyVmomi import vim
+
+            drs_issues = maintenance_sdk.drs_placement(config, vim)
+            checks.update(drs_placement_issue_count=None if drs_issues is None else len(drs_issues), drs_placement_issues=drs_issues)
         return {
             "object_type": "ClusterComputeResource",
             "object_key": cluster_key,
@@ -620,31 +957,115 @@ class PyVmomiCollector:
             "object_path": self._inventory_path(cluster),
             "properties": {
                 "asset_location": self._asset_location(cluster, self.host),
-                "ha_enabled": bool(getattr(das, "enabled", False)),
-                "admission_control_enabled": bool(getattr(das, "admissionControlEnabled", False)),
-                "drs_enabled": bool(getattr(drs, "enabled", False)),
-                "drs_behavior": str(getattr(drs, "defaultVmBehavior", "")),
-                "host_version_distinct_count": len({v for v in versions if v}),
+                "ha_enabled": getattr(das, "enabled", None),
+                "admission_control_enabled": getattr(das, "admissionControlEnabled", None),
+                "drs_enabled": getattr(drs, "enabled", None),
+                "drs_behavior": getattr(drs, "defaultVmBehavior", None),
+                "host_version_distinct_count": version_count,
+                "host_version_builds": versions,
                 "cluster_cpu_usage_avg": perf.metric(cluster, "cluster_cpu_usage_avg") if perf else None,
-                "evc_enabled": None if config is None else bool(evc_mode),
+                "evc_enabled": True if evc_mode else (False if cluster_summary is not None else None),
                 "evc_mode": evc_mode,
+                "evc_host_mode_mismatch": bool(evc_mismatches),
+                "evc_host_mode_mismatches": evc_mismatches,
                 "host_cpu_models": host_cpu_models,
                 "host_cpu_model_distinct_count": None if host_cpu_models is None else len(host_cpu_models),
                 "host_memory_capacity_gb_values": host_memory_capacity_gb_values,
                 "host_memory_capacity_skew_ratio": self._skew_ratio(host_memory_capacity_gb_values),
-                "drs_disabled_rule_count": self._drs_disabled_rule_count(config),
-                "drs_disabled_rules": self._drs_disabled_rules(config),
+                "drs_disabled_rule_count": None if disabled_drs_rules is None else len(disabled_drs_rules),
+                "drs_disabled_rules": disabled_drs_rules,
                 "ha_heartbeat_datastore_count": self._ha_heartbeat_datastore_count(das),
                 "heartbeat_datastore_names": self._ha_heartbeat_datastore_names(das),
                 "ha_isolation_response": self._ha_isolation_response(das),
-                "maintenance_host_count": self._maintenance_host_count(hosts),
-                "maintenance_hosts": self._maintenance_hosts(hosts),
+                "maintenance_host_count": None if maintenance_hosts is None else len(maintenance_hosts),
+                "maintenance_hosts": maintenance_hosts,
                 "host_count": host_count,
+                "cluster_config_issues": self._configuration_issues(cluster),
+                "_desktop_enrichment_fields": ["cluster_config_issues"],
                 "vmotion_enabled_host_count": vmotion_enabled_host_count,
                 "cluster_vmotion_missing_host_count": cluster_vmotion_missing_host_count,
                 "missing_vmotion_hosts": missing_vmotion_hosts,
+                **checks,
             },
         }
+
+    @staticmethod
+    def _configuration_issues(entity):
+        """Keep native hints separate from rule results and customer findings."""
+        try:
+            issues = getattr(entity, "configIssue", None)
+        except Exception:
+            return None
+        if issues is None:
+            return None
+        rows = []
+        for issue in issues:
+            try:
+                kind = getattr(issue, "eventTypeId", None) or type(issue).__name__
+                message = getattr(issue, "fullFormattedMessage", None) or getattr(issue, "message", None)
+                rows.append({"type": str(kind), "message": str(message) if message else None})
+            except Exception:
+                continue
+        return rows
+
+    @staticmethod
+    def _host_identity_fields(host):
+        """Same SDK identity sources as pci_collector; no secondary remote probe."""
+        from datetime import datetime, timezone
+        def get(obj, *names):
+            try:
+                for name in names:
+                    obj = getattr(obj, name, None)
+                return obj if obj != "" else None
+            except Exception:
+                return None
+        hardware = get(host, "hardware")
+        system_info = get(hardware, "systemInfo")
+        summary = get(host, "summary")
+        summary_hardware = get(summary, "hardware")
+        runtime = get(host, "runtime")
+        product = get(host, "config", "product")
+        serial = get(system_info, "serialNumber")
+        if not serial:
+            for item in get(system_info, "otherIdentifyingInfo") or []:
+                if str(get(item, "identifierType", "key") or "").lower() in {"servicetag", "serialnumbertag"}:
+                    serial = get(item, "identifierValue")
+                    if serial:
+                        break
+        boot = get(runtime, "bootTime")
+        if isinstance(boot, datetime):
+            boot = (boot if boot.tzinfo else boot.replace(tzinfo=timezone.utc)).isoformat()
+        elif boot is not None:
+            try:
+                parsed = datetime.fromisoformat(str(boot).replace("Z", "+00:00"))
+                boot = (parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)).isoformat()
+            except (TypeError, ValueError):
+                boot = None
+        parent = get(host, "parent")
+        is_cluster = parent is not None and type(parent).__name__.endswith("ClusterComputeResource")
+        return {
+            "esxi_version": get(product, "version"),
+            "esxi_build": get(product, "build"),
+            "esxi_full_name": get(product, "fullName"),
+            "host_vendor": get(summary_hardware, "vendor"),
+            "host_model": get(summary_hardware, "model"),
+            "host_serial_number": serial,
+            "host_bios_version": get(hardware, "biosInfo", "biosVersion"),
+            "host_cpu_model": get(summary_hardware, "cpuModel"),
+            **{"host_cpu_" + name: get(summary_hardware, attr)
+               for name, attr in (("packages", "numCpuPkgs"), ("cores", "numCpuCores"),
+                                  ("threads", "numCpuThreads"), ("mhz", "cpuMhz"))},
+            "host_memory_bytes": get(summary_hardware, "memorySize"),
+            "host_boot_time": boot,
+            "host_uptime_seconds": get(summary, "quickStats", "uptime"),
+            "host_in_maintenance_mode": get(runtime, "inMaintenanceMode"),
+            "host_cluster_name": get(parent, "name") if is_cluster else None,
+        }
+
+    def _host_connection_state(self, host: Any) -> str | None:
+        runtime = self._safe_getattr(host, "runtime", context="host.runtime")
+        state = self._safe_getattr(runtime, "connectionState", context="host.connectionState")
+        return str(state) if state else None
 
     def _host_object(
         self,
@@ -654,28 +1075,53 @@ class PyVmomiCollector:
         distributed_portgroup_security_issues: dict[str, list[dict[str, Any]]] | None = None,
         distributed_portgroup_index: dict[tuple[str, str], dict[str, str]] | None = None,
         distributed_portgroups: list[Any] | None = None,
+        *,
+        nfs_mounts=(),
     ) -> dict[str, Any]:
-        services = getattr(getattr(host, "config", None), "service", None)
-        service_list = getattr(services, "service", []) if services else []
-        ssh_running = any(getattr(service, "key", "") == "TSM-SSH" and bool(getattr(service, "running", False)) for service in service_list)
+        config = self._safe_getattr(host, "config", context="host.config")
+        services = getattr(config, "service", None)
+        ssh_running = self._service_running(services, "TSM-SSH")
         esxi_shell_running = self._service_running(services, "TSM")
-        ntp_info = getattr(getattr(host, "config", None), "dateTimeInfo", None)
-        ntp_config = getattr(ntp_info, "ntpConfig", None) if ntp_info else None
-        ntp_servers = getattr(ntp_config, "server", []) if ntp_config else []
-        physical_nic_details = self._physical_nic_details(host, distributed_portgroups)
+        ntp_info = getattr(config, "dateTimeInfo", None)
+        ntp_config = getattr(ntp_info, "ntpConfig", None)
+        ntp_servers = getattr(ntp_config, "server", None)
+        network = getattr(config, "network", None)
+        switch_bindings = self._physical_nic_switch_bindings(network)
+        physical_nic_details = self._physical_nic_details(host, distributed_portgroups, switch_bindings=switch_bindings)
         pnic_down_count, pnic_degraded_count = self._physical_nic_issue_counts_from_details(physical_nic_details)
+        uplink_down = standard_network.uplink_link_health(physical_nic_details, switch_bindings)
         physical_nic_link_issue_count = self._sum_optional_counts(pnic_down_count, pnic_degraded_count)
         nic_detail = self._physical_nic_issue_detail_from_details(physical_nic_details)
+        if physical_nic_link_issue_count is None and nic_detail:
+            physical_nic_link_issue_count = len(nic_detail)
         storage_path_detail = self._storage_path_dead_detail(host)
         vmkernel_adapters = self._vmkernel_adapters(host, distributed_portgroup_index)
         vsan_vmk_adapters = self._vsan_vmk_adapters(host, distributed_portgroup_index)
-        certificate_info = self._host_certificate_info(host)
-        log_core_dump = self._host_log_core_dump_config(host)
+        certificate_info = self._measure_collection("certificates", self._host_certificate_info, host, object_count=1)
+        options = self._host_advanced_options(host)
+        syslog_targets = self._syslog_targets(options)
+        log_core_dump = self._host_log_core_dump_config(host, options, syslog_targets)
         license_info = license_info or self._host_license_from_config(host)
         portgroup_security_issues = self._portgroup_security_issues(host, distributed_portgroup_security_issues)
-        hardware_health_issues = self._host_hardware_health_issues(host)
+        connection_state = self._host_connection_state(host)
+        hardware_source = HARDWARE_HEALTH_COLLECTOR_SOURCE
+        checks = self._host_maintenance_checks(host, config) if connection_state == "connected" else {}
+        if connection_state == "connected" and "service_uplink_issue_count" in self._check_paths:
+            checks.update(standard_network.service_uplink_checks(host, config, nfs_mounts, switch_bindings))
+        if _HARDWARE_STATUS_PATH in self._check_paths:
+            health = maintenance_sdk.field(maintenance_sdk.field(host, "runtime"), "healthSystemRuntime") if connection_state == "connected" else None
+            observation = maintenance_sdk.hardware_health(health, self._sensor_health_status)
+            hardware_health_issues = observation.issues
+            checks.update(
+                host_hardware_unread_components=observation.unread_components,
+                host_hardware_storage_unreported=observation.storage_unreported,
+            )
+            hardware_source += ", " + _HARDWARE_STATUS_PATH
+        else:
+            hardware_health_issues = self._host_hardware_health_issues(host)
         power_policy = self._host_power_policy(host)
         resource_allocation = self._host_resource_allocation(host)
+        identity_fields = self._host_identity_fields(host)
         return {
             "object_type": "HostSystem",
             "object_key": str(host._moId),
@@ -683,15 +1129,18 @@ class PyVmomiCollector:
             "object_path": self._inventory_path(host),
             "properties": {
                 "asset_location": self._host_location(host),
-                "connection_state": str(getattr(getattr(host, "runtime", None), "connectionState", "")),
+                **identity_fields,
+                "_desktop_enrichment_fields": [*identity_fields, "host_config_issues"],
+                "host_config_issues": self._configuration_issues(host),
+                "connection_state": connection_state,
                 "ssh_running": ssh_running,
-                "ntp_server_count": len(ntp_servers),
-                "lockdown_mode": self._normalize_lockdown_mode(getattr(getattr(host, "config", None), "lockdownMode", None)),
+                "ntp_server_count": None if ntp_servers is None else len(ntp_servers),
+                "lockdown_mode": self._normalize_lockdown_mode(getattr(config, "lockdownMode", None)),
                 "cpu_usage_avg": perf.metric(host, "cpu_usage_avg") if perf else None,
                 "memory_usage_avg": perf.metric(host, "memory_usage_avg") if perf else None,
                 "esxi_shell_running": esxi_shell_running,
-                "syslog_configured": self._syslog_configured(host),
-                "syslog_targets": self._syslog_targets(host),
+                "syslog_configured": None if syslog_targets is None else bool(syslog_targets),
+                "syslog_targets": syslog_targets,
                 "firewall_default_incoming_blocked": self._firewall_default_incoming_blocked(host),
                 "host_log_core_dump_configured": log_core_dump.get("configured"),
                 "host_log_core_dump_detail": log_core_dump.get("detail"),
@@ -700,7 +1149,11 @@ class PyVmomiCollector:
                 "pnic_error_count": perf.metric(host, "pnic_error_count") if perf else None,
                 "pnic_error_detail": perf.metric_detail(host, "pnic_error_count") if perf else [],
                 "physical_nic_link_issue_count": physical_nic_link_issue_count,
-                "storage_path_dead_count": self._storage_path_dead_count(host),
+                "physical_nic_uplink_down": uplink_down,
+                "physical_nic_link_p2": any(row["redundancy_lost"] for row in uplink_down)
+                or any(row["status"] == "degraded" for row in nic_detail),
+                "storage_path_dead_count": None if storage_path_detail is None else len(storage_path_detail),
+                "host_storage_paths_all_down": any(row["all_paths_down"] for row in storage_path_detail or ()),
                 "affected_nics": [item["device"] for item in nic_detail],
                 "link_speed_detail": nic_detail,
                 "physical_nic_details": physical_nic_details,
@@ -755,24 +1208,44 @@ class PyVmomiCollector:
                 "host_memory_allocation_ratio": resource_allocation.get("memory_allocation_ratio"),
                 "host_resource_overcommit": resource_allocation.get("resource_overcommit"),
                 "portgroup_security_collector_source": PORTGROUP_SECURITY_COLLECTOR_SOURCE,
-                "hardware_health_collector_source": HARDWARE_HEALTH_COLLECTOR_SOURCE,
+                "hardware_health_collector_source": hardware_source,
+                **checks,
                 "power_policy_collector_source": POWER_POLICY_COLLECTOR_SOURCE,
                 "host_resource_collector_source": HOST_RESOURCE_COLLECTOR_SOURCE,
+                "host_resource_allocation_scope": HOST_RESOURCE_ALLOCATION_SCOPE,
             },
         }
+
+    def _host_maintenance_checks(self, host, config):
+        checks = {}
+        if self._check_paths & {_NTP_SERVICE_PATH, "host_dns_server_count"}:
+            checks.update(maintenance_sdk.host_time_dns(config))
+        if "host_clock_offset_seconds" in self._check_paths:
+            checks["host_clock_offset_seconds"] = maintenance_sdk.host_clock_offset(host, self._vcenter_clock)
+        if "host_unplanned_restart_count" in self._check_paths:
+            observation = self._restarts.get(str(host._moId))
+            if observation is not None:
+                checks.update(observation, host_unplanned_restart=observation["host_unplanned_restart_count"] > 0)
+        return checks
 
     def _datastore_object(
         self,
         datastore: Any,
         perf: "_PerformanceSampler | None" = None,
         vsan_inventory: dict[str, Any] | None = None,
+        *,
+        alarm_count: int | None = None,
     ) -> dict[str, Any]:
         summary = datastore.summary
-        capacity = getattr(summary, "capacity", 0) or 0
-        free = getattr(summary, "freeSpace", 0) or 0
+        capacity = getattr(summary, "capacity", None)
+        free = getattr(summary, "freeSpace", None)
         uncommitted = getattr(summary, "uncommitted", None)
-        used_percent = round(((capacity - free) / capacity) * 100, 2) if capacity else 0
-        free_percent = round((free / capacity) * 100, 2) if capacity else 0
+        has_usage = bool(capacity) and free is not None
+        used_percent = round(((capacity - free) / capacity) * 100, 2) if has_usage else None
+        free_percent = round((free / capacity) * 100, 2) if has_usage else None
+        mounts = self._datastore_mounts(datastore)
+        attached_host_count = None if mounts is None else len(mounts)
+        latency = self._safe_call(self._datastore_latency, datastore, summary, mounts, perf, default={}, context="datastore.latency")
         path_counts = self._datastore_path_state_counts(datastore)
         filesystem_type, filesystem_version = self._datastore_filesystem(datastore)
         host_names = self._datastore_host_names(datastore)
@@ -780,8 +1253,10 @@ class PyVmomiCollector:
         datastore_type = str(getattr(summary, "type", "") or filesystem_type or "")
         datastore_is_vsan = self._datastore_is_vsan(datastore, datastore_type)
         datastore_is_local = self._datastore_is_local(datastore, datastore_type)
-        datastore_cross_cluster_shared = self._datastore_cross_cluster_shared(datastore, datastore_type, cluster_names)
-        vsan_capacity_issue = bool(datastore_is_vsan and capacity and used_percent >= VSAN_DATASTORE_USED_WARNING_PERCENT)
+        datastore_cross_cluster_shared = self._datastore_cross_cluster_shared(datastore, datastore_type, cluster_names) if mounts is not None else None
+        vsan_capacity_issue = None if used_percent is None or datastore_is_vsan is None else (
+            datastore_is_vsan and used_percent >= VSAN_DATASTORE_USED_WARNING_PERCENT
+        )
         vsan_info = self._vsan_datastore_info(
             datastore_is_vsan,
             cluster_names,
@@ -799,16 +1274,21 @@ class PyVmomiCollector:
             "properties": {
                 "asset_location": self._datastore_location(datastore),
                 "used_percent": used_percent,
-                "accessible": bool(getattr(summary, "accessible", False)),
+                "accessible": getattr(summary, "accessible", None),
                 "free_percent": free_percent,
-                "latency_avg_ms": perf.metric(datastore, "latency_avg_ms") if perf else None,
-                "alarm_count": self._triggered_alarm_count(datastore),
-                "attached_host_count": len(self._safe_sequence(self._safe_getattr(datastore, "host", [], context="datastore.host"), context="datastore.host") or []),
-                "datastore_multipath_applicable": self._datastore_multipath_applicable(datastore, path_counts),
+                "latency_avg_ms": None,
+                "latency_host_name": None,
+                "latency_operation": None,
+                **latency,
+                "alarm_count": alarm_count,
+                "attached_host_count": attached_host_count,
+                "datastore_multipath_applicable": self._datastore_multipath_applicable(datastore_type, attached_host_count),
                 "datastore_multipath_issue_count": None if path_counts is None else path_counts["issue_count"],
                 "datastore_active_path_count": None if path_counts is None else path_counts["active_count"],
                 "datastore_total_path_count": None if path_counts is None else path_counts["total_count"],
                 "datastore_path_issue_detail": [] if path_counts is None else path_counts["issue_detail"],
+                "datastore_paths_all_down": path_counts is not None and path_counts["all_paths_down"],
+                "datastore_paths_degraded": path_counts is not None and path_counts["issue_count"] > 0,
                 "thin_provisioning_overcommit_ratio": self._thin_overcommit_ratio(capacity, free, uncommitted),
                 "datastore_filesystem_type": filesystem_type,
                 "datastore_filesystem_version": filesystem_version,
@@ -816,13 +1296,13 @@ class PyVmomiCollector:
                 "datastore_type": datastore_type or None,
                 "datastore_capacity_gb": self._bytes_to_gb(capacity),
                 "datastore_free_gb": self._bytes_to_gb(free),
-                "datastore_used_gb": self._bytes_to_gb(capacity - free) if capacity else None,
+                "datastore_used_gb": self._bytes_to_gb(capacity - free) if has_usage else None,
                 "datastore_is_vsan": datastore_is_vsan,
                 "datastore_is_local": datastore_is_local,
-                "datastore_host_names": host_names,
-                "datastore_host_count": len(host_names),
-                "datastore_cluster_names": cluster_names,
-                "datastore_cluster_count": len(cluster_names),
+                "datastore_host_names": host_names if mounts is not None else None,
+                "datastore_host_count": len(host_names) if mounts is not None else None,
+                "datastore_cluster_names": cluster_names if mounts is not None else None,
+                "datastore_cluster_count": len(cluster_names) if mounts is not None else None,
                 "datastore_cross_cluster_shared": datastore_cross_cluster_shared,
                 "vsan_used_percent": vsan_info.get("vsan_used_percent"),
                 "vsan_free_gb": vsan_info.get("vsan_free_gb"),
@@ -850,7 +1330,8 @@ class PyVmomiCollector:
                  "vsan_policy_compliant_count": vsan_info.get("vsan_policy_compliant_count"),
                  "vsan_policy_unknown_count": vsan_info.get("vsan_policy_unknown_count"),
                  "storage_policy_summary": vsan_info.get("storage_policy_summary"),
-                 "vsan_issue_count": vsan_info.get("vsan_issue_count"),
+                "vsan_issue_count": vsan_info.get("vsan_issue_count"),
+                "vsan_standard_health": vsan_info.get("vsan_standard_health"),
                 "vsan_health_issues": vsan_info.get("vsan_health_issues"),
                 "vsan_disk_health_issues": vsan_info.get("vsan_disk_health_issues"),
                 "vsan_object_health_issues": vsan_info.get("vsan_object_health_issues"),
@@ -861,16 +1342,13 @@ class PyVmomiCollector:
             },
         }
 
-    def _vm_vmdk_inventory(self, vm: Any, vim: Any) -> list[dict[str, Any]] | None:
+    def _vm_vmdk_inventory(self, vm: Any, vim: Any, compliance=None) -> list[dict[str, Any]] | None:
         devices = self._vm_devices(vm)
         if devices is None:
             return None
         virtual_disks = [device for device in devices if isinstance(device, vim.vm.device.VirtualDisk)]
-        is_vsan_vm = any(
-            str(getattr(getattr(getattr(device, "backing", None), "datastore", None), "summary", None) and getattr(getattr(getattr(device, "backing", None), "datastore", None).summary, "type", "") or "").casefold() == "vsan"
-            for device in virtual_disks
-        )
-        compliance = self._rest_storage_policy_compliance(vm) if is_vsan_vm else {"collection_status": "not_applicable", "disks": {}}
+        if compliance is None:
+            compliance = self._rest_storage_policy_compliance(vm)
         disks = compliance.get("disks") if isinstance(compliance, dict) else {}
         result: list[dict[str, Any]] = []
         for device in virtual_disks:
@@ -909,54 +1387,267 @@ class PyVmomiCollector:
         key = str(policy_id)
         if key in self._rest_policy_names:
             return self._rest_policy_names[key]
+        if not self._rest_policy_catalog_loaded and self._rest_policy_circuit is None and self._service_instance is not None:
+            self._rest_policy_catalog_loaded = True
+            try:
+                payload = self._measure_collection("storage_policy", self._rest_get_json, "/api/vcenter/storage/policies")
+                for item in payload if isinstance(payload, list) else []:
+                    if isinstance(item, dict) and item.get("policy"):
+                        identifier = str(item["policy"])
+                        self._rest_policy_names[identifier] = str(item.get("name") or identifier)
+            except Exception as exc:  # noqa: BLE001 - ID remains useful if optional lookup is unavailable
+                if self._rest_policy_circuit is None:
+                    self._record_collection_warning("storage_policy_names", exc)
+        return self._rest_policy_names.setdefault(key, key)
+
+    def _vm_on_vsan(self, vm: Any) -> bool | None:
+        datastores = self._safe_sequence(self._safe_getattr(vm, "datastore"), "storage_policy.vm_datastore")
+        if datastores is None:
+            return None
+        complete = True
+        for datastore in datastores:
+            summary = self._safe_getattr(datastore, "summary", context="storage_policy.datastore.summary")
+            kind = self._safe_getattr(summary, "type", context="storage_policy.datastore.type")
+            if kind and str(kind).casefold() == "vsan":
+                return True
+            if not kind:
+                complete = False
+        return False if complete else None
+
+    @staticmethod
+    def _policy_path(vm_id: str) -> str:
+        return f"/api/vcenter/vm/{urllib.parse.quote(vm_id, safe='')}/storage/policy/compliance"
+
+    @staticmethod
+    def _missing_policy() -> dict[str, Any]:
+        return {
+            "collection_status": "not_collected", "overall_compliance": None,
+            "vm_home": None, "disks": None, "source": _REST_POLICY_SOURCE,
+        }
+
+    def _remember_rest_policy(self, vm_id: str, payload=None, error=None) -> dict[str, Any]:
+        normalized = self._missing_policy()
         try:
-            payload = self._rest_get_json("/api/vcenter/storage/policies")
-            for item in payload if isinstance(payload, list) else []:
-                if str(item.get("policy")) == key:
-                    name = str(item.get("name") or "") or key
-                    self._rest_policy_names[key] = name
-                    return name
-        except Exception as exc:  # noqa: BLE001 - ID remains useful if optional lookup is unavailable
-            self._record_collection_warning("storage_policy_names", exc)
-        self._rest_policy_names[key] = key
-        return key
+            if error is not None:
+                raise error
+            if isinstance(payload, dict):
+                normalized.update(
+                    collection_status="collected", overall_compliance=payload.get("overall_compliance"),
+                    vm_home=self._rest_policy_item(payload.get("vm_home")),
+                    disks=payload.get("disks") if isinstance(payload.get("disks"), dict) else None,
+                )
+        except Exception as exc:  # noqa: BLE001 - policy is an independent module
+            normalized["collection_status"] = self._exception_status(exc)
+            if self._rest_policy_circuit is None:
+                self._record_collection_warning("storage_policy:" + vm_id, exc)
+        self._rest_policy_cache[vm_id] = normalized
+        self._rest_policy_status = {"collection_status": normalized["collection_status"], "source": _REST_POLICY_SOURCE}
+        return normalized
 
     def _rest_storage_policy_compliance(self, vm: Any) -> dict[str, Any]:
-        if self._service_instance is None:
-            return {"collection_status": "not_collected", "disks": {}, "source": "vcenter_rest.GET /api/vcenter/vm/{vm}/storage/policy/compliance"}
         vm_id = str(getattr(vm, "_moId", "") or "")
-        if not vm_id:
-            return {"collection_status": "not_collected", "disks": {}}
         if vm_id in self._rest_policy_cache:
             return self._rest_policy_cache[vm_id]
+        eligible = self._vm_on_vsan(vm)
+        if eligible is False:
+            return {"collection_status": "not_applicable", "disks": {}, "source": _REST_POLICY_SOURCE}
+        if eligible is None or not vm_id or self._service_instance is None:
+            return self._missing_policy()
+        if self._rest_policy_circuit is not None:
+            self._rest_policy_skipped.add(vm_id)
+            return self._missing_policy()
         try:
-            payload = self._rest_get_json(f"/api/vcenter/vm/{urllib.parse.quote(vm_id, safe='')}/storage/policy/compliance")
-            normalized = {"collection_status": "collected", "overall_compliance": payload.get("overall_compliance"), "vm_home": self._rest_policy_item(payload.get("vm_home")), "disks": payload.get("disks") if isinstance(payload.get("disks"), dict) else {}, "source": "vcenter_rest.GET /api/vcenter/vm/{vm}/storage/policy/compliance"}
-            self._rest_policy_cache[vm_id] = normalized
-            self._rest_policy_status = {"collection_status": "collected", "source": normalized["source"]}
-            return normalized
-        except Exception as exc:  # noqa: BLE001 - policy is an independent module
-            status = self._exception_status(exc)
-            self._record_collection_warning("storage_policy:" + vm_id, exc)
-            normalized = {"collection_status": status, "overall_compliance": None, "vm_home": None, "disks": {}, "source": "vcenter_rest.GET /api/vcenter/vm/{vm}/storage/policy/compliance"}
-            self._rest_policy_cache[vm_id] = normalized
-            self._rest_policy_status = {"collection_status": status, "source": normalized["source"]}
-            return normalized
+            payload = self._measure_collection("storage_policy", self._rest_get_json, self._policy_path(vm_id), object_count=1)
+        except Exception as exc:  # noqa: BLE001 - retain the API status for this VM
+            return self._remember_rest_policy(vm_id, error=exc)
+        return self._remember_rest_policy(vm_id, payload)
 
-    def _rest_get_json(self, path: str) -> dict[str, Any]:
+    def _prefetch_rest_storage_policies(self, vms: list[Any]) -> None:
+        from vstacklens.collection.property_snapshot import SnapshotCancelledError
+
+        targets = {
+            str(vm._moId): vm for vm in vms
+            if getattr(vm, "_moId", None) and str(vm._moId) not in self._rest_policy_cache
+        }
+        total = len(targets)
+        self._emit_count("collecting_storage_policy", 0, total, 53)
+        if not targets or self._service_instance is None:
+            return
+        if self.cancel_requested():
+            raise SnapshotCancelledError("存储策略读取已取消")
+        first, *pending = targets
+        # Establish the existing session and circuit breaker before opening more requests.
+        self._rest_storage_policy_compliance(targets[first])
+        self._emit_count("collecting_storage_policy", 1, total, 53)
+        if not pending or not self._rest_session_id or self._rest_policy_circuit:
+            if self._rest_policy_circuit:
+                self._rest_policy_skipped.update(pending)
+            return
+
+        headers = {"Accept": "application/json", "vmware-api-session-id": self._rest_session_id}
+        workers = min(len(pending), _REST_POLICY_WORKERS)
+        connections = [self._new_rest_connection() for _ in range(workers)]
+        try:
+            with ThreadPoolExecutor(max_workers=workers) as executor:
+                for offset in range(0, len(pending), workers):
+                    if self.cancel_requested():
+                        raise SnapshotCancelledError("存储策略读取已取消")
+                    if self._rest_policy_circuit:
+                        self._rest_policy_skipped.update(pending[offset:])
+                        break
+                    batch = pending[offset:offset + workers]
+                    if self._metrics is not None:
+                        self._metrics.count("rest_calls", len(batch))
+                        self._metrics.count("object_count", len(batch))
+                    futures = [
+                        executor.submit(self._read_rest_response, connection, "GET", self._policy_path(vm_id), headers)
+                        for vm_id, connection in zip(batch, connections)
+                    ]
+                    for vm_id, future in zip(batch, futures, strict=True):
+                        try:
+                            payload = future.result()
+                        except Exception as exc:  # noqa: BLE001 - every issued GET has its own outcome
+                            self._trip_policy_circuit(exc)
+                            self._remember_rest_policy(vm_id, error=exc)
+                        else:
+                            self._remember_rest_policy(vm_id, payload)
+                    self._emit_count("collecting_storage_policy", offset + len(batch) + 1, total, 53)
+        finally:
+            for connection in connections:
+                connection.close()
+
+    def _new_rest_connection(self):
+        return http.client.HTTPSConnection(
+            self.host, self.port, timeout=self.timeout, context=tls_policy.create_ssl_context(),
+        )
+
+    @staticmethod
+    def _read_rest_response(connection, method, path, headers):
+        try:
+            connection.request(method, path, headers=headers)
+            response = connection.getresponse()
+            payload = response.read()
+        except (OSError, http.client.HTTPException):
+            connection.close()
+            raise
+        if response.status >= 400:
+            raise urllib.error.HTTPError(path, response.status, response.reason, None, None)
+        return json.loads(payload.decode("utf-8")) if payload else None
+
+    def _rest_request(self, method: str, path: str, headers: dict[str, str]):
+        if self._rest_connection is None:
+            self._rest_connection = self._new_rest_connection()
+        if self._metrics is not None:
+            self._metrics.count("rest_calls")
+        return self._read_rest_response(self._rest_connection, method, path, headers)
+
+    def _close_rest_connection(self) -> None:
+        connection, self._rest_connection = self._rest_connection, None
+        if connection is not None:
+            connection.close()
+
+    def _rest_session_headers(self) -> dict[str, str]:
         if self._rest_session_id is None:
             token = base64.b64encode(f"{self.username}:{self.password}".encode()).decode()
-            login_request = urllib.request.Request(f"https://{self.host}:{self.port}/api/session", method="POST", headers={"Authorization": f"Basic {token}", "Accept": "application/json"})
-            with urllib.request.urlopen(login_request, context=ssl._create_unverified_context() if not self.ssl_verify else None, timeout=self.timeout) as response:
-                self._rest_session_id = str(json.loads(response.read().decode("utf-8")))
-        request = urllib.request.Request(f"https://{self.host}:{self.port}{path}", headers={"Accept": "application/json", "vmware-api-session-id": self._rest_session_id or ""})
+            session = self._rest_request("POST", "/api/session", {"Authorization": f"Basic {token}", "Accept": "application/json"})
+            if not isinstance(session, str) or not session.strip():
+                raise RuntimeError("REST 登录未返回会话标识")
+            self._rest_session_id = session
+        return {"Accept": "application/json", "vmware-api-session-id": self._rest_session_id}
+
+    def _trip_policy_circuit(self, error: Exception) -> None:
+        if self._rest_policy_circuit is not None:
+            return
+        if isinstance(error, urllib.error.HTTPError) and error.code in {401, 404, 503}:
+            self._rest_policy_circuit = (f"http_{error.code}", type(error).__name__)
+        elif isinstance(error, TimeoutError):
+            self._rest_policy_circuit = ("timeout", type(error).__name__)
+
+    def _rest_get_json(self, path: str):
+        if self._rest_policy_circuit is not None:
+            raise RuntimeError("存储策略接口已停止查询")
         try:
-            with urllib.request.urlopen(request, context=ssl._create_unverified_context() if not self.ssl_verify else None, timeout=self.timeout) as response:
-                return json.loads(response.read().decode("utf-8"))
-        except urllib.error.HTTPError as exc:
-            if exc.code == 401:
-                self._rest_session_id = None
+            headers = self._rest_session_headers()
+        except Exception as exc:
+            self._rest_policy_circuit = ("login_failed", type(exc).__name__)
+            self._close_rest_connection()
             raise
+        try:
+            return self._rest_request("GET", path, headers)
+        except Exception as exc:
+            self._trip_policy_circuit(exc)
+            if self._rest_policy_circuit is not None:
+                self._close_rest_connection()
+            raise
+
+    def _collect_appliance_checks(self, version) -> dict[str, Any]:
+        from vstacklens.collection.property_snapshot import SnapshotCancelledError
+
+        now = datetime.now(UTC)
+        checks = {
+            "vc_backup_state": (vcenter_appliance.backup_check, now),
+            "vc_partition_max_used_percent": (vcenter_appliance.partition_check, now, version),
+            "vc_auto_service_issue_count": (vcenter_appliance.service_check,),
+        }
+        if vcenter_appliance.supports_certificate_checks(version):
+            checks.update(
+                vc_sts_days_remaining=(vcenter_appliance.signing_certificate_check, self._decode_appliance_certificate),
+                vc_trusted_root_days_remaining=(vcenter_appliance.trusted_roots_check, self._decode_appliance_certificate),
+            )
+        pending = [task for key, task in checks.items() if key in self._check_paths]
+        if not pending:
+            return {}
+        if self.cancel_requested():
+            raise SnapshotCancelledError("vCenter 维护检查已取消")
+        if self._rest_policy_circuit and self._rest_policy_circuit[0] == "login_failed":
+            return {}
+        try:
+            headers = self._rest_session_headers()
+        except Exception as exc:  # noqa: BLE001 - the appliance may deny the session
+            self._collection_diagnostics.append({"context": "appliance.session", "error_type": type(exc).__name__})
+            return {}
+
+        circuit = False
+
+        def read(path):
+            nonlocal circuit
+            if self.cancel_requested():
+                raise SnapshotCancelledError("vCenter 维护检查已取消")
+            if circuit:
+                return None
+            try:
+                return self._rest_request("GET", path, headers)
+            except Exception as exc:  # noqa: BLE001 - failed optional reads are insufficient evidence
+                code = getattr(exc, "code", None)
+                circuit = isinstance(exc, TimeoutError) or code == 401
+                # Discard native response bodies, which can include backup destinations or names.
+                self._collection_diagnostics.append({
+                    "context": "appliance.read", "endpoint": path.partition("?")[0],
+                    "http_status": code, "error_type": type(exc).__name__,
+                })
+                return None
+
+        collected = {}
+        self._emit_count("collecting_appliance", 0, len(pending), 54)
+        for index, (check, *args) in enumerate(pending, start=1):
+            collected.update(check(read, *args))
+            self._emit_count("collecting_appliance", index, len(pending), 54)
+        if self._metrics is not None:
+            self._metrics.count("object_count", len(pending))
+        return collected
+
+    def _decode_appliance_certificate(self, text):
+        marker = "-----BEGIN CERTIFICATE-----"
+        if marker in text:
+            return self._host_pem_certificate(text)
+        try:
+            der = base64.b64decode("".join(text.split()), validate=True)
+        except (ValueError, TypeError):
+            return None
+        if marker.encode("ascii") in der:
+            return self._host_pem_certificate(der)
+        decoded = maintenance_sdk.optional_read(self._decode_der_certificate, der)
+        return self._certificate_details(decoded, der) if decoded else None
 
     def _vm_object(self, vm: Any, vim: Any, perf: "_PerformanceSampler | None" = None, content: Any | None = None) -> dict[str, Any]:
         snapshot_age_days_max = self._snapshot_age_days_max(vm)
@@ -964,38 +1655,49 @@ class PyVmomiCollector:
         guest = getattr(vm, "guest", None)
         runtime = getattr(vm, "runtime", None)
         config = getattr(vm, "config", None)
-        devices = getattr(getattr(config, "hardware", None), "device", []) if config else []
-        cpu_reservation_mhz = self._resource_reservation(getattr(config, "cpuAllocation", None))
-        memory_reservation_mb = self._resource_reservation(getattr(config, "memoryAllocation", None))
-        cpu_limit_mhz = self._resource_limit(getattr(config, "cpuAllocation", None))
-        memory_limit_mb = self._resource_limit(getattr(config, "memoryAllocation", None))
+        power_state = getattr(runtime, "powerState", None) or None
+        template = getattr(config, "template", None)
+        sampled = perf if power_state != "poweredOff" and template is not True else None
+        cpu_allocation = getattr(config, "cpuAllocation", None)
+        memory_allocation = getattr(config, "memoryAllocation", None)
+        cpu_reservation_mhz = self._resource_reservation(cpu_allocation)
+        memory_reservation_mb = self._resource_reservation(memory_allocation)
+        cpu_limit_mhz = self._resource_limit(cpu_allocation)
+        memory_limit_mb = self._resource_limit(memory_allocation)
         hardware = getattr(config, "hardware", None) if config else None
         vcpu_count = getattr(hardware, "numCPU", None) if hardware else None
         memory_configured_mb = getattr(hardware, "memoryMB", None) if hardware else None
         hardware_version = getattr(config, "version", None) if config else None
         snapshot_chain_depth = self._snapshot_chain_depth(vm)
         disk_profile = self._vm_disk_profile(vm, vim)
-        vmdk_inventory = self._vm_vmdk_inventory(vm, vim)
-        policy_compliance = self._rest_storage_policy_compliance(vm)
+        policy_compliance = self._measure_collection("storage_policy", self._rest_storage_policy_compliance, vm)
+        vmdk_inventory = self._vm_vmdk_inventory(vm, vim, policy_compliance)
         tools_installed, tools_install_status = self._vmware_tools_install_state(guest)
         numa_affinity = self._numa_affinity(vm)
         datastore_profile = self._vm_datastore_profile(vm)
         guest_os_actual = self._vm_guest_os_actual(guest)
         guest_os_configured = self._vm_guest_os_configured(config)
-        guest_os_tools_running = str(getattr(guest, "toolsRunningStatus", "")) == "guestToolsRunning"
-        quick_stats = getattr(getattr(vm, "summary", None), "quickStats", None)
+        tools_running_status = getattr(guest, "toolsRunningStatus", None)
+        tools_version_status = getattr(guest, "toolsVersionStatus2", None)
+        guest_os_tools_running = None if not tools_running_status else tools_running_status == "guestToolsRunning"
+        summary = getattr(vm, "summary", None)
+        quick_stats = getattr(summary, "quickStats", None)
         cpu_usage_mhz = getattr(quick_stats, "overallCpuUsage", None) if quick_stats else None
         memory_usage_mb = getattr(quick_stats, "hostMemoryUsage", None) if quick_stats else None
-        storage_summary = getattr(getattr(vm, "summary", None), "storage", None)
+        storage_summary = getattr(summary, "storage", None)
         storage_committed_bytes = getattr(storage_summary, "committed", None) if storage_summary else None
-        iso_paths = sorted({
-            str(file_name).strip()
-            for device in devices
-            if isinstance(device, vim.vm.device.VirtualCdrom)
-            and getattr(getattr(device, "connectable", None), "connected", False)
-            and (file_name := getattr(getattr(device, "backing", None), "fileName", None))
-        })
-        iso_mounted = bool(iso_paths)
+        iso_paths = self._vm_iso_paths(getattr(hardware, "device", None), vim)
+        iso_mounted = None if iso_paths is None else bool(iso_paths)
+        vm_identity = capture_vm_identity(vm, config=config)
+        guest_identity = {
+            **vm_identity,
+            "guest_ip": self._safe_getattr(guest, "ipAddress", context="vm.guest.ipAddress"),
+            "guest_hostname": self._safe_getattr(guest, "hostName", context="vm.guest.hostName"),
+        }
+        system_vm = classify_system_vm(vm.name, guest_identity, vcenter_addresses=self._vcenter_guest_addresses)
+        disk_space = {}
+        if "guest_disk_min_free_percent" in self._check_paths:
+            disk_space = maintenance_sdk.guest_disk_space(guest, power_state, template, system_vm.recognized, tools_installed)
         return {
             "object_type": "VirtualMachine",
             "object_key": str(vm._moId),
@@ -1006,19 +1708,21 @@ class PyVmomiCollector:
                 "snapshot_age_days_max": snapshot_age_days_max,
                 "snapshots": snapshot_details,
                 "snapshot_chain_depth": snapshot_chain_depth,
-                "power_state": str(getattr(runtime, "powerState", "")),
+                "power_state": power_state,
                 "tools_running": guest_os_tools_running,
-                "tools_outdated": str(getattr(guest, "toolsVersionStatus2", "")) in {"guestToolsNeedUpgrade", "guestToolsSupportedOld"},
+                "tools_outdated": None if not tools_version_status else tools_version_status in {"guestToolsNeedUpgrade", "guestToolsSupportedOld"},
                 "vmware_tools_installed": tools_installed,
                 "tools_install_status": tools_install_status,
-                "cpu_ready_percent": perf.metric(vm, "cpu_ready_percent") if perf else None,
-                "swap_or_balloon_mb": perf.metric(vm, "swap_or_balloon_mb") if perf else None,
+                "cpu_ready_percent": sampled.metric(vm, "cpu_ready_percent", vcpu_count=vcpu_count) if sampled else None,
+                "swap_or_balloon_mb": sampled.metric(vm, "swap_or_balloon_mb") if sampled else None,
                 "cpu_usage_mhz": int(cpu_usage_mhz) if isinstance(cpu_usage_mhz, (int, float)) else None,
                 "memory_usage_mb": int(memory_usage_mb) if isinstance(memory_usage_mb, (int, float)) else None,
+                "vm_memory_configured_mb": memory_configured_mb,
+                "_desktop_enrichment_fields": ["vm_memory_configured_mb"],
                 "storage_committed_bytes": int(storage_committed_bytes) if isinstance(storage_committed_bytes, (int, float)) else None,
                 "iso_mounted": iso_mounted,
                 "iso_paths": iso_paths,
-                "is_template": bool(config.template) if config is not None and getattr(config, "template", None) is not None else None,
+                "is_template": bool(template) if template is not None else None,
                 "cpu_reservation_mhz": cpu_reservation_mhz,
                 "memory_reservation_mb": memory_reservation_mb,
                 "vm_reservation_too_high": self._vm_reservation_too_high(
@@ -1047,8 +1751,10 @@ class PyVmomiCollector:
                 "invalid_network_count": self._invalid_network_count(vm, vim),
                 "orphaned_or_inaccessible": self._orphaned_or_inaccessible(vm),
                 "passthrough_device_count": self._passthrough_device_count(vm, vim),
-                "powered_off_days": self._powered_off_days(vm, content),
-                "is_system_vm": self._is_system_vm_name(vm.name),
+                "powered_off_days": self._powered_off_days(vm, power_state),
+                "is_system_vm": system_vm.recognized,
+                "vm_identity": vm_identity,
+                **disk_space,
                 "datastore_names": datastore_profile.get("datastore_names"),
                 "local_datastore_names": datastore_profile.get("local_datastore_names"),
                 "vm_on_local_datastore": datastore_profile.get("vm_on_local_datastore"),
@@ -1061,8 +1767,8 @@ class PyVmomiCollector:
             },
         }
 
-    def _cluster_evc_mode(self, cluster: Any, config: Any) -> str | None:
-        for source in (config, getattr(cluster, "summary", None)):
+    def _cluster_evc_mode(self, summary: Any, config: Any) -> str | None:
+        for source in (config, summary):
             value = getattr(source, "evcModeKey", None) or getattr(source, "currentEVCModeKey", None)
             if value:
                 return str(value)
@@ -1091,40 +1797,41 @@ class PyVmomiCollector:
         response = getattr(default_settings, "isolationResponse", None) if default_settings else None
         return str(response) if response is not None else None
 
-    def _maintenance_host_count(self, hosts: list[Any]) -> int | None:
+    def _maintenance_hosts(self, hosts: list[Any] | None) -> list[str] | None:
         if hosts is None:
             return None
-        return sum(1 for host in hosts if bool(getattr(getattr(host, "runtime", None), "inMaintenanceMode", False)))
+        maintenance = []
+        for host in hosts:
+            runtime = self._safe_getattr(host, "runtime", context="host.runtime")
+            state = self._safe_getattr(runtime, "inMaintenanceMode", context="host.inMaintenanceMode")
+            if state is None:
+                return None
+            if state:
+                maintenance.append(str(getattr(host, "name", getattr(host, "_moId", "unknown"))))
+        return maintenance
 
-    def _maintenance_hosts(self, hosts: list[Any]) -> list[str] | None:
-        if hosts is None:
-            return None
-        return [
-            str(getattr(host, "name", getattr(host, "_moId", "unknown")))
-            for host in hosts
-            if bool(getattr(getattr(host, "runtime", None), "inMaintenanceMode", False))
-        ]
-
-    def _host_cpu_models(self, hosts: list[Any]) -> list[str] | None:
+    def _host_cpu_models(self, hosts: list[Any] | None) -> list[str] | None:
         if hosts is None:
             return None
         models: set[str] = set()
         for host in hosts:
             hardware = getattr(getattr(host, "summary", None), "hardware", None)
             model = getattr(hardware, "cpuModel", None) if hardware else None
-            if model:
-                models.add(str(model))
+            if not model:
+                return None
+            models.add(str(model))
         return sorted(models)
 
-    def _host_memory_capacity_gb_values(self, hosts: list[Any]) -> list[int] | None:
+    def _host_memory_capacity_gb_values(self, hosts: list[Any] | None) -> list[int] | None:
         if hosts is None:
             return None
         values: list[int] = []
         for host in hosts:
             hardware = getattr(getattr(host, "summary", None), "hardware", None)
             memory_size = getattr(hardware, "memorySize", None) if hardware else None
-            if memory_size is not None:
-                values.append(round(int(memory_size) / (1024**3)))
+            if memory_size is None:
+                return None
+            values.append(round(int(memory_size) / (1024**3)))
         return values or None
 
     def _skew_ratio(self, values: list[int] | None) -> float | None:
@@ -1136,25 +1843,18 @@ class PyVmomiCollector:
             return None
         return round(((maximum - minimum) / minimum) * 100, 2)
 
-    def _drs_disabled_rule_count(self, config: Any) -> int | None:
-        if config is None:
-            return None
-        rules = getattr(config, "rule", None)
-        if rules is None:
-            return None
-        return sum(1 for rule in rules or [] if getattr(rule, "enabled", None) is False)
-
     def _drs_disabled_rules(self, config: Any) -> list[str] | None:
-        if config is None:
-            return None
         rules = getattr(config, "rule", None)
         if rules is None:
             return None
-        return [
-            str(getattr(rule, "name", getattr(rule, "key", "unnamed")))
-            for rule in rules or []
-            if getattr(rule, "enabled", None) is False
-        ]
+        disabled = []
+        for rule in rules:
+            enabled = getattr(rule, "enabled", None)
+            if enabled is None:
+                return None
+            if not enabled:
+                disabled.append(str(getattr(rule, "name", getattr(rule, "key", "未命名规则"))))
+        return disabled
 
     def _cluster_vmotion_enabled_host_count(self, hosts: list[Any]) -> int | None:
         if not hosts:
@@ -1186,7 +1886,14 @@ class PyVmomiCollector:
         service_list = getattr(services, "service", None)
         if service_list is None:
             return None
-        return any(getattr(service, "key", "") == key and bool(getattr(service, "running", False)) for service in service_list)
+        keys_complete = True
+        for service in service_list:
+            service_key = getattr(service, "key", None)
+            if service_key == key:
+                return getattr(service, "running", None)
+            if not service_key:
+                keys_complete = False
+        return False if keys_complete else None
 
     def _host_advanced_options(self, host: Any) -> dict[str, Any] | None:
         option_values = getattr(getattr(host, "config", None), "option", None)
@@ -1200,20 +1907,14 @@ class PyVmomiCollector:
                 return None
         return {str(getattr(option, "key", "")): getattr(option, "value", None) for option in option_values or []}
 
-    def _syslog_targets(self, host: Any) -> list[str] | None:
-        options = self._host_advanced_options(host)
+    @staticmethod
+    def _syslog_targets(options: dict[str, Any] | None) -> list[str] | None:
         if options is None:
             return None
         value = options.get("Syslog.global.logHost")
         if value is None:
             return []
         return [item.strip() for item in str(value).replace(";", ",").split(",") if item.strip()]
-
-    def _syslog_configured(self, host: Any) -> bool | None:
-        targets = self._syslog_targets(host)
-        if targets is None:
-            return None
-        return bool(targets)
 
     def _firewall_default_incoming_blocked(self, host: Any) -> bool | None:
         firewall = getattr(getattr(host, "config", None), "firewall", None)
@@ -1223,14 +1924,12 @@ class PyVmomiCollector:
         value = getattr(default_policy, "incomingBlocked", None)
         return bool(value) if value is not None else None
 
-    def _host_log_core_dump_config(self, host: Any) -> dict[str, Any]:
-        syslog_targets = self._syslog_targets(host)
-        options = self._host_advanced_options(host)
+    def _host_log_core_dump_config(self, host: Any, options: dict[str, Any] | None, syslog_targets: list[str] | None) -> dict[str, Any]:
         if syslog_targets is None or options is None:
             return {"configured": None, "detail": "当前 vCenter 未返回 Syslog 或高级选项字段"}
         log_dir = str(options.get("Syslog.global.logDir") or "").strip()
         persistent_log = bool(syslog_targets) or bool(log_dir and "scratch" not in log_dir.lower())
-        core_dump = self._host_core_dump_configured(host)
+        core_dump = self._host_core_dump_configured(host, options)
         if core_dump is None:
             return {
                 "configured": None,
@@ -1244,7 +1943,7 @@ class PyVmomiCollector:
             ),
         }
 
-    def _host_core_dump_configured(self, host: Any) -> bool | None:
+    def _host_core_dump_configured(self, host: Any, options: dict[str, Any]) -> bool | None:
         diagnostic = getattr(getattr(host, "configManager", None), "diagnosticSystem", None)
         if diagnostic is not None:
             try:
@@ -1261,9 +1960,6 @@ class PyVmomiCollector:
                     enabled = getattr(network, "enabled", None)
                     if enabled is not None:
                         return bool(enabled)
-        options = self._host_advanced_options(host)
-        if options is None:
-            return None
         coredump_keys = [
             "UserVars.CoredumpEnabled",
             "VMkernel.Boot.autoCreateDumpFile",
@@ -1278,6 +1974,8 @@ class PyVmomiCollector:
         self,
         host: Any,
         distributed_portgroups: list[Any] | None = None,
+        *,
+        switch_bindings=None,
     ) -> list[dict[str, Any]] | None:
         network = getattr(getattr(host, "config", None), "network", None)
         if network is None:
@@ -1285,8 +1983,9 @@ class PyVmomiCollector:
         pnics = getattr(network, "pnic", None)
         if pnics is None:
             return None
-        switch_bindings = self._physical_nic_switch_bindings(network)
-        usage = self._host_portgroup_usage_context(host, network, distributed_portgroups)
+        if switch_bindings is None:
+            switch_bindings = self._physical_nic_switch_bindings(network)
+        usage = self._measure_collection("portgroups", self._host_portgroup_usage_context, host, network, distributed_portgroups)
         host_name = str(self._safe_getattr(host, "name", self._safe_getattr(host, "_moId", "host")) or "host")
         details: list[dict[str, Any]] = []
         for pnic in pnics:
@@ -1408,6 +2107,132 @@ class PyVmomiCollector:
             )
         return details
 
+    def _prepare_portgroup_usage_index(self, content, vim, hosts, vms, portgroups, progress=None, report_count=None) -> None:
+        from vstacklens.collection.bulk_properties import read_properties
+        from vstacklens.collection.property_snapshot import SnapshotCancelledError
+
+        property_collector = self._safe_getattr(content, "propertyCollector", None)
+        if report_count:
+            report_count(0, len(hosts) + len(portgroups))
+        if property_collector is None or not (vms or portgroups):
+            return
+        try:
+            properties, missing_count = read_properties(property_collector, [
+                (vim.VirtualMachine, ("runtime.host", "runtime.powerState", "config.template", "config.hardware.device"), vms),
+                (vim.dvs.DistributedVirtualPortgroup, ("vm",), portgroups),
+            ], self.cancel_requested, lambda: progress(50) if progress else None)
+            for vm in vms:
+                fields = self._projected_network_fields(properties, vm)
+                key = self._network_object_id(vm)
+                if fields.get("runtime.powerState") is not None:
+                    self._vm_power_states[key] = fields["runtime.powerState"]
+                if fields.get("config.template") is not None:
+                    self._vm_template_states[key] = fields["config.template"]
+            host_usage = {}
+            for index, host in enumerate(hosts):
+                if self.cancel_requested():
+                    raise SnapshotCancelledError("端口组用法建索引已取消")
+                if progress and index % 10 == 0:
+                    progress(51)
+                host_usage[self._network_object_id(host)] = self._host_vm_network_usage(host, properties)
+                if report_count:
+                    report_count(index + 1, len(hosts) + len(portgroups))
+            groups, members, unknown = self._distributed_usage_index(portgroups, properties)
+            if report_count:
+                report_count(len(hosts) + len(portgroups), len(hosts) + len(portgroups))
+            self._portgroup_usage_index = (host_usage, groups, members, unknown)
+            if missing_count:
+                self._collection_diagnostics.append({
+                    "context": "portgroup_usage", "status": "fallback_fields", "missing_fields": missing_count,
+                })
+        except SnapshotCancelledError:
+            raise
+        except Exception as exc:
+            self._collection_diagnostics.append({
+                "context": "portgroup_usage", "status": "fallback", "error_type": type(exc).__name__,
+            })
+
+    @staticmethod
+    def _network_object_id(obj):
+        value = getattr(obj, "_moId", None)
+        return str(value) if value else id(obj)
+
+    @staticmethod
+    def _projected_network_fields(properties, obj):
+        from pyVmomi.VmomiSupport import ManagedObject
+        from vstacklens.collection.bulk_properties import object_key
+
+        return properties.get(object_key(obj), {}) if properties is not None and isinstance(obj, ManagedObject) else {}
+
+    def _host_vm_network_usage(self, host, properties=None):
+        standard = set()
+        distributed = set()
+        host_vms = self._safe_sequence(self._safe_getattr(host, "vm", None), "physical_nic_usage.host_vms")
+        devices_missing = host_vms is None
+        for vm in host_vms or []:
+            fields = self._projected_network_fields(properties, vm)
+            if fields.get("config.hardware.device") is not None:
+                devices = fields["config.hardware.device"]
+            else:
+                config = self._safe_getattr(vm, "config", None)
+                hardware = self._safe_getattr(config, "hardware", None)
+                devices = self._safe_getattr(hardware, "device", None)
+            devices = self._safe_sequence(devices, "physical_nic_usage.vm_network_devices")
+            if devices is None:
+                devices_missing = True
+                continue
+            for device in devices:
+                backing = self._safe_getattr(device, "backing", None)
+                if backing is None:
+                    continue
+                port = self._safe_getattr(backing, "port", None)
+                if port is not None:
+                    distributed.add((
+                        str(self._safe_getattr(port, "switchUuid", None) or "").strip(),
+                        str(self._safe_getattr(port, "portgroupKey", None) or "").strip(),
+                    ))
+                    continue
+                ref = self._safe_getattr(backing, "network", None)
+                name = self._safe_getattr(ref, "name", None) if ref else None
+                name = name or self._safe_getattr(backing, "deviceName", None)
+                if name:
+                    standard.add(str(name).strip())
+        return standard, distributed, devices_missing
+
+    def _distributed_usage_index(self, portgroups, properties=None):
+        groups = {}
+        host_groups = {}
+        unknown = set()
+        vm_hosts = {}
+        for portgroup in portgroups:
+            config = self._safe_getattr(portgroup, "config", None)
+            dvs = self._safe_getattr(config, "distributedVirtualSwitch", None)
+            switch_uuid = str(self._safe_getattr(dvs, "uuid", "") or "").strip()
+            portgroup_key = str(self._safe_getattr(portgroup, "key", "") or "").strip()
+            if not switch_uuid or not portgroup_key:
+                unknown.add(switch_uuid or "*")
+                continue
+            key = (switch_uuid, portgroup_key)
+            groups[key] = portgroup
+            fields = self._projected_network_fields(properties, portgroup)
+            vms = fields["vm"] if "vm" in fields else self._safe_getattr(portgroup, "vm", None)
+            vms = self._safe_sequence(vms, f"physical_nic_usage.distributed_portgroup_vms:{switch_uuid}:{portgroup_key}")
+            if vms is None:
+                unknown.add(switch_uuid)
+                continue
+            for vm in vms:
+                vm_id = self._network_object_id(vm)
+                if vm_id not in vm_hosts:
+                    fields = self._projected_network_fields(properties, vm)
+                    if fields.get("runtime.host") is not None:
+                        vm_hosts[vm_id] = fields["runtime.host"]
+                    else:
+                        runtime = self._safe_getattr(vm, "runtime", None)
+                        vm_hosts[vm_id] = self._safe_getattr(runtime, "host", None)
+                if vm_hosts[vm_id] is not None:
+                    host_groups.setdefault(self._network_object_id(vm_hosts[vm_id]), set()).add(key)
+        return groups, host_groups, unknown
+
     def _host_portgroup_usage_context(
         self,
         host: Any,
@@ -1520,67 +2345,25 @@ class PyVmomiCollector:
                         or self._safe_getattr(vnic, "portgroup", None)
                     )
 
-        host_vms = self._safe_sequence(
-            self._safe_getattr(host, "vm", None),
-            "physical_nic_usage.host_vms",
-        )
-        if host_vms is None:
+        host_id = self._network_object_id(host)
+        index = self._portgroup_usage_index
+        if index is None:
+            standard, distributed, devices_missing = self._host_vm_network_usage(host)
+            if distributed_portgroups is None:
+                unknown_dvs_switches.update(dvs_switch_uuids or {"*"})
+            dvs_portgroups, memberships, unknown_groups = self._distributed_usage_index(distributed_portgroups or [])
+        else:
+            host_usage, dvs_portgroups, memberships, unknown_groups = index
+            standard, distributed, devices_missing = host_usage[host_id]
+        if devices_missing:
             unknown_standard_switches.update(standard_switch_names or {"*"})
             unknown_dvs_switches.update(dvs_switch_uuids or {"*"})
-        else:
-            for vm in host_vms:
-                config = self._safe_getattr(vm, "config", None)
-                hardware = self._safe_getattr(config, "hardware", None) if config else None
-                devices = self._safe_sequence(
-                    self._safe_getattr(hardware, "device", None) if hardware else None,
-                    "physical_nic_usage.vm_network_devices",
-                )
-                if devices is None:
-                    unknown_standard_switches.update(standard_switch_names or {"*"})
-                    unknown_dvs_switches.update(dvs_switch_uuids or {"*"})
-                    continue
-                for device in devices:
-                    backing = self._safe_getattr(device, "backing", None)
-                    if backing is None:
-                        continue
-                    distributed_port = self._safe_getattr(backing, "port", None)
-                    if distributed_port is not None:
-                        use_distributed_portgroup(
-                            self._safe_getattr(distributed_port, "switchUuid", None),
-                            self._safe_getattr(distributed_port, "portgroupKey", None),
-                        )
-                        continue
-                    network_ref = self._safe_getattr(backing, "network", None)
-                    network_name = self._safe_getattr(network_ref, "name", None) if network_ref else None
-                    network_name = network_name or self._safe_getattr(backing, "deviceName", None)
-                    if network_name:
-                        use_standard_portgroup(str(network_name))
-
-        if distributed_portgroups is None:
-            unknown_dvs_switches.update(dvs_switch_uuids or {"*"})
-            distributed_portgroups = []
-        for portgroup in distributed_portgroups:
-            config = self._safe_getattr(portgroup, "config", None)
-            dvs = self._safe_getattr(config, "distributedVirtualSwitch", None) if config else None
-            switch_uuid = str(self._safe_getattr(dvs, "uuid", "") or "").strip()
-            portgroup_key = str(self._safe_getattr(portgroup, "key", "") or "").strip()
-            if not switch_uuid or not portgroup_key:
-                unknown_dvs_switches.add(switch_uuid or "*")
-                continue
-            key = (switch_uuid, portgroup_key)
-            dvs_portgroups[key] = portgroup
-            vms = self._safe_sequence(
-                self._safe_getattr(portgroup, "vm", None),
-                f"physical_nic_usage.distributed_portgroup_vms:{switch_uuid}:{portgroup_key}",
-            )
-            if vms is None:
-                unknown_dvs_switches.add(switch_uuid)
-                continue
-            for vm in vms:
-                runtime = self._safe_getattr(vm, "runtime", None)
-                vm_host = self._safe_getattr(runtime, "host", None) if runtime else None
-                if self._same_managed_object(vm_host, host):
-                    used_dvs_portgroups.add(key)
+        for name in standard:
+            use_standard_portgroup(name)
+        for switch_uuid, portgroup_key in distributed:
+            use_distributed_portgroup(switch_uuid, portgroup_key)
+        used_dvs_portgroups.update(memberships.get(host_id, ()))
+        unknown_dvs_switches.update(unknown_groups)
 
         known_dvs_keys = set(dvs_portgroups)
         for switch_uuid, portgroup_key in used_dvs_portgroups:
@@ -1832,58 +2615,93 @@ class PyVmomiCollector:
         if binding not in rows:
             rows.append(binding)
 
+    def _reset_host_certificate_probe(self) -> None:
+        self._host_certificate_budget = 15.0
+        self._host_certificate_failures = 0
+        self._host_certificate_skipped = 0
+        self._host_certificate_stop = None
+
     def _host_certificate_info(self, host: Any) -> dict[str, Any]:
-        candidates: list[tuple[str, Any]] = []
         config = getattr(host, "config", None)
         summary = getattr(host, "summary", None)
-        thumbprint = self._first_attr(getattr(summary, "config", None), ["sslThumbprint"]) if summary else None
-        if not thumbprint and config:
-            thumbprint = self._first_attr(config, ["sslThumbprint"])
-        for source_name, source in (
-            ("config.certificate", getattr(config, "certificate", None) if config else None),
-            ("config.certificateInfo", getattr(config, "certificateInfo", None) if config else None),
-            ("summary.config.certificate", getattr(getattr(summary, "config", None), "certificate", None) if summary else None),
-            ("summary.config.certificateInfo", getattr(getattr(summary, "config", None), "certificateInfo", None) if summary else None),
-        ):
-            if source is not None:
-                candidates.append((source_name, source))
+        summary_config = getattr(summary, "config", None)
+        thumbprint = self._first_attr(summary_config, ["sslThumbprint"]) or self._first_attr(config, ["sslThumbprint"])
+        certificate = getattr(config, "certificate", None)
+        parsed = self._host_pem_certificate(certificate)
+        if parsed is not None:
+            return {**parsed, "probe_method": "vCenter 主机配置", "probe_status": "已从 config.certificate 采集证书到期时间"}
 
-        for source_name, candidate in candidates:
-            not_after = self._first_attr(candidate, ["notAfter", "not_after", "validTo", "expirationDate"])
-            parsed = self._parse_datetime(not_after)
-            if parsed is None:
+        try:
+            manager = getattr(getattr(host, "configManager", None), "certificateManager", None)
+            managed_info = getattr(manager, "certificateInfo", None)
+        except Exception:  # noqa: BLE001 - the property can require a separate privilege.
+            managed_info = None
+        candidates = (
+            ("configManager.certificateManager.certificateInfo", managed_info),
+            ("config.certificate", certificate),
+            ("config.certificateInfo", getattr(config, "certificateInfo", None)),
+            ("summary.config.certificate", getattr(summary_config, "certificate", None)),
+            ("summary.config.certificateInfo", getattr(summary_config, "certificateInfo", None)),
+        )
+        for source, candidate in candidates:
+            not_after = self._parse_datetime(self._first_attr(candidate, ["notAfter", "not_after", "validTo", "expirationDate"]))
+            if not_after is None:
                 continue
-            if parsed.tzinfo is None:
-                parsed = parsed.replace(tzinfo=UTC)
+            not_after = not_after.astimezone(UTC) if not_after.tzinfo else not_after.replace(tzinfo=UTC)
             subject = self._first_attr(candidate, ["subject", "subjectName", "issuedTo"])
             issuer = self._first_attr(candidate, ["issuer", "issuerName", "issuedBy"])
             return {
-                "days_remaining": (parsed.astimezone(UTC) - datetime.now(UTC)).days,
-                "not_after": parsed.astimezone(UTC).strftime("%Y-%m-%d"),
-                "subject": str(subject) if subject else "",
-                "issuer": str(issuer) if issuer else "",
-                "fingerprint": str(thumbprint) if thumbprint else "",
-                "probe_method": source_name,
-                "probe_status": f"已从 {source_name} 采集证书到期时间",
+                "days_remaining": (not_after - datetime.now(UTC)).days,
+                "not_after": not_after.strftime("%Y-%m-%d"),
+                "subject": str(subject) if subject else None,
+                "issuer": str(issuer) if issuer else None,
+                "fingerprint": str(thumbprint or ""),
+                "probe_method": "vCenter 主机配置",
+                "probe_status": f"已从 {source} 采集证书到期时间",
             }
 
         endpoint = self._host_certificate_endpoint(host)
-        if endpoint:
-            tls_info = self._tls_certificate_info(endpoint)
-            if tls_info.get("days_remaining") is not None:
-                return tls_info
-            tls_info["fingerprint"] = tls_info.get("fingerprint") or str(thumbprint or "")
+        if endpoint and self._host_certificate_stop is None:
+            started = monotonic()
+            try:
+                tls_info = self._tls_certificate_info(
+                    endpoint, timeout=min(5.0, self._host_certificate_budget), deadline=started + self._host_certificate_budget,
+                )
+            finally:
+                self._host_certificate_budget -= monotonic() - started
+            tls_info["probe_method"] = "直连 ESXi 探测"
+            if tls_info.get("days_remaining") is None:
+                self._host_certificate_failures += 1
+                tls_info["fingerprint"] = tls_info.get("fingerprint") or str(thumbprint or "")
+            else:
+                self._host_certificate_failures = 0
+            if self._host_certificate_failures >= 3:
+                self._host_certificate_stop = "consecutive_failures"
+            elif self._host_certificate_budget <= 0:
+                self._host_certificate_stop = "time_budget"
             return tls_info
-
+        if endpoint and self._host_certificate_stop is not None:
+            self._host_certificate_skipped += 1
+            status = "直连探测已达到停止条件，主机证书资料不足"
+        else:
+            status = "当前 vCenter 未返回证书到期时间，主机管理地址资料不足"
         return {
-            "days_remaining": None,
-            "not_after": None,
-            "subject": None,
-            "issuer": None,
-            "fingerprint": str(thumbprint) if thumbprint else "",
-            "probe_method": "vCenter HostSystem certificate fields",
-            "probe_status": "仅发现 sslThumbprint，当前 vCenter 未返回证书到期时间字段，且未发现可用于 TLS 探测的主机管理地址" if thumbprint else "当前 vCenter 未返回主机证书字段，且未发现可用于 TLS 探测的主机管理地址",
+            "days_remaining": None, "not_after": None, "subject": None, "issuer": None,
+            "fingerprint": str(thumbprint or ""), "probe_method": None, "probe_status": status,
         }
+
+    def _host_pem_certificate(self, value: Any) -> dict[str, Any] | None:
+        if not isinstance(value, (bytes, bytearray, list, tuple, str)):
+            return None
+        try:
+            pem = value if isinstance(value, str) else bytes(value).decode("ascii")
+            match = re.search(r"-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----", pem)
+            if match is None:
+                return None
+            der = ssl.PEM_cert_to_DER_cert(match.group())
+            return self._certificate_details(self._decode_der_certificate(der), der)
+        except (ValueError, TypeError, OSError):
+            return None
 
     def _first_attr(self, obj: Any, names: list[str]) -> Any:
         if obj is None:
@@ -1925,41 +2743,96 @@ class PyVmomiCollector:
                 text = host_part
         return text.strip("[]") or None
 
-    def _tls_certificate_info(self, endpoint: str, port: int = 443, timeout: float = 5.0) -> dict[str, Any]:
+    def _tls_certificate_info(self, endpoint: str, port: int = 443, timeout: float = 5.0,
+                              *, target_label: str = 'ESXi', deadline: float | None = None) -> dict[str, Any]:
         server_hostname = endpoint if not self._looks_like_ip_address(endpoint) else None
-        ssl_context = ssl._create_unverified_context()  # noqa: SLF001 - only reads certificate metadata; no trust validation
+        ssl_context = tls_policy.create_ssl_context()
         try:
-            with socket.create_connection((endpoint, port), timeout=timeout) as sock:
-                sock.settimeout(timeout)
+            if deadline is None:
+                sock = socket.create_connection((endpoint, port), timeout=timeout)
+            else:
+                deadline = min(deadline, monotonic() + timeout)
+                sock = self._connect_certificate_endpoint(endpoint, port, deadline)
+            with sock:
+                remaining = timeout if deadline is None else deadline - monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("证书探测已到总时限")
+                sock.settimeout(remaining)
                 with ssl_context.wrap_socket(sock, server_hostname=server_hostname) as tls:
                     der_cert = tls.getpeercert(binary_form=True)
             if not der_cert:
-                return self._host_certificate_unavailable(endpoint, "TLS 握手成功但未返回服务端证书")
-            decoded = self._decode_der_certificate(der_cert)
-            not_after = self._parse_datetime(decoded.get("notAfter"))
-            if not_after is None:
-                return self._host_certificate_unavailable(endpoint, "TLS 证书未包含可解析的到期时间")
-            if not_after.tzinfo is None:
-                not_after = not_after.replace(tzinfo=UTC)
-            not_before = self._parse_datetime(decoded.get("notBefore"))
-            if not_before and not_before.tzinfo is None:
-                not_before = not_before.replace(tzinfo=UTC)
-            fingerprint = ":".join(re.findall("..", hashlib.sha256(der_cert).hexdigest().upper()))
+                return self._host_certificate_unavailable(endpoint, "TLS 握手成功但未返回服务端证书", target_label=target_label)
+            decoded = self._certificate_details(self._decode_der_certificate(der_cert), der_cert)
+            if decoded is None:
+                return self._host_certificate_unavailable(endpoint, "TLS 证书未包含可解析的到期时间", target_label=target_label)
             return {
-                "days_remaining": (not_after.astimezone(UTC) - datetime.now(UTC)).days,
-                "not_after": not_after.astimezone(UTC).strftime("%Y-%m-%d"),
-                "not_before": not_before.astimezone(UTC).strftime("%Y-%m-%d") if not_before else "",
-                "subject": self._certificate_name(decoded.get("subject")),
-                "issuer": self._certificate_name(decoded.get("issuer")),
-                "san": self._certificate_san(decoded),
-                "fingerprint": fingerprint,
-                "probe_method": "ESXi 443 TLS 证书探测",
-                "probe_status": f"已通过 ESXi 443 TLS 证书探测采集到期时间（{endpoint}）",
+                **decoded,
+                "probe_method": f"{target_label} {port} TLS 证书探测",
+                "probe_status": f"已通过 {target_label} {port} TLS 证书探测采集到期时间（{endpoint}）",
             }
         except Exception as exc:  # noqa: BLE001 - collection should continue and rule becomes unavailable
-            return self._host_certificate_unavailable(endpoint, f"无法连接 ESXi 443 获取证书：{exc}")
+            return self._host_certificate_unavailable(endpoint, f"无法连接 {target_label} {port} 获取证书：{exc}", target_label=target_label)
 
-    def _host_certificate_unavailable(self, endpoint: str, reason: str) -> dict[str, Any]:
+    def _connect_certificate_endpoint(self, endpoint, port, deadline):
+        from queue import Empty, SimpleQueue
+        from threading import Thread
+
+        if self._looks_like_ip_address(endpoint):
+            addresses = socket.getaddrinfo(endpoint, port, type=socket.SOCK_STREAM, flags=socket.AI_NUMERICHOST)
+        else:
+            # The synchronous system resolver has no socket timeout.
+            resolved = SimpleQueue()
+
+            def resolve():
+                try:
+                    resolved.put(socket.getaddrinfo(endpoint, port, type=socket.SOCK_STREAM))
+                except Exception as exc:  # noqa: BLE001 - pass resolver failures back to the caller
+                    resolved.put(exc)
+
+            Thread(target=resolve, daemon=True, name="esxi-certificate-resolver").start()
+            try:
+                addresses = resolved.get(timeout=max(0.0, deadline - monotonic()))
+            except Empty as exc:
+                raise TimeoutError("主机名解析已到证书探测时限") from exc
+            if isinstance(addresses, Exception):
+                raise addresses
+        failure = OSError("主机管理地址无法连接")
+        for family, kind, protocol, _, address in addresses:
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                raise TimeoutError("证书探测已到总时限")
+            sock = socket.socket(family, kind, protocol)
+            try:
+                sock.settimeout(remaining)
+                sock.connect(address)
+            except OSError as exc:
+                failure = exc
+                sock.close()
+            else:
+                return sock
+        raise failure
+
+    def _certificate_details(self, decoded: dict[str, Any], der_cert: bytes) -> dict[str, Any] | None:
+        not_after = self._parse_datetime(decoded.get("notAfter"))
+        if not_after is None:
+            return None
+        if not_after.tzinfo is None:
+            not_after = not_after.replace(tzinfo=UTC)
+        not_before = self._parse_datetime(decoded.get("notBefore"))
+        if not_before and not_before.tzinfo is None:
+            not_before = not_before.replace(tzinfo=UTC)
+        fingerprint = ":".join(re.findall("..", hashlib.sha256(der_cert).hexdigest().upper()))
+        return {
+            "days_remaining": (not_after.astimezone(UTC) - datetime.now(UTC)).days,
+            "not_after": not_after.astimezone(UTC).strftime("%Y-%m-%d"),
+            "not_before": not_before.astimezone(UTC).strftime("%Y-%m-%d") if not_before else "",
+            "subject": self._certificate_name(decoded.get("subject")),
+            "issuer": self._certificate_name(decoded.get("issuer")),
+            "san": self._certificate_san(decoded),
+            "fingerprint": fingerprint,
+        }
+
+    def _host_certificate_unavailable(self, endpoint: str, reason: str, *, target_label: str = 'ESXi') -> dict[str, Any]:
         return {
             "days_remaining": None,
             "not_after": None,
@@ -1968,7 +2841,7 @@ class PyVmomiCollector:
             "issuer": None,
             "san": [],
             "fingerprint": "",
-            "probe_method": "ESXi 443 TLS 证书探测",
+            "probe_method": f"{target_label} 443 TLS 证书探测" if target_label == 'ESXi' else f"{target_label} TLS 证书探测",
             "probe_status": f"{reason}；主机：{endpoint}",
         }
 
@@ -2024,86 +2897,100 @@ class PyVmomiCollector:
         text = str(key or value)
         return text.rsplit("-", 1)[-1] if "-" in text else text
 
-    def _storage_path_dead_count(self, host: Any) -> int | None:
-        storage = getattr(getattr(host, "config", None), "storageDevice", None)
-        multipath = getattr(storage, "multipathInfo", None) if storage else None
-        if multipath is None:
+    @staticmethod
+    def _storage_lun_paths(lun):
+        paths = maintenance_sdk.sequence(maintenance_sdk.field(lun, "path"))
+        if not paths:
             return None
-        luns = getattr(multipath, "lun", None)
+        states = [str(maintenance_sdk.field(path, "state") or maintenance_sdk.field(path, "pathState") or "").casefold()
+                  for path in paths]
+        bad = {"dead", "disabled", "error", "off"}
+        usable = {"active", "standby"}
+        available = sum(state in usable for state in states)
+        complete = all(state in bad | usable for state in states)
+        failed = []
+        for path, state in zip(paths, states, strict=True):
+            if state in bad:
+                failed.append({
+                    "adapter": str(maintenance_sdk.field(path, "adapter") or ""),
+                    "lun": str(maintenance_sdk.field(lun, "id") or ""),
+                    "target": str(maintenance_sdk.field(path, "target") or ""),
+                    "state": state,
+                    "available_paths": available,
+                    "all_paths_down": complete and available == 0,
+                    "path_state_complete": complete,
+                })
+        return {"active": states.count("active"), "available": available, "total": len(paths),
+                "complete": complete, "issues": failed}
+
+    @staticmethod
+    def _host_storage_luns(host):
+        storage = maintenance_sdk.field(maintenance_sdk.field(host, "config"), "storageDevice")
+        return maintenance_sdk.sequence(maintenance_sdk.field(maintenance_sdk.field(storage, "multipathInfo"), "lun"))
+
+    def _storage_path_dead_detail(self, host: Any) -> list[dict[str, Any]] | None:
+        luns = self._host_storage_luns(host)
         if luns is None:
             return None
-        dead = 0
-        for lun in luns or []:
-            for path in getattr(lun, "path", []) or []:
-                state = str(getattr(path, "pathState", "")).lower()
-                if state in {"dead", "error", "off"}:
-                    dead += 1
-        return dead
-
-    def _storage_path_dead_detail(self, host: Any) -> list[dict[str, str]]:
-        storage = getattr(getattr(host, "config", None), "storageDevice", None)
-        multipath = getattr(storage, "multipathInfo", None) if storage else None
-        detail: list[dict[str, str]] = []
-        for lun in getattr(multipath, "lun", []) or []:
-            lun_id = str(getattr(lun, "id", "") or "")
-            for path in getattr(lun, "path", []) or []:
-                state = str(getattr(path, "pathState", "") or "").lower()
-                if state not in {"dead", "error", "off"}:
-                    continue
-                detail.append(
-                    {
-                        "adapter": str(getattr(path, "adapter", "") or ""),
-                        "lun": lun_id,
-                        "target": str(getattr(path, "target", "") or ""),
-                        "state": state,
-                    }
-                )
-        return detail
+        detail = []
+        checked = not luns
+        for lun in luns:
+            paths = self._storage_lun_paths(lun)
+            if paths is not None:
+                detail.extend(paths["issues"])
+                checked |= paths["complete"] or paths["available"] > 0
+        return detail if detail or checked else None
 
     def _datastore_path_state_counts(self, datastore: Any) -> dict[str, Any] | None:
         disk_names = self._datastore_extent_disk_names(datastore)
-        if not disk_names:
-            return None
-        host_mounts = self._safe_sequence(self._safe_getattr(datastore, "host", None, context="datastore.host"), context="datastore.host")
-        if host_mounts is None:
+        host_mounts = self._datastore_mounts(datastore)
+        if not disk_names or host_mounts is None:
             return None
         active_count = 0
         total_count = 0
-        issue_count = 0
-        issue_detail: list[dict[str, str]] = []
-        matched_lun = False
-        for mount in host_mounts or []:
-            host = getattr(mount, "key", None)
-            storage = getattr(getattr(host, "config", None), "storageDevice", None) if host else None
-            multipath = getattr(storage, "multipathInfo", None) if storage else None
-            for lun in getattr(multipath, "lun", []) or []:
-                lun_id = str(getattr(lun, "id", "") or "")
-                if not any(disk_name in lun_id or lun_id in disk_name for disk_name in disk_names):
+        issue_detail = []
+        checked = False
+        complete = True
+        for mount in host_mounts:
+            if maintenance_sdk.field(maintenance_sdk.field(mount, "mountInfo"), "mounted") is False:
+                continue
+            host = maintenance_sdk.field(mount, "key")
+            storage = maintenance_sdk.field(maintenance_sdk.field(host, "config"), "storageDevice")
+            scsi_luns = maintenance_sdk.sequence(maintenance_sdk.field(storage, "scsiLun")) or ()
+            canonical = {
+                reference: maintenance_sdk.field(disk, "canonicalName")
+                for disk in scsi_luns
+                for reference in (maintenance_sdk.field(disk, "key"), maintenance_sdk.field(disk, "uuid"))
+                if reference
+            }
+            luns = self._host_storage_luns(host)
+            matching = []
+            for lun in luns or ():
+                lun_id = maintenance_sdk.field(lun, "id")
+                reference = maintenance_sdk.field(lun, "lun")
+                disk_name = canonical.get(reference) or canonical.get(lun_id) or lun_id
+                if disk_name in disk_names:
+                    matching.append(lun)
+            if not matching:
+                complete = False
+            for lun in matching:
+                paths = self._storage_lun_paths(lun)
+                if paths is None:
+                    complete = False
                     continue
-                matched_lun = True
-                for path in getattr(lun, "path", []) or []:
-                    total_count += 1
-                    state = str(getattr(path, "pathState", "") or "").lower()
-                    if state == "active":
-                        active_count += 1
-                    elif state not in {"standby"}:
-                        issue_count += 1
-                        issue_detail.append(
-                            {
-                                "host": str(getattr(host, "name", "") or ""),
-                                "adapter": str(getattr(path, "adapter", "") or ""),
-                                "lun": lun_id,
-                                "target": str(getattr(path, "target", "") or ""),
-                                "state": state,
-                            }
-                        )
-        if not matched_lun:
+                checked |= paths["complete"] or paths["available"] > 0 or bool(paths["issues"])
+                complete &= paths["complete"]
+                active_count += paths["active"]
+                total_count += paths["total"]
+                issue_detail.extend({"host": maintenance_sdk.name(host), **row} for row in paths["issues"])
+        if not checked:
             return None
         return {
-            "active_count": active_count,
+            "active_count": active_count if complete or active_count >= 2 else None,
             "total_count": total_count,
-            "issue_count": issue_count,
+            "issue_count": len(issue_detail),
             "issue_detail": issue_detail,
+            "all_paths_down": any(row["all_paths_down"] for row in issue_detail),
         }
 
     def _datastore_extent_disk_names(self, datastore: Any) -> set[str]:
@@ -2116,16 +3003,79 @@ class PyVmomiCollector:
                 names.add(str(disk_name))
         return names
 
-    def _datastore_multipath_applicable(self, datastore: Any, path_counts: dict[str, Any] | None) -> bool:
-        attached_host_count = len(self._safe_sequence(self._safe_getattr(datastore, "host", [], context="datastore.host"), context="datastore.host") or [])
-        if path_counts is None:
-            return False
-        return attached_host_count > 1
+    def _datastore_latency(
+        self, datastore: Any, summary: Any, mounts: list[Any] | None, perf: "_PerformanceSampler | None",
+    ) -> dict[str, Any]:
+        if perf is None or not mounts or str(getattr(summary, "type", "") or "").casefold() == "vsan":
+            return {}
+        info = self._safe_getattr(datastore, "info", context="datastore.latency.info")
+        vmfs = getattr(info, "vmfs", None)
+        instance = getattr(vmfs, "uuid", None) or self._datastore_instance_from_path(getattr(info, "url", None))
+        instance = instance or self._datastore_instance_from_path(getattr(summary, "url", None))
+        candidates: list[tuple[float, str, str]] = []
+        seen: set[str] = set()
+        unread_hosts = disconnected_hosts = 0
+        for mount in mounts:
+            mount_info = self._safe_getattr(mount, "mountInfo", context="datastore.host.mountInfo")
+            if getattr(mount_info, "mounted", None) is False:
+                continue
+            host = self._safe_getattr(mount, "key", context="datastore.host.key")
+            key = str(getattr(host, "_moId", "") or "")
+            if not key:
+                unread_hosts += 1
+                continue
+            if key in seen:
+                continue
+            seen.add(key)
+            state = self._host_connection_state(host)
+            if state is None:
+                unread_hosts += 1
+                continue
+            if state != "connected":
+                disconnected_hosts += 1
+                continue
+            host_instance = instance or self._datastore_instance_from_path(getattr(mount_info, "path", None))
+            metric = self._safe_call(perf.datastore_latency, host, str(host_instance), context="datastore.host.latency") if host_instance else None
+            if metric is None:
+                unread_hosts += 1
+                continue
+            value, operation = metric
+            candidates.append((value, self._entity_name(host), operation))
+        result = {"latency_unread_host_count": unread_hosts, "latency_disconnected_host_count": disconnected_hosts}
+        if disconnected_hosts and not (candidates or unread_hosts):
+            result["latency_all_hosts_disconnected"] = True
+        if candidates:
+            value, host, operation = max(candidates, key=lambda item: item[0])
+            result.update(latency_avg_ms=value, latency_host_name=host, latency_operation=operation)
+        return result
 
-    def _thin_overcommit_ratio(self, capacity: int, free: int, uncommitted: Any) -> float | None:
-        if not capacity:
+    @staticmethod
+    def _datastore_instance_from_path(value: Any) -> str | None:
+        if not value:
             return None
-        if uncommitted is None:
+        try:
+            path = urllib.parse.unquote(urllib.parse.urlsplit(str(value)).path).rstrip("/")
+        except ValueError:
+            return None
+        prefix = "/vmfs/volumes/"
+        if not path.startswith(prefix):
+            return None
+        volume = path[len(prefix):]
+        # A volume name can be a human-readable alias. Only identifiers are valid here.
+        pattern = r"(?:[0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{8}|[0-9a-f]{8}(?:-[0-9a-f]+){2,4}|(?:vsan|vvol):[0-9a-f-]{16,})"
+        return volume if re.fullmatch(pattern, volume, re.IGNORECASE) else None
+
+    def _datastore_mounts(self, datastore: Any) -> list[Any] | None:
+        mounts = self._safe_getattr(datastore, "host", context="datastore.host")
+        return self._safe_sequence(mounts, context="datastore.host")
+
+    def _datastore_multipath_applicable(self, datastore_type: str, attached_host_count: int | None) -> bool | None:
+        if not datastore_type or attached_host_count is None:
+            return None
+        return datastore_type.casefold() == "vmfs" and attached_host_count > 1
+
+    def _thin_overcommit_ratio(self, capacity: int | None, free: int | None, uncommitted: Any) -> float | None:
+        if not capacity or free is None or uncommitted is None:
             return None
         provisioned = (capacity - free) + int(uncommitted or 0)
         return round((provisioned / capacity) * 100, 2)
@@ -2141,6 +3091,8 @@ class PyVmomiCollector:
         return str(datastore_type) if datastore_type else None, None
 
     def _datastore_filesystem_legacy(self, filesystem_type: str | None, filesystem_version: str | None) -> bool | None:
+        if not filesystem_type:
+            return None
         if filesystem_type != "VMFS":
             return False
         if filesystem_version is None:
@@ -2152,14 +3104,15 @@ class PyVmomiCollector:
 
     def _vmkernel_mtu_values(self, host: Any) -> list[int] | None:
         network = getattr(getattr(host, "config", None), "network", None)
-        vnics = list(getattr(network, "vnic", []) or []) if network else []
-        if not network:
+        vnics = getattr(network, "vnic", None)
+        if vnics is None:
             return None
         values: list[int] = []
         for vnic in vnics:
             mtu = getattr(getattr(vnic, "spec", None), "mtu", None)
-            if mtu is not None:
-                values.append(int(mtu))
+            if mtu is None:
+                return None
+            values.append(int(mtu))
         return values
 
     def _vmotion_vmk_count(self, host: Any) -> int | None:
@@ -2341,13 +3294,15 @@ class PyVmomiCollector:
                 switch_name = getattr(group_spec, "vswitchName", None)
                 for vswitch in getattr(network, "vswitch", []) or []:
                     if getattr(vswitch, "name", None) == switch_name:
-                        return len(getattr(vswitch, "pnic", []) or [])
+                        pnics = getattr(vswitch, "pnic", None)
+                        return None if pnics is None else len(pnics)
         distributed_port = getattr(spec, "distributedVirtualPort", None)
         switch_uuid = getattr(distributed_port, "switchUuid", None) if distributed_port else None
         if switch_uuid:
             for proxy_switch in getattr(network, "proxySwitch", []) or []:
                 if getattr(proxy_switch, "dvsUuid", None) == switch_uuid:
-                    return len(getattr(proxy_switch, "pnic", []) or [])
+                    pnics = getattr(proxy_switch, "pnic", None)
+                    return None if pnics is None else len(pnics)
         return None
 
     def _active_nics_from_policy(self, policy: Any) -> list[str] | None:
@@ -2587,6 +3542,8 @@ class PyVmomiCollector:
             or ""
         ).strip()
         key = str(getattr(current, "key", "") or "").strip().lower()
+        if not (label or key):
+            return {"policy": None, "high_performance": None}
         normalized = label.casefold()
         high_performance = (
             "high performance" in normalized
@@ -2597,45 +3554,19 @@ class PyVmomiCollector:
         return {"policy": label or key or None, "high_performance": high_performance}
 
     def _host_resource_allocation(self, host: Any) -> dict[str, Any]:
-        hardware = getattr(host, "hardware", None)
-        cpu_info = getattr(hardware, "cpuInfo", None) if hardware else None
+        hardware = self._safe_getattr(host, "hardware", context="host.hardware")
+        cpu_info = getattr(hardware, "cpuInfo", None)
         pcpu_count = getattr(cpu_info, "numCpuCores", None) or getattr(cpu_info, "numCpuThreads", None)
-        memory_size = getattr(hardware, "memorySize", None) if hardware else None
+        memory_size = getattr(hardware, "memorySize", None)
         memory_capacity_mb = int(memory_size / (1024 * 1024)) if memory_size else None
-        vcpu_allocated = 0
-        memory_allocated_mb = 0
-        saw_vm = False
-        for vm in getattr(host, "vm", []) or []:
-            if self._is_system_vm_name(getattr(vm, "name", "")):
-                continue
-            config = getattr(vm, "config", None)
-            hardware_config = getattr(config, "hardware", None) if config else None
-            vcpu = getattr(hardware_config, "numCPU", None) if hardware_config else None
-            memory_mb = getattr(hardware_config, "memoryMB", None) if hardware_config else None
-            if vcpu is not None:
-                vcpu_allocated += int(vcpu)
-                saw_vm = True
-            if memory_mb is not None:
-                memory_allocated_mb += int(memory_mb)
-                saw_vm = True
-        if pcpu_count is None or memory_capacity_mb is None:
-            return {
-                "pcpu_count": pcpu_count,
-                "memory_capacity_mb": memory_capacity_mb,
-                "vcpu_allocated": vcpu_allocated if saw_vm else None,
-                "memory_allocated_mb": memory_allocated_mb if saw_vm else None,
-                "vcpu_to_pcpu_ratio": None,
-                "memory_allocation_ratio": None,
-                "resource_overcommit": None,
-            }
-        cpu_ratio = round(vcpu_allocated / int(pcpu_count), 2) if int(pcpu_count) > 0 else None
-        memory_ratio = round(memory_allocated_mb / memory_capacity_mb, 2) if memory_capacity_mb > 0 else None
-        overcommit = bool(
-            (cpu_ratio is not None and cpu_ratio >= HOST_CPU_OVERCOMMIT_RATIO_WARNING)
-            or (memory_ratio is not None and memory_ratio >= HOST_MEMORY_OVERCOMMIT_RATIO_WARNING)
-        )
+        vcpu_allocated, memory_allocated_mb = self._host_vm_allocations(host)
+        cpu_ratio = round(vcpu_allocated / pcpu_count, 2) if pcpu_count and vcpu_allocated is not None else None
+        memory_ratio = round(memory_allocated_mb / memory_capacity_mb, 2) if memory_capacity_mb and memory_allocated_mb is not None else None
+        overcommit = None
+        if cpu_ratio is not None and memory_ratio is not None:
+            overcommit = cpu_ratio >= HOST_CPU_OVERCOMMIT_RATIO_WARNING or memory_ratio >= HOST_MEMORY_OVERCOMMIT_RATIO_WARNING
         return {
-            "pcpu_count": int(pcpu_count),
+            "pcpu_count": pcpu_count,
             "memory_capacity_mb": memory_capacity_mb,
             "vcpu_allocated": vcpu_allocated,
             "memory_allocated_mb": memory_allocated_mb,
@@ -2643,6 +3574,29 @@ class PyVmomiCollector:
             "memory_allocation_ratio": memory_ratio,
             "resource_overcommit": overcommit,
         }
+
+    def _host_vm_allocations(self, host: Any) -> tuple[int | None, int | None]:
+        vms = self._safe_sequence(self._safe_getattr(host, "vm", context="host.vm"), context="host.vm")
+        if vms is None:
+            return None, None
+        vcpu_allocated, memory_allocated_mb = 0, 0
+        for vm in vms:
+            runtime = self._safe_getattr(vm, "runtime", context="host.vm[].runtime")
+            power_state = getattr(runtime, "powerState", None)
+            if power_state in {"poweredOff", "suspended"}:
+                continue
+            config = self._safe_getattr(vm, "config", context="host.vm[].config")
+            template = getattr(config, "template", None)
+            if template is True:
+                continue
+            if power_state != "poweredOn" or template is not False:
+                return None, None
+            hardware = getattr(config, "hardware", None)
+            vcpu = getattr(hardware, "numCPU", None)
+            memory_mb = getattr(hardware, "memoryMB", None)
+            vcpu_allocated = vcpu_allocated + vcpu if vcpu_allocated is not None and vcpu else None
+            memory_allocated_mb = memory_allocated_mb + memory_mb if memory_allocated_mb is not None and memory_mb else None
+        return vcpu_allocated, memory_allocated_mb
 
     def _collect_vsan_inventory(
         self,
@@ -2681,6 +3635,9 @@ class PyVmomiCollector:
         except Exception as exc:  # noqa: BLE001 - vSAN API availability depends on vCenter/vSAN version
             return {"status": self._exception_status(exc), "collection_error": self._exception_message(exc), "clusters": {}}
 
+        if self._metrics is not None:
+            for managed in mos.values():
+                self._metrics.attach(getattr(managed, "_stub", None))
         summaries: dict[str, dict[str, Any]] = {}
         for cluster in vsan_clusters:
             name = self._entity_name(cluster)
@@ -2693,7 +3650,7 @@ class PyVmomiCollector:
                 include_object_inventory=include_object_inventory,
             )
         storage_policy = (
-            self._collect_vsan_storage_policy_status(service_instance, vsan_clusters, vms or [])
+            self._measure_collection("storage_policy", self._collect_vsan_storage_policy_status, service_instance, vsan_clusters, vms or [])
             if include_storage_policy
             else {"collection_status": "not_requested", "items": []}
         )
@@ -2855,16 +3812,11 @@ class PyVmomiCollector:
         """Read cached REST compliance first; PBM is only a compatibility fallback."""
 
         rest_items: list[dict[str, Any]] = []
-        if vms:
-            for vm in vms:
+        vsan_vms = [vm for vm in (vms or []) if self._vm_on_vsan(vm) is True]
+        self._prefetch_rest_storage_policies(vsan_vms)
+        if vsan_vms:
+            for vm in vsan_vms:
                 vm_name = str(self._safe_getattr(vm, "name", "") or "")
-                vm_datastores = self._safe_sequence(self._safe_getattr(vm, "datastore", None, f"vm[{vm_name}].datastore"), f"vm[{vm_name}].datastore") or []
-                is_vsan_vm = any(
-                    str(self._safe_getattr(self._safe_getattr(ds, "summary", None, "datastore.summary"), "type", "", "datastore.summary.type") or "").casefold() == "vsan"
-                    for ds in vm_datastores
-                )
-                if not is_vsan_vm:
-                    continue
                 compliance = self._rest_storage_policy_compliance(vm)
                 if compliance.get("collection_status") != "collected":
                     continue
@@ -2889,69 +3841,78 @@ class PyVmomiCollector:
                             "policy_name": disk.get("policy_name"),
                         })
         if rest_items:
+            complete = all(self._rest_policy_cache.get(str(vm._moId), {}).get("collection_status") == "collected" for vm in vsan_vms)
             return self._policy_summary_from_items(
                 rest_items,
                 source="vcenter_rest.GET /api/vcenter/vm/{vm}/storage/policy/compliance",
                 scope="vm_home_and_vmdk",
-                coverage="full",
+                coverage="full" if complete else "partial",
                 pbm_confirmed=False,
-                collection_status="collected",
+                collection_status="collected" if complete else "partial",
             )
 
-        source = {
-            "transport": "pbm_api",
-            "managed_object": "PbmProfileManager/PbmComplianceManager",
-            "method": "QueryAssociatedProfile/CheckCompliance",
-            "vmodl_version": "pbm.version.version1",
-        }
+        source = "pbm_api:PbmComplianceManager.QueryByRollupComplianceStatus"
+        missing = self._policy_summary_from_items(
+            [], source=source, scope="vm_rollup", coverage="rollup_only", pbm_confirmed=False,
+            collection_status="not_collected",
+        )
+        if not vsan_vms:
+            return missing
         try:
             from pyVmomi import SoapStubAdapter, pbm
 
             vcenter_stub = getattr(service_instance, "_stub", None)
+            version = pbm.compliance.ComplianceManager._GetMethodInfo("QueryByRollupComplianceStatus").version
             pbm_stub = SoapStubAdapter(
-                host=self.host,
-                port=self.port,
-                path="/pbm/sdk",
-                version="pbm.version.version1",
-                sslContext=ssl._create_unverified_context() if not self.ssl_verify else None,
-                httpConnectionTimeout=self.timeout,
+                host=self.host, port=self.port, path="/pbm/sdk", version=version,
+                sslContext=tls_policy.create_ssl_context(), httpConnectionTimeout=self.timeout,
                 sessionId=getattr(vcenter_stub, "sessionId", None),
             )
-            pbm_content = pbm.ServiceInstance("ServiceInstance", pbm_stub).RetrieveContent()
-            profile_manager = pbm_content.profileManager
-            compliance_manager = pbm_content.complianceManager
-            server_uuid = getattr(getattr(service_instance.RetrieveContent(), "about", None), "instanceUuid", None)
-            items: list[dict[str, Any]] = []
-            for cluster in clusters:
-                for host in getattr(cluster, "host", []) or []:
-                    for vm in getattr(host, "vm", []) or []:
-                        ref = pbm.ServerObjectRef(objectType="virtualMachine", key=str(getattr(vm, "_moId", "")), serverUuid=server_uuid)
-                        profile_ids = profile_manager.QueryAssociatedProfile(entity=ref) or []
-                        for profile_id in profile_ids:
-                            results = compliance_manager.CheckCompliance(entities=[ref], profile=profile_id) or []
-                            for result in results:
-                                items.append({
-                                    "vm_name": str(getattr(vm, "name", "")),
-                                    "entity_id": str(getattr(result, "entity", "")),
-                                    "policy_id": str(getattr(profile_id, "uniqueId", "")),
-                                    "policy_uuid": str(getattr(profile_id, "uniqueId", "")),
-                                    "policy_name": str(getattr(profile_id, "name", "") or ""),
-                                    "scope": "vm_home_and_vmdk",
-                                    "status": str(getattr(result, "complianceStatus", "unknown")),
-                                    "compliance_status": str(getattr(result, "complianceStatus", "unknown")),
-                                    "checked_at": self._vsan_scalar(getattr(result, "checkTime", None)),
-                                })
-            return self._policy_summary_from_items(
-                items,
-                source="pbm_api:PbmProfileManager/PbmComplianceManager",
-                scope="vm_home_and_vmdk",
-                coverage="full",
-                pbm_confirmed=True,
-                collection_status="collected",
-            )
-        except Exception as exc:  # noqa: BLE001 - policy is an independent module
-            self._record_collection_warning("storage_policy", exc)
-            return {"collection_status": self._exception_status(exc), "checked_count": None, "compliant_count": None, "noncompliant_count": None, "unknown_count": None, "items": [], "error": self._exception_message(exc), "source": source}
+            if getattr(vcenter_stub, "cookie", None):
+                pbm_stub.cookie = vcenter_stub.cookie
+            if self._metrics is not None:
+                self._metrics.attach(pbm_stub)
+            try:
+                manager = pbm.ServiceInstance("ServiceInstance", pbm_stub).RetrieveContent().complianceManager
+                return self._read_pbm_rollup(manager, vsan_vms, source)
+            finally:
+                pbm_stub.DropConnections()
+        except Exception as exc:  # noqa: BLE001 - cached results may be unavailable on older versions.
+            self._collection_diagnostics.append({
+                "context": "storage_policy.pbm_rollup", "status": self._exception_status(exc), "error_type": type(exc).__name__,
+            })
+            return missing
+
+    def _read_pbm_rollup(self, manager, vms, source):
+        names = {str(vm._moId): self._entity_name(vm) for vm in vms if getattr(vm, "_moId", None)}
+        observations = {}
+        for status in ("compliant", "nonCompliant", "outOfDate", "notApplicable", "unknown"):
+            try:
+                refs = manager.QueryByRollupComplianceStatus(status=status)
+            except Exception as exc:
+                if not observations:
+                    raise
+                self._collection_diagnostics.append({
+                    "context": "storage_policy.pbm_rollup", "status": "partial", "error_type": type(exc).__name__,
+                })
+                break
+            for ref in refs or []:
+                key = str(getattr(ref, "key", "") or "")
+                if key in names:
+                    observations.setdefault(key, set()).add(status)
+        items = []
+        for key, statuses in observations.items():
+            if len(statuses) == 1:
+                status = next(iter(statuses))
+                items.append({
+                    "vm_name": names[key], "entity_id": key, "scope": "vm_rollup", "status": status,
+                    "policy_id": None, "policy_uuid": None, "policy_name": None, "checked_at": None,
+                    "compliance_status": status,
+                })
+        return self._policy_summary_from_items(
+            items, source=source, scope="vm_rollup", coverage="rollup_only", pbm_confirmed=False,
+            collection_status="partial" if items else "not_collected",
+        )
 
     def _cluster_has_vsan_datastore(self, cluster: Any) -> bool:
         for datastore in getattr(cluster, "datastore", []) or []:
@@ -3073,6 +4034,7 @@ class PyVmomiCollector:
             "native_overall_health_description": native_overall_health_description,
             "native_timestamp": self._vsan_scalar(native_timestamp),
             "health_checks": health_details,
+            "standard_health_checks": vsan_standard_health.read_checks(health_summary),
             "physical_disks": physical_disks,
             "health_issue_count": health_count,
             "disk_health_issue_count": disk_count,
@@ -3586,12 +4548,12 @@ class PyVmomiCollector:
 
     def _vsan_datastore_info(
         self,
-        datastore_is_vsan: bool,
+        datastore_is_vsan: bool | None,
         cluster_names: list[str],
-        used_percent: float,
+        used_percent: float | None,
         free_gb: float | None,
         capacity_gb: float | None,
-        capacity_issue: bool,
+        capacity_issue: bool | None,
         vsan_inventory: dict[str, Any] | None,
     ) -> dict[str, Any]:
         if not datastore_is_vsan:
@@ -3673,11 +4635,17 @@ class PyVmomiCollector:
         issue_count = None if status != "collected" or cluster_enabled is None or any(value is None for value in (health_issues, disk_issues, object_issues)) else (
             (0 if cluster_enabled is not False else 1) + len(health_issues) + len(disk_issues) + len(object_issues)
         )
+        standard_health = vsan_standard_health.summarize_checks(selected)
+        if standard_health is not None:
+            issue_count = standard_health["issue_count"]
         return {
             "vsan_used_percent": used_percent,
             "vsan_free_gb": free_gb,
             "vsan_capacity_issue": capacity_issue,
-            "vsan_capacity_status": "high" if used_percent >= VSAN_DATASTORE_USED_WARNING_PERCENT else "attention" if used_percent >= VSAN_DATASTORE_USED_ATTENTION_PERCENT else "normal",
+            "vsan_capacity_status": ("unknown" if used_percent is None else
+                                     "high" if used_percent >= VSAN_DATASTORE_USED_WARNING_PERCENT else
+                                     "attention" if used_percent >= VSAN_DATASTORE_USED_ATTENTION_PERCENT else "normal"),
+            "vsan_standard_health": standard_health,
             "vsan_api_status": status,
             "vsan_collection_error": "; ".join(errors) or None,
             "vsan_cluster_enabled": cluster_enabled,
@@ -3751,7 +4719,7 @@ class PyVmomiCollector:
             return fn(*args, **kwargs)
         with _VSAN_SSL_CONTEXT_LOCK:
             previous_context = ssl._create_default_https_context  # noqa: SLF001 - keep vSAN subcalls aligned with ssl_no_verify.
-            ssl._create_default_https_context = ssl._create_unverified_context  # noqa: SLF001
+            ssl._create_default_https_context = tls_policy.create_ssl_context  # noqa: SLF001
             try:
                 return fn(*args, **kwargs)
             finally:
@@ -3912,24 +4880,24 @@ class PyVmomiCollector:
                 names.append(name)
         return names
 
-    def _datastore_is_vsan(self, datastore: Any, datastore_type: str) -> bool:
+    def _datastore_is_vsan(self, datastore: Any, datastore_type: str) -> bool | None:
         summary_type = str(getattr(getattr(datastore, "summary", None), "type", "") or datastore_type or "")
-        return summary_type.casefold() == "vsan"
+        return None if not summary_type else summary_type.casefold() == "vsan"
 
-    def _datastore_is_local(self, datastore: Any, datastore_type: str) -> bool:
+    def _datastore_is_local(self, datastore: Any, datastore_type: str) -> bool | None:
         if self._datastore_is_vsan(datastore, datastore_type):
             return False
         normalized_type = datastore_type.casefold()
         if not normalized_type:
+            return None
+        if normalized_type not in LOCAL_DATASTORE_TYPES:
             return False
-        if normalized_type in SHARED_DATASTORE_TYPES:
-            return False
-        if normalized_type and normalized_type not in LOCAL_DATASTORE_TYPES:
-            return False
-        mounts = self._safe_sequence(self._safe_getattr(datastore, "host", [], context="datastore.host"), context="datastore.host") or []
-        return len(mounts) <= 1
+        mounts = self._datastore_mounts(datastore)
+        return None if mounts is None else len(mounts) <= 1
 
-    def _datastore_cross_cluster_shared(self, datastore: Any, datastore_type: str, cluster_names: list[str]) -> bool:
+    def _datastore_cross_cluster_shared(self, datastore: Any, datastore_type: str, cluster_names: list[str]) -> bool | None:
+        if not datastore_type:
+            return None
         if self._datastore_is_vsan(datastore, datastore_type):
             return False
         if datastore_type.casefold() in {"vsan", "vvolds"}:
@@ -3942,25 +4910,37 @@ class PyVmomiCollector:
         datastores = getattr(vm, "datastore", None)
         if datastores is None:
             return {"datastore_names": None, "local_datastore_names": None, "vm_on_local_datastore": None}
-        for datastore in datastores or []:
+        local_complete = True
+        for datastore in datastores:
             summary = getattr(datastore, "summary", None)
             name = str(getattr(summary, "name", None) or self._entity_name(datastore))
             if name and name not in datastore_names:
                 datastore_names.append(name)
             datastore_type = str(getattr(summary, "type", "") or "")
-            if self._datastore_is_local(datastore, datastore_type) and name and name not in local_datastore_names:
+            is_local = self._datastore_is_local(datastore, datastore_type)
+            if is_local is None:
+                local_complete = False
+            elif is_local and name and name not in local_datastore_names:
                 local_datastore_names.append(name)
         return {
             "datastore_names": datastore_names,
-            "local_datastore_names": local_datastore_names,
-            "vm_on_local_datastore": bool(local_datastore_names),
+            "local_datastore_names": local_datastore_names if local_complete else None,
+            "vm_on_local_datastore": bool(local_datastore_names) if local_complete else None,
         }
 
-    def _is_system_vm_name(self, name: Any) -> bool:
-        text = str(name or "").strip()
-        if not text:
-            return False
-        return any(pattern.search(text) for pattern in SYSTEM_VM_NAME_PATTERNS)
+    def _read_vcenter_guest_addresses(self, content: Any, about: Any) -> set[str]:
+        if self._safe_getattr(about, "apiType", context="vcenter.apiType") == "HostAgent":
+            return set()
+        settings = self._safe_getattr(content, "setting", context="vcenter.setting")
+        query = getattr(settings, "QueryOptions", None)
+        fqdn = None
+        if query is not None:
+            options = self._safe_call(query, name="VirtualCenter.FQDN", context="vcenter.VirtualCenter.FQDN")
+            for option in options or []:
+                if str(getattr(option, "key", "")).casefold() == "virtualcenter.fqdn":
+                    fqdn = getattr(option, "value", None)
+                    break
+        return {address for value in (self.host, fqdn) if (address := network_identity(value))}
 
     def _vm_guest_os_actual(self, guest: Any) -> str | None:
         value = getattr(guest, "guestFullName", None) if guest else None
@@ -3972,7 +4952,7 @@ class PyVmomiCollector:
         value = getattr(config, "guestFullName", None) or getattr(config, "guestId", None)
         return str(value).strip() if value else None
 
-    def _guest_os_mismatch(self, actual: str | None, configured: str | None, tools_running: bool) -> bool | None:
+    def _guest_os_mismatch(self, actual: str | None, configured: str | None, tools_running: bool | None) -> bool | None:
         if tools_running is not True:
             return None
         if not actual or not configured:
@@ -4006,10 +4986,10 @@ class PyVmomiCollector:
         vcpu_count: int | None,
         memory_configured_mb: int | None,
     ) -> bool | None:
-        if cpu_reservation_mhz is None or memory_reservation_mb is None:
+        if cpu_reservation_mhz is None or memory_reservation_mb is None or not vcpu_count or not memory_configured_mb:
             return None
-        cpu_high = bool(vcpu_count and cpu_reservation_mhz >= int(vcpu_count) * 2000)
-        memory_high = bool(memory_configured_mb and memory_reservation_mb >= int(memory_configured_mb) * 0.5)
+        cpu_high = cpu_reservation_mhz >= vcpu_count * 2000
+        memory_high = memory_reservation_mb >= memory_configured_mb * 0.5
         return cpu_high or memory_high
 
     def _hardware_version_number(self, version: Any) -> int | None:
@@ -4036,6 +5016,7 @@ class PyVmomiCollector:
             return None
         thin_count = 0
         nonpersistent_count = 0
+        thin_complete = mode_complete = True
         modes: set[str] = set()
         for device in devices:
             if not isinstance(device, vim.vm.device.VirtualDisk):
@@ -4048,14 +5029,18 @@ class PyVmomiCollector:
                 modes.add("thin")
             elif thin is False:
                 modes.add("thick")
+            else:
+                thin_complete = False
             if mode:
                 modes.add(str(mode))
                 if str(mode).lower() == "independent_nonpersistent":
                     nonpersistent_count += 1
+            else:
+                mode_complete = False
         return {
-            "thin_disk_count": thin_count,
-            "nonpersistent_disk_count": nonpersistent_count,
-            "disk_provisioning_modes": sorted(modes),
+            "thin_disk_count": thin_count if thin_complete else None,
+            "nonpersistent_disk_count": nonpersistent_count if mode_complete else None,
+            "disk_provisioning_modes": sorted(modes) if thin_complete and mode_complete else None,
         }
 
     def _vmware_tools_install_state(self, guest: Any) -> tuple[bool | None, str | None]:
@@ -4133,6 +5118,25 @@ class PyVmomiCollector:
             return None
         return sum(1 for device in devices if isinstance(device, vim.vm.device.VirtualPCIPassthrough))
 
+    def _vm_iso_paths(self, devices: list[Any] | None, vim: Any) -> list[str] | None:
+        if devices is None:
+            return None
+        paths: set[str] = set()
+        for device in devices:
+            if not isinstance(device, vim.vm.device.VirtualCdrom):
+                continue
+            connected = getattr(getattr(device, "connectable", None), "connected", None)
+            if connected is None:
+                return None
+            if connected:
+                backing = getattr(device, "backing", None)
+                if backing is None:
+                    return None
+                file_name = getattr(backing, "fileName", None)
+                if file_name:
+                    paths.add(str(file_name).strip())
+        return sorted(paths)
+
     def _vm_devices(self, vm: Any) -> list[Any] | None:
         config = getattr(vm, "config", None)
         hardware = getattr(config, "hardware", None) if config else None
@@ -4146,43 +5150,65 @@ class PyVmomiCollector:
             return None
         return cpu_limit_mhz >= 0 or memory_limit_mb >= 0
 
-    def _powered_off_days(self, vm: Any, content: Any | None) -> int | None:
-        runtime = getattr(vm, "runtime", None)
-        power_state = str(getattr(runtime, "powerState", "") or "")
+    def _read_power_off_events(self, content, powered_off_ids, progress):
+        if not powered_off_ids:
+            return {}
+        from pyVmomi import vim
+        from vstacklens.collection.property_snapshot import SnapshotCancelledError
+
+        manager = self._safe_getattr(content, "eventManager", None)
+        if manager is None:
+            return {}
+        end = datetime.now(UTC)
+        begin = end - timedelta(days=370)
+        spec = vim.event.EventFilterSpec(
+            eventTypeId=["VmPoweredOffEvent"],
+            time=vim.event.EventFilterSpec.ByTime(beginTime=begin, endTime=end),
+        )
+        cursor = None
+        latest = {}
+        try:
+            if self.cancel_requested():
+                raise SnapshotCancelledError("关机事件读取已取消")
+            cursor = manager.CreateCollectorForEvents(filter=spec)
+            cursor.RewindCollector()
+            while not self.cancel_requested():
+                progress()
+                events = cursor.ReadNextEvents(maxCount=500)
+                if not events:
+                    return latest
+                for event in events:
+                    if not isinstance(event, vim.event.VmPoweredOffEvent):
+                        continue
+                    vm = getattr(getattr(event, "vm", None), "vm", None)
+                    key = str(getattr(vm, "_moId", "") or "")
+                    time = getattr(event, "createdTime", None)
+                    if key not in powered_off_ids or not isinstance(time, datetime):
+                        continue
+                    time = time if time.tzinfo else time.replace(tzinfo=UTC)
+                    if begin <= time <= end and (key not in latest or latest[key] < time):
+                        latest[key] = time
+            raise SnapshotCancelledError("关机事件读取已取消")
+        except SnapshotCancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - a partial history does not establish the latest event.
+            self._collection_diagnostics.append({
+                "context": "vm_power_off_history", "status": self._exception_status(exc), "error_type": type(exc).__name__,
+            })
+            return {}
+        finally:
+            if cursor is not None:
+                self._safe_call(cursor.DestroyCollector, context="vm_power_off_history.cleanup")
+
+    def _powered_off_days(self, vm: Any, power_state: Any) -> int | None:
+        if not power_state:
+            return None
         if power_state != "poweredOff":
             return 0
-        event_time = self._last_powered_off_event_time(vm, content)
+        event_time = self._power_off_events.get(str(getattr(vm, '_moId', '') or ''))
         if event_time is None:
             return None
-        if event_time.tzinfo is None:
-            event_time = event_time.replace(tzinfo=UTC)
         return max(0, (datetime.now(UTC) - event_time.astimezone(UTC)).days)
-
-    def _last_powered_off_event_time(self, vm: Any, content: Any | None) -> datetime | None:
-        event_manager = getattr(content, "eventManager", None) if content else None
-        if event_manager is None:
-            return None
-        try:
-            from pyVmomi import vim
-
-            end = datetime.now(UTC)
-            begin = end - timedelta(days=370)
-            entity = vim.event.EventFilterSpec.ByEntity(entity=vm, recursion="self")
-            time_filter = vim.event.EventFilterSpec.ByTime(beginTime=begin, endTime=end)
-            event_filter = vim.event.EventFilterSpec(entity=entity, time=time_filter)
-            events = event_manager.QueryEvents(filter=event_filter)
-        except Exception:  # noqa: BLE001 - event history can be restricted
-            return None
-        latest: datetime | None = None
-        for event in events or []:
-            event_name = type(event).__name__.lower()
-            full_text = str(getattr(event, "fullFormattedMessage", "") or "").lower()
-            if "poweredoff" not in event_name and "powered off" not in full_text and "power off" not in full_text:
-                continue
-            created = getattr(event, "createdTime", None)
-            if isinstance(created, datetime) and (latest is None or created > latest):
-                latest = created
-        return latest
 
     def _sum_optional_counts(self, *values: int | None) -> int | None:
         if any(value is None for value in values):
@@ -4232,110 +5258,62 @@ class PyVmomiCollector:
         walk(root_list)
         return details
 
-    def _global_red_alarm_count(self, entities: list[Any]) -> int | None:
-        counts: list[int] = []
-        for entity in entities:
-            try:
-                count = self._triggered_alarm_count(entity)
-            except Exception as exc:  # noqa: BLE001 - per-object alarm reads must not abort collection.
-                self._record_collection_warning("alarm.count", exc)
-                count = None
-            if count is not None:
-                counts.append(count)
-        if not counts:
-            return None
-        return sum(counts)
+    @staticmethod
+    def _observed_alarm_count(observed: int, unread: int | None) -> int | None:
+        return observed if observed or unread == 0 else None
 
-    def _global_red_alarm_details(self, entities: list[Any]) -> list[dict[str, str]] | None:
-        details: list[dict[str, str]] = []
-        readable = False
-        seen: set[tuple[str, str, str]] = set()
-        for entity in entities:
+    def _read_active_alarm_rows(self, content: Any) -> _AlarmRead:
+        return self._safe_call(self._active_alarm_rows, content, default=_AlarmRead(None, None), context="alarm.root.triggeredAlarmState")
+
+    def _active_alarm_rows(self, content: Any) -> _AlarmRead:
+        states = getattr(getattr(content, "rootFolder", None), "triggeredAlarmState", None)
+        if states is None:
+            return _AlarmRead(None, None)
+        if self._metrics is not None:
+            self._metrics.count("object_count", len(states))
+        active = {}
+        unread = 0
+        for state in states:
             try:
-                entity_details = self._triggered_alarm_details(entity)
-            except Exception as exc:  # noqa: BLE001 - keep later entities readable.
-                self._record_collection_warning("alarm.details", exc)
-                entity_details = None
-            if entity_details is None:
-                continue
-            readable = True
-            for item in entity_details:
-                key = (item.get("alarm_name", ""), item.get("entity_name", ""), item.get("status", ""))
-                if key in seen:
+                status = str(getattr(state, "overallStatus", "") or "").rsplit(".", 1)[-1].lower()
+                if status in {"green", "gray"}:
                     continue
-                seen.add(key)
-                details.append(item)
-        if not readable:
-            return None
-        return details
-
-    def _triggered_alarm_count(self, entity: Any) -> int | None:
-        if entity is None:
-            return None
-        alarm_states = self._safe_getattr(entity, "triggeredAlarmState", None, "alarm.count.triggeredAlarmState")
-        alarm_state_items = self._safe_sequence(alarm_states, "alarm.count.triggeredAlarmState")
-        if alarm_state_items is None:
-            return None
-        count = 0
-        for state in alarm_state_items:
-            status = str(self._safe_getattr(state, "overallStatus", "", "alarm.count.overallStatus") or "").lower()
-            if status == "red" or status.endswith(".red"):
-                count += 1
-        return count
-
-    def _triggered_alarm_details(self, entity: Any) -> list[dict[str, str]] | None:
-        if entity is None:
-            return None
-        alarm_states = self._safe_getattr(entity, "triggeredAlarmState", None, "alarm.details.triggeredAlarmState")
-        alarm_state_items = self._safe_sequence(alarm_states, "alarm.details.triggeredAlarmState")
-        if alarm_state_items is None:
-            return None
-        details: list[dict[str, str]] = []
-        for state in alarm_state_items:
-            try:
-                status = str(self._safe_getattr(state, "overallStatus", "", "alarm.details.overallStatus") or "")
-                normalized = status.lower()
-                if normalized != "red" and not normalized.endswith(".red"):
+                acknowledged = getattr(state, "acknowledged", None) is True
+                alarm, entity = getattr(state, "alarm", None), getattr(state, "entity", None)
+                alarm_id, entity_id = getattr(alarm, "_moId", None), getattr(entity, "_moId", None)
+                if acknowledged and not (alarm_id and entity_id):
                     continue
-                alarm = self._safe_getattr(state, "alarm", None, "alarm.details.alarm")
-                info = self._safe_getattr(alarm, "info", None, "alarm.details.alarm.info") if alarm else None
-                alarm_name = (
-                    self._safe_getattr(info, "name", None, "alarm.details.alarm.info.name")
-                    if info
-                    else None
-                ) or (
-                    self._safe_getattr(alarm, "name", None, "alarm.details.alarm.name")
-                    if alarm
-                    else None
-                ) or "未命名告警"
-                alarm_entity = self._safe_getattr(state, "entity", None, "alarm.details.entity") or entity
-                entity_name = (
-                    self._safe_getattr(alarm_entity, "name", None, "alarm.details.entity.name")
-                    or self._safe_getattr(entity, "name", None, "alarm.details.root.name")
-                    or self._safe_getattr(alarm_entity, "_moId", "", "alarm.details.entity.moid")
-                )
-                details.append(
-                    {
-                        "alarm_name": str(alarm_name),
-                        "entity_name": str(entity_name or "未获取"),
-                        "status": "红色",
-                    }
-                )
-            except Exception as exc:  # noqa: BLE001 - one bad alarm state must not hide other alarms.
+                if not alarm_id or not entity_id:
+                    raise ValueError("告警或对象标识缺失")
+                if not acknowledged and status not in {"red", "yellow"}:
+                    raise ValueError("告警颜色无法识别")
+            except Exception as exc:  # noqa: BLE001 - isolate a single unreadable alarm state.
+                unread += 1
                 self._record_collection_warning("alarm.details.state", exc)
-        return details
+                continue
+            key = (str(alarm_id), str(entity_id))
+            if acknowledged:
+                active[key] = None
+            elif key not in active or (active[key] is not None and status == "red"):
+                active[key] = (status, alarm, entity)
 
-    def _alarm_collection_status(
-        self,
-        red_alarm_count: int | None,
-        active_red_alarms: list[dict[str, str]] | None,
-        warnings: list[dict[str, Any]],
-    ) -> str:
-        if red_alarm_count is None:
-            return "unavailable"
-        if active_red_alarms is None or warnings:
-            return "partial"
-        return "collected"
+        rows = []
+        for (alarm_id, entity_id), value in active.items():
+            if value is None:
+                continue
+            status, alarm, entity = value
+            info = self._safe_getattr(alarm, "info", context="alarm.details.alarm.info")
+            alarm_name = getattr(info, "name", None) or self._safe_getattr(alarm, "name", context="alarm.details.alarm.name")
+            entity_name = self._safe_getattr(entity, "name", context="alarm.details.entity.name")
+            rows.append((entity_id, {
+                "alarm_name": str(alarm_name or "未命名告警"),
+                "entity_name": str(entity_name or "告警对象资料不足"),
+                "status": "红色" if status == "red" else "黄色",
+                "acknowledged": False,
+                "alarm_id": alarm_id,
+                "entity_id": entity_id,
+            }))
+        return _AlarmRead(rows, unread)
 
     def _normalize_lockdown_mode(self, value: Any) -> str | None:
         if value is None:
@@ -4464,31 +5442,8 @@ class PyVmomiCollector:
         return None, state["state"] == "perpetual"
 
     def _certificate_days_remaining(self) -> int | None:
-        ssl_context = ssl.create_default_context()
-        if not self.ssl_verify:
-            ssl_context = ssl._create_unverified_context()  # noqa: SLF001 - explicit customer-configurable option
-        try:
-            with socket.create_connection((self.host, self.port), timeout=10) as sock:
-                with ssl_context.wrap_socket(sock, server_hostname=self.host) as tls:
-                    der_cert = tls.getpeercert(binary_form=True)
-            if not der_cert:
-                return None
-            pem = ssl.DER_cert_to_PEM_cert(der_cert)
-            with tempfile.NamedTemporaryFile("w", suffix=".pem", delete=False, encoding="ascii") as cert_file:
-                cert_file.write(pem)
-                cert_path = Path(cert_file.name)
-            try:
-                decoded = ssl._ssl._test_decode_cert(str(cert_path))  # noqa: SLF001 - stdlib has no public DER parser
-            finally:
-                cert_path.unlink(missing_ok=True)
-            not_after = self._parse_datetime(decoded.get("notAfter"))
-            if not_after is None:
-                return None
-            if not_after.tzinfo is None:
-                not_after = not_after.replace(tzinfo=UTC)
-            return (not_after.astimezone(UTC) - datetime.now(UTC)).days
-        except Exception:  # noqa: BLE001 - certificate plugin should not fail inventory collection
-            return None
+        self._vcenter_certificate_info = self._tls_certificate_info(self.host, self.port, timeout=10, target_label='vCenter')
+        return self._vcenter_certificate_info.get('days_remaining')
 
     def _parse_datetime(self, value: Any) -> datetime | None:
         if isinstance(value, datetime):
@@ -4510,87 +5465,105 @@ class PyVmomiCollector:
                 continue
         return None
 
-    def _vcenter_admin_principals(self, content: Any) -> list[str] | None:
-        authorization = getattr(content, "authorizationManager", None)
-        if authorization is None:
-            return None
+    def _permission_inputs(self, content: Any):
+        if self._permission_cache is not None:
+            return self._permission_cache
         try:
-            roles = getattr(authorization, "roleList", []) or []
-            admin_role_ids = {
-                int(getattr(role, "roleId"))
-                for role in roles
-                if str(getattr(role, "name", "")).lower() in {"admin", "administrator", "administrators"}
-                or int(getattr(role, "roleId", 0)) == -1
-            }
-            permissions = authorization.RetrieveAllPermissions()
+            authorization = getattr(content, "authorizationManager", None)
+            roles = getattr(authorization, "roleList", None)
+            permissions = authorization.RetrieveAllPermissions() if roles is not None else None
         except Exception:  # noqa: BLE001 - permission inventory may be restricted
+            roles, permissions = None, None
+        if self._metrics is not None:
+            self._permission_cache = (roles, permissions)
+            self._metrics.count("object_count", len(permissions or []))
+        return roles, permissions
+
+    def _vcenter_admin_principals(self, content: Any) -> list[str] | None:
+        roles, permissions = self._permission_inputs(content)
+        if roles is None or permissions is None:
             return None
+        admin_role_ids = {
+            int(getattr(role, "roleId"))
+            for role in roles
+            if str(getattr(role, "name", "")).lower() in {"admin", "administrator", "administrators"}
+            or int(getattr(role, "roleId", 0)) == -1
+        }
         principals = {
             str(getattr(permission, "principal", ""))
-            for permission in permissions or []
+            for permission in permissions
             if getattr(permission, "roleId", None) in admin_role_ids and getattr(permission, "principal", None)
         }
         return sorted(principals)
 
     def _role_permission_inheritance_issues(self, content: Any) -> list[dict[str, str]] | None:
-        authorization = getattr(content, "authorizationManager", None)
-        if authorization is None:
+        roles, permissions = self._permission_inputs(content)
+        if roles is None or permissions is None:
             return None
-        try:
-            roles = getattr(authorization, "roleList", []) or []
-            role_names = {int(getattr(role, "roleId")): str(getattr(role, "name", "")) for role in roles}
-            permissions = authorization.RetrieveAllPermissions()
-        except Exception:  # noqa: BLE001 - permission inventory may be restricted
-            return None
-        issues: list[dict[str, str]] = []
-        for permission in permissions or []:
+        role_names = {int(getattr(role, "roleId")): str(getattr(role, "name", "")) for role in roles}
+        inherited = []
+        for permission in permissions:
             role_id = getattr(permission, "roleId", None)
             role_name = role_names.get(int(role_id), "") if role_id is not None else ""
-            if not bool(getattr(permission, "propagate", False)):
-                continue
             if role_id != -1 and role_name.lower() not in {"admin", "administrator", "administrators"}:
                 continue
-            entity = getattr(permission, "entity", None)
-            entity_name = getattr(entity, "name", None) or getattr(entity, "_moId", "") or "root"
-            principal = str(getattr(permission, "principal", "") or "")
-            if not principal:
-                continue
-            issues.append({"principal": principal, "role": role_name or "Administrator", "entity": str(entity_name)})
-        return issues
+            propagate = getattr(permission, "propagate", None)
+            if propagate is None:
+                return None
+            if propagate and (principal := str(getattr(permission, "principal", "") or "")):
+                inherited.append((principal, role_name or "Administrator", getattr(permission, "entity", None)))
+        from pyVmomi import vim
+        from vstacklens.collection.property_snapshot import PropertySnapshot
 
-    def _task_backlog_items(self, content: Any) -> list[dict[str, str]] | None:
+        snapshot = getattr(self._service_instance, "_stub", None)
+        if isinstance(snapshot, PropertySnapshot):
+            entities = [entity for _, _, entity in inherited if isinstance(entity, vim.ManagedEntity)]
+            if len(entities) > 1:
+                snapshot.prefetch(content.propertyCollector, entities, paths_by_type={vim.ManagedEntity: ("name",)})
+        return [
+            {"principal": principal, "role": role,
+             "entity": str(getattr(entity, "name", None) or getattr(entity, "_moId", "") or "root")}
+            for principal, role, entity in inherited
+        ]
+
+    def _task_backlog(self, content: Any) -> tuple[list[dict[str, str]] | None, int | None]:
         task_manager = getattr(content, "taskManager", None)
-        if task_manager is None:
-            return None
-        try:
-            tasks = getattr(task_manager, "recentTask", None)
-        except Exception:  # noqa: BLE001 - recent task inventory may be unavailable
-            return None
+        tasks = getattr(task_manager, "recentTask", None)
         if tasks is None:
-            return None
+            return None, None
+        if self._metrics is not None:
+            self._metrics.count("object_count", len(tasks))
         backlog: list[dict[str, str]] = []
-        for task in tasks or []:
-            info = getattr(task, "info", None)
-            state = str(getattr(info, "state", "") or "")
-            if state not in {"queued", "running"}:
+        unread = 0
+        for index, task in enumerate(tasks, start=1):
+            try:
+                info = task.info
+                state = str(getattr(info, "state", "") or "")
+                if state in {"success", "error"}:
+                    continue
+                if state not in {"queued", "running"}:
+                    raise ValueError("任务状态缺失或无法识别")
+            except Exception as exc:  # noqa: BLE001 - one unsupported reference must not hide other tasks
+                self._record_collection_warning(f"该条任务无法解析（第 {index} 条）", exc)
+                unread += 1
                 continue
-            entity = getattr(info, "entityName", None)
-            backlog.append(
-                {
-                    "name": str(getattr(getattr(info, "description", None), "message", "") or getattr(info, "name", "") or "task"),
-                    "state": state,
-                    "entity": str(entity or ""),
-                }
-            )
-        return backlog
+            description = self._safe_getattr(info, "description", context="vcenter.task.description")
+            message = self._safe_getattr(description, "message", context="vcenter.task.description.message")
+            name = message or self._safe_getattr(info, "name", context="vcenter.task.name")
+            entity = self._safe_getattr(info, "entityName", context="vcenter.task.entityName")
+            backlog.append({"name": str(name or "任务"), "state": state, "entity": str(entity or "")})
+        return backlog, unread
 
 
 class _PerformanceSampler:
+    DATASTORE_LATENCY_COUNTERS = {
+        "datastore.totalReadLatency.average": "读取",
+        "datastore.totalWriteLatency.average": "写入",
+    }
     METRIC_COUNTERS = {
         "cluster_cpu_usage_avg": ["cpu.usage.average"],
         "cpu_usage_avg": ["cpu.usage.average"],
         "memory_usage_avg": ["mem.usage.average"],
-        "latency_avg_ms": ["datastore.totalReadLatency.average", "datastore.totalWriteLatency.average"],
         "cpu_ready_percent": ["cpu.ready.summation"],
         "swap_or_balloon_mb": ["mem.swapped.average", "mem.vmmemctl.average"],
         "pnic_error_count": [
@@ -4601,25 +5574,155 @@ class _PerformanceSampler:
         ],
     }
 
-    def __init__(self, content: Any, plan: CollectionPlan) -> None:
+    def __init__(self, content: Any, plan: CollectionPlan, *, metrics: CollectionMetrics | None = None) -> None:
+        self.metrics = metrics
         self.perf_manager = getattr(content, "perfManager", None)
         self.plan = plan
         self.counter_ids = self._build_counter_ids()
+        self._datastore_latency_end: datetime | None = None
+        self._datastore_latency_by_host: dict[str, dict[str, tuple[float, str]]] = {}
+        self._queried_entities = set()
+        self._sample_cache = {}
 
-    def metric(self, entity: Any, canonical_metric: str) -> float | None:
+    @staticmethod
+    def _perf_entity_key(entity):
+        moid = getattr(entity, "_moId", None)
+        return type(entity), moid if moid else id(entity), getattr(entity, "_serverGuid", None)
+
+    def _metric_counter_ids(self, metric):
+        return [self.counter_ids[name] for name in self.METRIC_COUNTERS.get(metric, ()) if name in self.counter_ids]
+
+    def _metric_samples(self, entity, metric, counter_ids, window):
+        key = (self._perf_entity_key(entity), metric)
+        cache = getattr(self, "_sample_cache", None)
+        if cache is not None and key in cache:
+            return cache[key]
+        if metric == "cpu_ready_percent":
+            samples = self._query(entity, counter_ids, window, instance="")
+        else:
+            samples = self._query(entity, counter_ids, window)
+        if cache is not None and metric == "pnic_error_count":
+            cache[key] = samples
+        return samples
+
+    def preload(self, clusters, hosts, vms, cancelled, progress, *, report_count=None):
+        if self.perf_manager is None:
+            if report_count:
+                report_count(0, 0)
+            return
+        from pyVmomi import vim
+        from pyVmomi.VmomiSupport import ManagedObject
+
+        targets = (
+            ("cluster_cpu_usage_avg", clusters), ("cpu_usage_avg", hosts),
+            ("memory_usage_avg", hosts), ("pnic_error_count", hosts),
+            ("cpu_ready_percent", vms), ("swap_or_balloon_mb", vms),
+        )
+        work = []
+        for metric, candidates in targets:
+            entities = [item for item in candidates if isinstance(item, ManagedObject)]
+            counter_ids = self._metric_counter_ids(metric)
+            if entities and counter_ids:
+                work.append((metric, entities, counter_ids))
+        total = sum(len(entities) for _, entities, _ in work)
+        completed = 0
+        if report_count:
+            report_count(completed, total)
+        end = datetime.now(UTC)
+        for metric, entities, counter_ids in work:
+            window, _ = self._sampling(metric)
+            start = end - timedelta(minutes=window)
+
+            def specs(items, instance):
+                return [
+                    vim.PerformanceManager.QuerySpec(
+                        entity=entity, startTime=start, endTime=end, intervalId=300,
+                        metricId=[vim.PerformanceManager.MetricId(counterId=key, instance=instance) for key in counter_ids],
+                    )
+                    for entity in items
+                ]
+
+            fallback = []
+            strict = "" if metric == "cpu_ready_percent" else None
+            for spec, response in self._batch_results(specs(entities, ""), cancelled, progress):
+                key = (self._perf_entity_key(spec.entity), metric)
+                self._sample_cache[key] = list(self._spec_samples(spec, response, strict))
+                if strict is None and not self._sample_cache[key]:
+                    fallback.append(spec.entity)
+                else:
+                    completed += 1
+                    if report_count and (completed % 10 == 0 or completed == total):
+                        report_count(completed, total)
+            for spec, response in self._batch_results(specs(fallback, "*"), cancelled, progress):
+                key = (self._perf_entity_key(spec.entity), metric)
+                self._sample_cache[key] = list(self._spec_samples(spec, response, None))
+                completed += 1
+                if report_count and (completed % 10 == 0 or completed == total):
+                    report_count(completed, total)
+
+    def _batch_results(self, specs, cancelled, progress):
+        for offset in range(0, len(specs), 75):
+            yield from self._read_batch(specs[offset:offset + 75], cancelled, progress)
+
+    def _read_batch(self, specs, cancelled, progress):
+        from vstacklens.collection.property_snapshot import SnapshotCancelledError
+
+        if cancelled():
+            raise SnapshotCancelledError("批量性能读取已取消")
+        progress()
+        try:
+            response = self._request_perf(specs) or []
+        except SnapshotCancelledError:
+            raise
+        except Exception:
+            if len(specs) == 1:
+                yield specs[0], []
+            else:
+                middle = len(specs) // 2
+                yield from self._read_batch(specs[:middle], cancelled, progress)
+                yield from self._read_batch(specs[middle:], cancelled, progress)
+            return
+        if len(specs) == 1:
+            yield specs[0], response
+            return
+        rows = {}
+        for item in response:
+            entity = getattr(item, "entity", None)
+            if entity is not None:
+                rows.setdefault(self._perf_entity_key(entity), []).append(item)
+        if response and not rows:
+            # A reply without identities can only be used for one request.
+            middle = len(specs) // 2
+            yield from self._read_batch(specs[:middle], cancelled, progress)
+            yield from self._read_batch(specs[middle:], cancelled, progress)
+            return
+        for spec in specs:
+            yield spec, rows.get(self._perf_entity_key(spec.entity), [])
+
+    def _spec_samples(self, spec, response, required_instance):
+        for value, interval, name, _, _ in self._decode_perf_samples(
+            response, spec.metricId, spec.startTime, spec.endTime, required_instance=required_instance,
+        ):
+            yield value, interval, name
+
+    def metric(self, entity: Any, canonical_metric: str, *, vcpu_count: int | None = None) -> float | None:
         if self.perf_manager is None:
             return None
-        counter_names = self.METRIC_COUNTERS.get(canonical_metric, [])
-        counter_ids = [self.counter_ids[name] for name in counter_names if name in self.counter_ids]
+        counter_ids = self._metric_counter_ids(canonical_metric)
         if not counter_ids:
             return None
         window_minutes, minimum_samples = self._sampling(canonical_metric)
-        values = self._query(entity, counter_ids, window_minutes)
+        if canonical_metric == "cpu_ready_percent":
+            if not isinstance(vcpu_count, int) or isinstance(vcpu_count, bool) or vcpu_count <= 0:
+                return None
+            values = self._metric_samples(entity, canonical_metric, counter_ids, window_minutes)
+            if len(values) < minimum_samples:
+                return None
+            normalized = [self._cpu_ready_percent(value, interval, vcpu_count) for value, interval, _ in values]
+            return self._round_or_none(normalized)
+        values = self._metric_samples(entity, canonical_metric, counter_ids, window_minutes)
         if len(values) < minimum_samples:
             return None
-        if canonical_metric == "cpu_ready_percent":
-            normalized = [self._cpu_ready_percent(value, interval) for value, interval, _ in values]
-            return self._round_or_none(normalized)
         if canonical_metric == "swap_or_balloon_mb":
             return self._swap_or_balloon_mb(values)
         if canonical_metric == "pnic_error_count":
@@ -4627,15 +5730,44 @@ class _PerformanceSampler:
         normalized = [self._normalize_percent(value) if self._is_percent_metric(name) else float(value) for value, _, name in values]
         return self._round_or_none(normalized)
 
+    def datastore_latency(self, host: Any, instance: str) -> tuple[float, str] | None:
+        key = str(host._moId)
+        if key not in self._datastore_latency_by_host:
+            cached: dict[str, tuple[float, str]] = {}
+            self._datastore_latency_by_host[key] = cached
+            cached.update(self._read_datastore_latencies(host))
+        return self._datastore_latency_by_host[key].get(instance.casefold())
+
+    def _read_datastore_latencies(self, host: Any) -> dict[str, tuple[float, str]]:
+        from pyVmomi import vim
+
+        counters = self.DATASTORE_LATENCY_COUNTERS
+        if not counters.keys() <= self.counter_ids.keys():
+            return {}
+        metrics = [vim.PerformanceManager.MetricId(counterId=self.counter_ids[name], instance="*") for name in counters]
+        if self._datastore_latency_end is None:
+            self._datastore_latency_end = datetime.now(UTC)
+        end = self._datastore_latency_end
+        start = end - timedelta(minutes=60)
+        by_instance: dict[str, dict[str, dict[datetime, float]]] = {}
+        for value, interval, name, instance, timestamp in self._perf_samples(host, metrics, start, end, interval_id=20):
+            if instance and interval == 20 and name in counters:
+                by_instance.setdefault(instance.casefold(), {}).setdefault(name, {})[timestamp] = value
+        latencies = {}
+        for instance, series in by_instance.items():
+            if all(len(series.get(name, ())) >= 45 for name in counters):
+                averages = [(sum(samples.values()) / len(samples), counters[name]) for name, samples in series.items()]
+                latencies[instance] = max(averages, key=lambda item: item[0])
+        return latencies
+
     def metric_detail(self, entity: Any, canonical_metric: str) -> list[dict[str, Any]]:
         if self.perf_manager is None or canonical_metric != "pnic_error_count":
             return []
-        counter_names = self.METRIC_COUNTERS.get(canonical_metric, [])
-        counter_ids = [self.counter_ids[name] for name in counter_names if name in self.counter_ids]
+        counter_ids = self._metric_counter_ids(canonical_metric)
         if not counter_ids:
             return []
         window_minutes, minimum_samples = self._sampling(canonical_metric)
-        values = self._query(entity, counter_ids, window_minutes)
+        values = self._metric_samples(entity, canonical_metric, counter_ids, window_minutes)
         if len(values) < minimum_samples:
             return []
         by_counter: dict[str, float] = {}
@@ -4670,33 +5802,73 @@ class _PerformanceSampler:
                 return request.window_minutes, request.minimum_samples
         return 60, 3
 
-    def _query(self, entity: Any, counter_ids: list[int], window_minutes: int) -> list[tuple[float, int, str]]:
+    def _query(
+        self, entity: Any, counter_ids: list[int], window_minutes: int, *,
+        instance: str | None = None,
+    ) -> list[tuple[float, int, str]]:
         from pyVmomi import vim
 
         end = datetime.now(UTC)
         start = end - timedelta(minutes=window_minutes)
-        metrics = [vim.PerformanceManager.MetricId(counterId=counter_id, instance="") for counter_id in counter_ids]
+        metrics = [vim.PerformanceManager.MetricId(counterId=counter_id, instance=instance or "") for counter_id in counter_ids]
+        if instance is not None:
+            return self._query_once(entity, metrics, start, end, required_instance=instance)
         results = self._query_once(entity, metrics, start, end)
         if not results:
             metrics = [vim.PerformanceManager.MetricId(counterId=counter_id, instance="*") for counter_id in counter_ids]
             results = self._query_once(entity, metrics, start, end)
         return results
 
-    def _query_once(self, entity: Any, metrics: list[Any], start: datetime, end: datetime) -> list[tuple[float, int, str]]:
+    def _query_once(
+        self, entity: Any, metrics: list[Any], start: datetime, end: datetime, *, required_instance: str | None = None,
+    ) -> list[tuple[float, int, str]]:
+        return [
+            (value, interval, name)
+            for value, interval, name, _, _ in self._perf_samples(entity, metrics, start, end, required_instance=required_instance)
+        ]
+
+    def _perf_samples(
+        self, entity: Any, metrics: list[Any], start: datetime, end: datetime, *,
+        interval_id: int = 300, required_instance: str | None = None,
+    ) -> Iterator[tuple[float, int, str, str, datetime]]:
         from pyVmomi import vim
 
-        spec = vim.PerformanceManager.QuerySpec(entity=entity, metricId=metrics, startTime=start, endTime=end, intervalId=300)
+        spec = vim.PerformanceManager.QuerySpec(entity=entity, metricId=metrics, startTime=start, endTime=end, intervalId=interval_id)
+        from vstacklens.collection.property_snapshot import SnapshotCancelledError
+
         try:
-            entity_metrics = self.perf_manager.QueryPerf(querySpec=[spec])
+            entity_metrics = self._request_perf([spec])
+        except SnapshotCancelledError:
+            raise
         except Exception:  # noqa: BLE001 - unavailable metric should become data_quality missing
-            return []
-        values: list[tuple[float, int, str]] = []
+            return
+        yield from self._decode_perf_samples(entity_metrics, metrics, start, end, required_instance=required_instance)
+
+    def _request_perf(self, specs):
+        telemetry = getattr(self, "metrics", None)
+        if telemetry is None:
+            return self.perf_manager.QueryPerf(querySpec=specs)
+        with telemetry.phase("performance"):
+            previous = len(self._queried_entities)
+            self._queried_entities.update(self._perf_entity_key(spec.entity) for spec in specs)
+            telemetry.count("object_count", len(self._queried_entities) - previous)
+            telemetry.count("query_perf_calls")
+            return self.perf_manager.QueryPerf(querySpec=specs)
+
+    def _decode_perf_samples(
+        self, entity_metrics, metrics, start, end, *, required_instance=None,
+    ) -> Iterator[tuple[float, int, str, str, datetime]]:
         reverse_counter_ids = {value: key for key, value in self.counter_ids.items()}
+        requested_ids = {metric.counterId for metric in metrics}
         for entity_metric in entity_metrics or []:
             sample_info = getattr(entity_metric, "sampleInfo", []) or []
             for series in getattr(entity_metric, "value", []) or []:
                 series_values = list(getattr(series, "value", []) or [])
-                counter_id = getattr(getattr(series, "id", None), "counterId", None)
+                series_id = getattr(series, "id", None)
+                counter_id = getattr(series_id, "counterId", None)
+                instance = getattr(series_id, "instance", "") or ""
+                if required_instance is not None and (counter_id not in requested_ids or instance != required_instance):
+                    continue
                 counter_name = reverse_counter_ids.get(counter_id, "")
                 for index, raw_value in enumerate(series_values):
                     # A value is meaningful only with its actual sample. Never
@@ -4720,8 +5892,7 @@ class _PerformanceSampler:
                     value = float(raw_value)
                     if not math.isfinite(value) or value < 0:
                         continue
-                    values.append((value, interval, counter_name))
-        return values
+                    yield value, interval, counter_name, instance, timestamp
 
     def _is_percent_metric(self, counter_name: str) -> bool:
         return counter_name in {"cpu.usage.average", "mem.usage.average"}
@@ -4730,10 +5901,8 @@ class _PerformanceSampler:
         # vSphere percent counters are fixed point: 100 means 1%, even at low load.
         return value / 100
 
-    def _cpu_ready_percent(self, summation_ms: float, interval_seconds: int) -> float:
-        if interval_seconds <= 0:
-            return 0
-        return (summation_ms / (interval_seconds * 1000)) * 100
+    def _cpu_ready_percent(self, summation_ms: float, interval_seconds: int, vcpu_count: int) -> float:
+        return summation_ms / (interval_seconds * 1000 * vcpu_count) * 100
 
     def _normalize_kb_to_mb(self, value: float) -> float:
         return value / 1024

@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>$title</title><style>
+*{box-sizing:border-box}body{margin:0;background:#f3f6f8;color:#243548;font:15px/1.6 "Microsoft YaHei",sans-serif}
+main{max-width:1200px;margin:32px auto;padding:0 24px}header,section{background:white;padding:24px;margin:0 0 20px;border:1px solid #dce4ec;border-radius:6px}
+h1{font-size:27px;color:#173e60;margin:0 0 10px}h2{font-size:22px;color:#173e60}h3{font-size:18px;margin-top:0}
+nav{display:flex;gap:24px;margin:20px 0}a{color:#24587a}table{border-collapse:collapse;width:100%;table-layout:fixed;font-size:14px}
+th,td{border:1px solid #d7e0e8;padding:9px 12px;text-align:left;vertical-align:top;overflow-wrap:break-word;word-break:normal}th{background:#eaf0f5;color:#193f60}
+#scope td:nth-child(2),#scope td:nth-child(5){white-space:nowrap}
+.counts{display:flex;gap:12px;flex-wrap:wrap;margin:20px 0}.count{flex:1;background:#eaf0f5;min-width:120px;padding:14px}.count strong,.count span{display:block}.count strong{font-size:24px;color:#173e60}
+button{padding:8px 20px;background:#24587a;color:white;border:0;border-radius:3px;float:right}
+@media print{body{background:white}main{margin:0;padding:0;max-width:none}header,section{break-inside:auto;border:0;padding:12px 0}thead{display:table-header-group}tr{break-inside:avoid}button,nav{display:none}}
+</style></head><body><main><header><button onclick="window.print()">打印</button><h1>$title</h1><p>客户：$customer</p>
+<nav><a href="#scope">巡检范围</a><a href="#problems">问题变化</a><a href="#assets">资产变化</a></nav></header>
+<section id="scope"><h2>两次巡检时间与范围</h2>$snapshots</section>
+<section id="problems"><h2>问题变化</h2><div class="counts">$totals</div></section>$categories
+<section id="assets"><h2>资产变化</h2>$asset_summary<h3>变化清单</h3>$assets</section>
+</main></body></html>

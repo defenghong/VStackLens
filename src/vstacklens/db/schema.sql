@@ -192,6 +192,10 @@ CREATE TABLE IF NOT EXISTS reports (
   updated_at TEXT NOT NULL,
   FOREIGN KEY(run_id) REFERENCES inspection_runs(run_id)
 );
+CREATE INDEX IF NOT EXISTS idx_reports_run_type_status ON reports(run_id, report_type, report_status);
+CREATE INDEX IF NOT EXISTS idx_runs_environment_status_time ON inspection_runs(vcenter_id, run_status, created_at);
+CREATE INDEX IF NOT EXISTS idx_inventory_run_type ON inventory_objects(run_id, object_type);
+CREATE INDEX IF NOT EXISTS idx_rule_results_run_status ON rule_results(run_id, result_status);
 
 CREATE TABLE IF NOT EXISTS log_analysis_runs (
   log_run_id TEXT PRIMARY KEY,

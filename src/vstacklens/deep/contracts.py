@@ -219,6 +219,7 @@ class DatasetManifest(BaseModel):
     integrity: dict[str, Any] = Field(default_factory=dict)
     collection_status: dict[str, int] = Field(default_factory=dict)
     analysis_policy: dict[str, Any] = Field(default_factory=dict)
+    entity_aliases: dict[str, str] = Field(default_factory=dict)
 
 
 class DeepDataset(BaseModel):
@@ -226,6 +227,8 @@ class DeepDataset(BaseModel):
     manifest: DatasetManifest
     capability: CapabilityMatrix
     records: list[DatasetRecord] = Field(default_factory=list)
+    raw_events: list[dict[str, Any]] = Field(default_factory=list)
+    event_analysis_inputs: list[dict[str, Any]] = Field(default_factory=list)
     collection_log: list[dict[str, Any]] = Field(default_factory=list)
 
     @property
@@ -267,6 +270,42 @@ class DeepRuleDefinition(BaseModel):
     urgency: str = "planned"
     display_priority: str = "P3"
     analysis_kind: str = "signal"
+    duplicates_standard: bool = False
+    standard_rule_ids: list[str] = Field(default_factory=list)
+
+
+class DeepOccurrence(BaseModel):
+    entity: DeepEntity
+    host: DeepEntity | None = None
+    object_name: str = ""
+    first_utc: str | None = None
+    last_utc: str | None = None
+    count: int | None = None
+    count_window: dict[str, Any] = Field(default_factory=dict)
+    peak: float | None = None
+    unit: str = ""
+    versions: dict[str, str] = Field(default_factory=dict)
+    event_ids: list[str] = Field(default_factory=list, exclude=True)
+    recovery_note: str = ""
+    recovery_utc: str | None = None
+    detail: str = ""
+    subobject_id: str = ""
+    display_priority: str | None = None
+    task_errors: list[str] = Field(default_factory=list)
+    task_same_name_objects: int | None = None
+    task_failure_days: int | None = None
+    comparison_rows: list[str] = Field(default_factory=list)
+
+
+class DeepRelatedOccurrence(BaseModel):
+    title: str
+    host_name: str = ""
+    count: int
+    first_utc: str
+    last_utc: str
+    object_names: list[str] = Field(default_factory=list)
+    object_count: int | None = None
+    anchor_utc: str | None = None
 
 
 class DeepFinding(BaseModel):
@@ -278,11 +317,14 @@ class DeepFinding(BaseModel):
     category: DeepCategory
     confidence_class: ConfidenceClass
     scope: FindingScope
-    display_priority: str = "P3"
+    display_priority: str | None = "P3"
     impact: str = "medium"
     urgency: str = "planned"
     fact: str = ""
     finding: str = ""
+    meaning: str = ""
+    presentation_group: str = ""
+    history_state: str = ""
     entities: list[DeepEntity] = Field(default_factory=list)
     evidence: list[EvidenceReference] = Field(default_factory=list)
     evidence_sufficiency: str = "SUFFICIENT"
@@ -292,6 +334,17 @@ class DeepFinding(BaseModel):
     diagnosis_boundary: str = ""
     lifecycle: dict[str, Any] = Field(default_factory=dict)
     report_visible: bool = True
+    duplicates_standard: bool = False
+    standard_rule_ids: list[str] = Field(default_factory=list)
+    related_findings: list[dict[str, Any]] = Field(default_factory=list)
+    impact_text: str = ""
+    urgency_text: str = ""
+    still_present: bool | None = None
+    presence_method: str = ""
+    first_occurred_utc: str | None = None
+    last_occurred_utc: str | None = None
+    occurrences: list[DeepOccurrence] = Field(default_factory=list)
+    related_occurrences: list[DeepRelatedOccurrence] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def visible_findings_need_verification(self) -> "DeepFinding":
@@ -333,19 +386,28 @@ class DeepAnalysisScope(BaseModel):
 
 class DeepReport(BaseModel):
     enabled: bool = True
+    unidentified_task_failures: int = 0
+    unconfirmed_network_differences: int = 0
     analysis_scope: list[DeepAnalysisScope] = Field(default_factory=list)
     pass_summary: list[dict[str, Any]] = Field(default_factory=list)
     findings: list[DeepFinding] = Field(default_factory=list)
+    historical_attention: list[DeepFinding] = Field(default_factory=list)
     boundary_statement: str = "本报告仅呈现已完成评估并达到证据门槛的可信结论；未形成可信结论的范围不作正常性判断。"
     trend_chain_verified: bool = False
     trend_summary: dict[str, Any] = Field(default_factory=dict)
     trend_summaries: dict[str, Any] = Field(default_factory=dict)
     analysis_provenance: dict[str, Any] = Field(default_factory=dict)
+    environment_statistics: dict[str, Any] = Field(default_factory=dict)
+    standard_duplicate_summary: dict[str, Any] = Field(default_factory=dict)
+    data_completeness: list[dict[str, Any]] = Field(default_factory=list)
+    log_collection_periods: list[dict[str, Any]] = Field(default_factory=list)
+    log_collection_summary: dict[str, Any] = Field(default_factory=dict)
 
 
 class DeepDiagnosticRecord(BaseModel):
     schema_version: str = "1.0"
     dataset_id: str
+    data_completeness: list[dict[str, Any]] = Field(default_factory=list)
     created_at_utc: str
     capability: CapabilityMatrix
     rule_results: list[DeepRuleResult] = Field(default_factory=list)
@@ -404,7 +466,7 @@ def evidence_ref(record: DatasetRecord, *, derivation: list[str] | None = None) 
         ]
         return result
 
-    event_samples = compact_samples("event_samples", ("timestamp", "event_type", "event_key", "entity", "host", "message", "rule_ids"))
+    event_samples = compact_samples("event_samples", ("timestamp", "event_type", "event_type_id", "event_key", "entity", "host", "message", "rule_ids"))
     related_event_samples = compact_samples(
         "related_event_samples",
         (

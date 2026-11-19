@@ -45,22 +45,12 @@ Desktop.ini
 # Offline vendor runtime staged by build tooling
 .tools/collector-runtime/
 
-# Local acceptance runs and vendor runtime staging
+# Local results, backups and tooling
 /tmp/
-/.tools/
-/.backup/
 /output/
-/PACKAGING.md
-/RELEASE_CHECKLIST.md
+/.backup/
+/.tools/
 /=
-
-# Third-party compatibility datasets and derived real-data fixtures
-/src/vstacklens/assets/hcl/*.gz
-/src/vstacklens/assets/hcl/baseline-manifest.json
-/tests/fixtures/*real*slice*.json
-/tests/fixtures/hcl_small.json
-/tests/test_standard_frozen_accuracy.py
-/tests/test_standard_perf_recompute.py
 
 # Database companion files
 *.db-wal
@@ -71,3 +61,24 @@ Desktop.ini
 *.sqlite3-wal
 *.sqlite3-shm
 *.sqlite3-journal
+
+# Local source data and output artifacts
+/docs/
+/src/vstacklens/assets/hcl/*
+/rulepacks/deep-kb-v0/*/
+!/rulepacks/deep-kb-v0/rules/
+/tests/fixtures/*real*
+/tests/fixtures/compatibility_*_slice.json
+/tests/fixtures/hcl_small.json
+/tests/fixtures/deep_support_bundle_correlation_sanitized.json
+/tests/fixtures/report_scenarios/seed.json
+/tests/vsan_expansion/fixtures_*/
+/tests/vsan_expansion/data/esxcli-drivers-lab68.json
+*.json.gz
+*.xlsx
+*.exe
+*.msi
+*.pem
+!/tests/fixtures/connection_tls/*.pem
+.env
+.env.*

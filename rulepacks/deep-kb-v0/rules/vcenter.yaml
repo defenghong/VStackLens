@@ -1,0 +1,125 @@
+# 知识规则表 v0 · vCenter（子代理 B）
+# vpxd.log 能否采到尚未确认：依赖 log:vpxd 的规则在采不到时整条跳过，不出发现，只在工程师视图注明“未采到 vCenter 日志”。
+
+- id: KB-VC-001
+  title: vCenter 主服务因数据库错误退出
+  domain: vcenter
+  class: A
+  sources: [log:vpxd]
+  match:
+    event_ids: []
+    log_regex: 'An unrecoverable problem has occurred, stopping the VMware VirtualCenter service\. Error: (?P<err>\S+)'
+  group_by: host
+  still_present: recent
+  evaluator: count
+  params: {}
+  levels:
+    - {level: P1, when: "count >= 2"}
+    - {level: P2, when: "count >= 1"}
+  exclude: []
+  meaning: vCenter 的核心服务在读写自身数据库时遇到无法处理的错误，自己停掉了。停掉期间无法管理主机和虚拟机，HA 配置、DRS 也会受影响；数据库里的脏数据不清掉，服务往往会反复崩溃。
+  advice: 先给 vCenter 做好备份或关机快照（增强链接模式下所有 vCenter 一起做），再按日志里报错的表名找对应的处理办法，通常需要原厂支持协助清理数据库；如果 vCenter 不久前回滚过快照或非正常关机，要一并说明。
+  kb: [314022, 316427, 320797, 323197, 381931, 404838]
+  versions: vCenter 6.7～8.x
+  fixed_in: ""
+  verified: true
+  note: group_by host 在 vpxd 日志里指 vCenter 自身。err 组一般是 Error[VdbODBCError]，后面带 ODBC 错误码和表名，工程师视图里显示整行。320797 场景（回滚快照后主键冲突）修复于 8.0U2、7.0U3q。
+  overlap: ""
+
+- id: KB-VC-002
+  title: vCenter 主服务内存超限自动重启
+  domain: vcenter
+  class: A
+  sources: [log:vpxd]
+  match:
+    event_ids: []
+    log_regex: 'vpxd\[[^\]]*\]\s*\[Originator@[^\]]*sub=Memory checker\] Current value \S+ exceeds hard limit \S+\. Shutting down process'
+  group_by: host
+  still_present: recent
+  evaluator: count
+  params: {}
+  levels:
+    - {level: P1, when: "count >= 3"}
+    - {level: P2, when: "count >= 1"}
+  exclude: []
+  meaning: vCenter 核心服务占用的内存超过了上限，被自身的保护机制强行结束后重启。每次重启都会让界面和任务中断几分钟；反复发生时管理基本不可用。
+  advice: 按崩溃前的日志看是谁在大量调用 vCenter 接口，最常见的是备份软件、监控软件或第三方插件建了大量视图或会话却不释放，先暂停可疑工具观察；同时确认 vCenter 的统计级别没有长期调高，数据库里的事件和性能表没有异常膨胀。
+  kb: [409993, 408747, 369160, 313932, 367047, 445474]
+  versions: vCenter 6.7～8.x
+  fixed_in: ""
+  verified: true
+  note: 这一行后面紧跟一条 panic 行（Memory exceeds hard limit），只锚定 Memory checker 那一行，避免重复计数。hostd 也有同样的 Memory checker 行，那是主机侧问题，不在本条范围。
+  overlap: ""
+
+- id: KB-VC-003
+  title: 主机与 vCenter 失联
+  domain: vcenter
+  class: A
+  sources: [event]
+  match:
+    event_ids: [HostConnectionLostEvent]
+  group_by: host
+  still_present: state:host_not_connected
+  evaluator: count
+  params: {}
+  levels:
+    - {level: P2, when: "count_24h_max >= 3 or count >= 5"}
+    - {level: P3, when: "count >= 1"}
+  exclude: ['near_event("host_user_disconnect", 2)', 'near_event("host_reboot", 10)']
+  meaning: vCenter 连续一分钟收不到这台主机的心跳，把它标成了“未响应”。期间主机上的虚拟机通常还在运行，但无法通过 vCenter 管理，HA、DRS 对这台主机的操作也会失败。
+  advice: 先确认失联时段主机管理网卡有没有断链、IP 冲突；再检查主机到 vCenter 的 UDP 902 端口是否被防火墙拦截；如果失联有固定周期，重点查管理网段里是否有设备和主机管理地址重复，或上游路由间歇性丢包。
+  kb: [415281, 456609, 318647, 307364]
+  versions: ""
+  fixed_in: ""
+  verified: true
+  note: 用户手动断开主机时 vCenter 也会先记一条该事件（415281），所以排除同主机前后 2 分钟内有用户发起的断开任务或 HostDisconnectedEvent（原因 userRequest）的情况；主机重启前后的也排除。需新增事件组 host_user_disconnect、host_reboot。vpxd.log 里的“No heartbeats received from host”是同一件事的日志侧记录，不另立规则。
+  overlap: NET-DEEP-002
+
+- id: KB-VC-004
+  title: 主机心跳绑定到错误的管理地址
+  domain: vcenter
+  class: A
+  sources: [log:vpxa]
+  match:
+    event_ids: []
+    log_regex: "Failed to bind heartbeat socket; '(?P<ip>[^']*)', e: 99\\(Cannot assign requested address\\)"
+  group_by: host
+  still_present: recent
+  evaluator: count
+  params: {}
+  levels:
+    - {level: P2, when: "count >= 3"}
+    - {level: P3, when: "count >= 1"}
+  exclude: []
+  meaning: vCenter 记录的这台主机管理 IP 和主机上实际的 VMkernel 地址对不上，主机发心跳时绑定不到那个地址，于是会周期性地在 vCenter 里变成“未响应”。
+  advice: 核对日志里出现的 IP 是不是这台主机现在的管理地址；改过主机 IP 或 DNS 的，清一下 vCenter 的 DNS 缓存后把主机断开再重新连接，让 vCenter 更新记录。操作前先给 vCenter 做备份或快照。
+  kb: [399108, 404373]
+  versions: ""
+  fixed_in: ""
+  verified: true
+  note: ""
+  overlap: ""
+
+- id: KB-VC-005
+  title: vCenter 数据库分区空间耗尽
+  domain: vcenter
+  class: A
+  sources: [log:vpxd]
+  match:
+    event_ids: []
+    log_regex: 'Statement diagnostic data from driver is 53100:\S*ERROR: could not write to file "[^"]*": No space left on device'
+  group_by: host
+  still_present: recent
+  evaluator: count
+  params: {}
+  levels:
+    - {level: P2, when: "count >= 1"}
+  exclude: []
+  meaning: vCenter 数据库在汇总性能数据时把数据库分区的临时空间写满了，相关查询失败，vCenter 核心服务会间歇性停止。
+  advice: 把 vCenter 的统计级别调回默认（日、周两档最多 2 级，月、年两档 1 级），并缩短性能数据保留时间；在 vCenter 管理界面里确认数据库分区已有足够余量。
+  kb: [371186]
+  versions: vCenter 7.0.x、8.0.x
+  fixed_in: ""
+  verified: true
+  note: 53100 是 PostgreSQL 的“磁盘已满”错误码。标准巡检若已覆盖 vCenter 分区容量，本条仍保留：它说明空间曾在运行中被写满、服务已受影响。
+  overlap: ""

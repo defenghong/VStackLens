@@ -1,4 +1,5 @@
 ﻿param(
+    [string]$PythonPath,
     [switch]$SkipInstall,
     [switch]$SkipTests,
     [switch]$SkipRuleValidation,
@@ -13,7 +14,10 @@ $ErrorActionPreference = "Stop"
 $ProjectRoot = Resolve-Path (Join-Path $PSScriptRoot "..")
 $VenvPython = Join-Path $ProjectRoot ".venv\Scripts\python.exe"
 $LocalPython = Join-Path $ProjectRoot ".python312\python.exe"
-if (Test-Path $VenvPython) {
+if ($PythonPath) {
+    $Python = (Resolve-Path -LiteralPath $PythonPath).Path
+}
+elseif (Test-Path $VenvPython) {
     $Python = $VenvPython
 }
 elseif (Test-Path $LocalPython) {
@@ -26,6 +30,8 @@ else {
     }
     $Python = $PythonCommand.Source
 }
+$TypstRoot = if ($env:VSTACKLENS_BUILD_TYPST_ROOT) { $env:VSTACKLENS_BUILD_TYPST_ROOT } else { Join-Path $ProjectRoot '.tools\typst' }
+$CollectorRoot = if ($env:VSTACKLENS_BUILD_COLLECTOR_ROOT) { $env:VSTACKLENS_BUILD_COLLECTOR_ROOT } else { Join-Path $ProjectRoot '.tools\collector-runtime' }
 $SpecPath = Join-Path $ProjectRoot "packaging\pyinstaller\vstacklens-desktop.spec"
 $DistDir = Join-Path $ProjectRoot "dist\VStackLens"
 $ExePath = Join-Path $DistDir "VStackLens.exe"
@@ -283,6 +289,22 @@ try {
     Invoke-Checked "Build PyInstaller onedir bundle" {
         & $Python @pyinstallerArgs
     }
+
+    $sourceCommit = (& git rev-parse HEAD).Trim()
+    if ($LASTEXITCODE -ne 0 -or $sourceCommit -notmatch '^[0-9a-f]{40}$') { throw 'Cannot determine source commit.' }
+    $trackedChanges = @(& git status --porcelain --untracked-files=normal)
+    $buildInfo = [ordered]@{
+        status = 'built'
+        commit = $sourceCommit
+        working_tree_modified = ($trackedChanges.Count -gt 0)
+        built_at_utc = (Get-Date).ToUniversalTime().ToString('o')
+        typst_sha256 = (Get-FileHash -Algorithm SHA256 (Join-Path $TypstRoot 'typst.exe')).Hash.ToLowerInvariant()
+        collector_manifest_sha256 = (Get-FileHash -Algorithm SHA256 (Join-Path $CollectorRoot 'manifest.json')).Hash.ToLowerInvariant()
+    }
+    $buildInfoPath = Join-Path $DistDir '_internal\vstacklens\tools\build-info.json'
+    $buildInfo | ConvertTo-Json | Set-Content -LiteralPath $buildInfoPath -Encoding utf8
+    & $Python -m pip freeze | Where-Object { $_ -notmatch '(^-e\s|://)' } | Set-Content -LiteralPath (Join-Path $DistDir '_internal\vstacklens\tools\dependency-versions.txt') -Encoding utf8
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot record build dependency versions.' }
 
     if (-not $SkipSmoke) {
         Write-Host ""

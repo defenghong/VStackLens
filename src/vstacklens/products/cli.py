@@ -40,8 +40,6 @@ def _parser():
     run.add_argument("--output", type=Path, required=True)
     run.add_argument("--title", default="VStackLens 综合巡检报告")
     run.add_argument("--experimental", action="store_true", help="明确使用待真实业务验收的 NSX／AVI 实验能力")
-    run.add_argument("--allow-untrusted-lab", action="append", default=[], metavar="TARGET_ID",
-                     help="仅对指定目标明确接受实验自签名证书，可重复；传输层只允许两个授权实验地址")
     return parser
 
 
@@ -74,14 +72,6 @@ def _run(args):
         raise ValueError("一次综合巡检只能选择同一客户的目标。")
     if any(target.product in {"nsx", "avi"} for target in targets) and not args.experimental:
         raise ValueError("NSX／AVI 业务能力仍待真实验收，请明确使用 --experimental。")
-    lab_ids = set(args.allow_untrusted_lab)
-    if not lab_ids <= set(args.target_ids):
-        raise ValueError("实验 TLS 选项只能指定本次选择的目标 ID。")
-    for target in targets:
-        if target.target_id in lab_ids and (target.product, target.host, target.port) not in {
-            ("nsx", "192.0.2.110", 443), ("avi", "192.0.2.109", 443),
-        }:
-            raise ValueError("接受未验证证书仅授权给指定 NSX／AVI 实验地址，不能用于此目标。")
     credentials = {}
     known_secrets = []
     cancelled = threading.Event()
@@ -92,9 +82,7 @@ def _run(args):
             username = input(f"{target.name} ({target.product}) 本次用户名：").strip()
             password = _hidden_password(f"{target.name} 本次密码（隐藏输入）：")
             known_secrets.append(password)
-            credentials[target.target_id] = SessionCredential(
-                username, password, allow_untrusted_lab=target.target_id in lab_ids,
-            )
+            credentials[target.target_id] = SessionCredential(username, password)
             if target.product == "avi":
                 credentials[target.target_id].tenant = input(f"{target.name} 租户 [admin]：").strip() or "admin"
         if handler_installed:

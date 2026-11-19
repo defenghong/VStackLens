@@ -88,7 +88,7 @@ def test_visual_execution_statistics_are_hidden_without_saved_results(tmp_path):
     json_write(tmp_path/'document.json',document)
     with pymupdf.open(pdf) as doc:pdf_text='\n'.join(p.get_text() for p in doc)
     _,word_text=paragraphs_xml(word)
-    runtime=Path(os.environ.get('VSTACKLENS_TEST_NODE',r'C:\Users\Public\.cache\codex-runtimes\codex-primary-runtime\dependencies\node'))
+    runtime=Path(os.environ.get('VSTACKLENS_TEST_NODE',r'<本机路径>'))
     env=os.environ.copy();env['NODE_PATH']=str(runtime/'node_modules')
     run=subprocess.run([str(runtime/'bin/node.exe'),str(Path(__file__).with_name('report_document_browser.cjs')),str(tmp_path)],env=env,capture_output=True,text=True,encoding='utf8',timeout=180)
     assert run.returncode==0,run.stderr[-2000:]

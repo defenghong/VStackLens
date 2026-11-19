@@ -76,22 +76,22 @@ def avi_login_response():
                                                 ("Set-Cookie", "csrftoken=offline-csrf; Secure; Path=/")])
 
 
-def test_strict_tls_and_basic_auth_stay_on_single_target(wire):
+def test_tls_and_basic_auth_stay_on_single_target(wire):
     queued, calls, connections = wire
     queued.append(Response({"ready": True}))
     t = transport()
     assert t.get("items") == {"ready": True}
-    assert connections[0].context.verify_mode == ssl.CERT_REQUIRED
-    assert connections[0].context.check_hostname
+    assert connections[0].context.verify_mode == ssl.CERT_NONE
+    assert not connections[0].context.check_hostname
     assert calls[0]["headers"]["Authorization"] == "Basic " + base64.b64encode(b"admin:offline-secret").decode()
     assert calls[0]["method"] == "GET"
-    assert t.transport_security["peer_identity_verified"] is True
+    assert t.transport_security["peer_identity_verified"] is False
     assert connections[0].closed
 
 
 def test_tls_failure_has_no_automatic_fallback_or_retry(wire):
     queued, calls, _ = wire
-    queued.append(ssl.SSLCertVerificationError("self-signed certificate"))
+    queued.append(ssl.SSLError("TLS handshake failed"))
     t = transport()
     with pytest.raises(CollectionError) as caught:
         t.get("items")
@@ -99,24 +99,20 @@ def test_tls_failure_has_no_automatic_fallback_or_retry(wire):
     assert len(calls) == 1
     assert t.metrics["retries"] == 0
     assert not t.transport_security["peer_identity_verified"]
-    assert t.transport_security["tls_verification_enabled"]
+    assert not t.transport_security["tls_verification_enabled"]
 
 
-@pytest.mark.parametrize("product,host,port,allowed", [
-    ("nsx", "192.0.2.110", 443, True), ("avi", "192.0.2.109", 443, True),
-    ("avi", "192.0.2.110", 443, False), ("nsx", "192.0.2.109", 443, False),
-    ("nsx", "192.0.2.110", 8443, False), ("nsx", "customer.example", 443, False),
+@pytest.mark.parametrize("product,host,port", [
+    ("nsx", "192.0.2.110", 443), ("avi", "192.0.2.109", 443),
+    ("avi", "192.0.2.110", 443), ("nsx", "192.0.2.109", 443),
+    ("nsx", "192.0.2.110", 8443), ("nsx", "customer.example", 443),
 ])
-def test_unverified_tls_is_explicit_and_exact_lab_only(wire, product, host, port, allowed):
-    cred = SessionCredential("admin", "offline-secret", allow_untrusted_lab=True)
-    if allowed:
-        t = transport(product, host=host, port=port, credential=cred)
-        assert t._context.verify_mode == ssl.CERT_NONE
-        assert t.transport_security["mode"] == "explicit_lab_unverified"
-        assert not t.transport_security["peer_identity_verified"]
-    else:
-        with pytest.raises(CollectionError, match="laboratory"):
-            transport(product, host=host, port=port, credential=cred)
+def test_unverified_tls_applies_to_each_target_without_allowlist(wire, product, host, port):
+    cred = SessionCredential("admin", "offline-secret")
+    t = transport(product, host=host, port=port, credential=cred)
+    assert t._context.verify_mode == ssl.CERT_NONE and not t._context.check_hostname
+    assert t.transport_security["mode"] == "unverified"
+    assert not t.transport_security["peer_identity_verified"]
     assert wire[1] == []
 
 
@@ -232,7 +228,8 @@ def test_get_permission_failure_does_not_prevent_other_reads_and_is_redacted(wir
         t.get("items")
     error = caught.value.as_dict()
     assert error["kind"] == "permission" and error["http_status"] == 403
-    assert sensitive not in json.dumps(error) and "sessionvalue" not in json.dumps(error) and "Someone" not in json.dumps(error)
+    assert sensitive not in json.dumps(error) and 'sessionvalue' not in json.dumps(error)
+    assert r'C:\Users\Someone\secret.txt' in error['reason']
     assert t.get("items")["ready"]
 
 
@@ -546,16 +543,16 @@ def test_login_body_timeout_still_attempts_logout_after_session_headers(wire, mo
     assert [call["path"] for call in wire[1]] == ["/login", "/logout"]
 
 
-def test_account_hidden_in_http_diagnostics_without_changing_business_tenant(wire):
+def test_account_is_preserved_in_http_diagnostics_without_changing_business_tenant(wire):
     account = "private-operator-287"
     payload = {"error_message": f"User {account} cannot read this resource in tenant admin"}
     wire[0].extend([Response(payload, status=403), Response({"tenant": "admin", "roles": ["admin"]})])
     cred = SessionCredential(account, "offline-secret")
     t = transport(credential=cred)
-    assert account not in t._http_reason(json.dumps(payload).encode(), 403)
+    assert account in t._http_reason(json.dumps(payload).encode(), 403)
     with pytest.raises(CollectionError) as caught:
         t.get("items")
-    assert account not in str(caught.value.as_dict())
+    assert account in str(caught.value.as_dict())
     assert t.get("items") == {"tenant": "admin", "roles": ["admin"]}
     assert account not in cred.secret_values and "admin" not in cred.secret_values
 
@@ -578,7 +575,9 @@ def test_nontransient_http_body_failure_keeps_status_without_retry(wire, status,
     error = caught.value.as_dict()
     assert error["kind"] == expected_kind and error["http_status"] == status
     assert error["stage"] == "collection" and "response body read failed" in error["reason"]
-    assert "offline-secret" not in str(error) and "OfflineOperator" not in str(error)
+    assert 'offline-secret' not in str(error)
+    if failure == 'timeout':
+        assert r'C:\Users\OfflineOperator\private.txt' in error['reason']
     assert t.metrics["retries"] == 0 and len(wire[1]) == 1
     if status in {401, 429}:
         with pytest.raises(CollectionError) as stopped:

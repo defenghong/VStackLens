@@ -1,0 +1,18 @@
+link_down:
+  - esx.problem.net.vmnic.linkstate.down
+  - vob.net.vmnic.linkstate.down
+host_disconnected:
+  - HostConnectionLostEvent
+host_user_disconnect:
+  - id: HostDisconnectedEvent
+    message_regex: '(?i)\bReason:\s*User request\b'
+  - id: TaskEvent
+    message_regex: '(?i)\bDisconnect host\b'
+host_reboot:
+  - esx.audit.host.boot
+  - vob.user.host.boot
+  - vob.user.host.stop.shutdown
+vsan_disk_failed:
+  - esx.problem.vob.vsan.lsom.diskunhealthy
+  - esx.problem.vob.vsan.lsom.diskerror
+  - esx.problem.vob.vsan.pdl.offline

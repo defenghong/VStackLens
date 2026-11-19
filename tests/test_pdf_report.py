@@ -20,7 +20,7 @@ from vstacklens.reports.report_model import (
 def _report() -> tuple[ReportData, dict]:
     report = ReportData(
         report_info=ReportInfo(report_id="report-pdf", generated_at="2026-09-27T09:00:00+08:00", run_id="run-pdf"),
-        customer_info=CustomerInfo(customer_name="安澜", site_name="测试站点", vcenter="vcsa.test.local"),
+        customer_info=CustomerInfo(customer_name="示例客户", site_name="测试站点", vcenter="vcsa.test.local"),
         environment_summary=EnvironmentSummary(scope_statement="本次巡检", checked_object_total=4),
         health_score=HealthScore(score=95, grade="A", explanation="运行正常"),
         risk_summary=RiskSummary(P2=3, total=3),
@@ -126,7 +126,7 @@ def test_pdf_payload_uses_report_model_directly_and_filters_excluded_findings() 
     payload = PdfReportEngine()._build_payload(report, context)
 
     assert payload["problem_count"] == 1
-    assert [item["title"] for item in payload["problems"]] == ["虚拟机 CPU Ready 过高"]
+    assert [item["title"] for item in payload["problems"]] == ["虚拟机 CPU 就绪率过高"]
     assert payload["counts"]["clusters"] == 1
     assert payload["counts"]["hosts"] == 1
     assert payload["counts"]["vms"] == 1
@@ -264,8 +264,9 @@ def test_pdf_scope_failure_chart_and_top_five_reconcile_to_failed_total() -> Non
         {"level": "P2", "count": 2, "share_pct": 18.2, "share_pct_text": "18.2%"},
         {"level": "P3", "count": 4, "share_pct": 36.4, "share_pct_text": "36.4%"},
     ]
+    from vstacklens.reports.customer_names import customer_issue_name
     assert [item["name"] for item in scope["top_failed_checks"]] == [
-        "检查 A", "检查 B", "检查 C", "检查 D", "检查 E",
+        customer_issue_name(rule_id, name) for rule_id, name, *_ in checks[:5]
     ]
     assert [item["failed"] for item in scope["top_failed_checks"]] == [3, 2, 2, 2, 1]
     assert sum(item["count"] for item in scope["level_distribution"]) == scope["problem_checks"]
@@ -476,7 +477,7 @@ def test_pdf_payload_builds_snapshot_appendices_filters_unused_nics_and_summariz
 
 def test_pdf_engine_stages_json_and_publishes_typst_output(tmp_path: Path, monkeypatch) -> None:
     report, context = _report()
-    output = tmp_path / "安澜-虚拟化巡检报告-20260927.pdf"
+    output = tmp_path / "示例客户-虚拟化巡检报告-20260927.pdf"
     captured: dict = {}
     engine = PdfReportEngine()
     monkeypatch.setattr(engine, "_typst_binary", lambda: Path("typst.exe"))

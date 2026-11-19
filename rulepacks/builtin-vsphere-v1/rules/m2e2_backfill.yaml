@@ -113,7 +113,7 @@ rules:
   health_impact: attention
   confidence_level: high
   enabled: true
-  rule_version: 1.0.0
+  rule_version: 1.2.0
   applicable_versions: *vsphere_versions
   implementation_status: implemented
   execution_mode: default_enabled
@@ -124,6 +124,7 @@ rules:
     type: pyvmomi
     source_domain: config
     api_paths:
+    - connection_state
     - host_license_assigned
     - host_license_name
     - host_license_edition
@@ -136,14 +137,16 @@ rules:
   parameters:
     host_license_warning_days:
       type: number
-      default: 90
+      default: 30
       override_allowed: true
     host_license_critical_days:
       type: number
-      default: 30
+      default: 0
       override_allowed: true
   condition:
     type: safe_expression
+    not_applicable_when: connection_state not in [null, '', 'connected']
+    unavailable_when: connection_state == ''
     fail_when: host_license_assigned == False or host_license_is_evaluation == True or host_license_expiration_days <= host_license_warning_days
     pass_when: host_license_assigned == True and host_license_is_evaluation == False and host_license_expiration_days > host_license_warning_days
   severity_policy:
@@ -152,7 +155,7 @@ rules:
     rules:
     - when: host_license_assigned == False
       level: P1
-    - when: host_license_expiration_days <= host_license_critical_days
+    - when: host_license_expiration_days < host_license_critical_days
       level: P1
     - when: host_license_is_evaluation == True
       level: P2
@@ -160,7 +163,7 @@ rules:
       level: P2
   evidence_schema:
     current_value_path: host_license_expiration_days
-    expected_value: '> 90 或永久授权'
+    expected_value: 已分配正式授权，剩余有效期超过 30 天
     required_fields: *required_fields
   report_fields:
     title_zh: ESXi 主机 License 状态风险
@@ -204,7 +207,7 @@ rules:
   health_impact: none
   confidence_level: medium
   enabled: true
-  rule_version: 1.0.0
+  rule_version: 1.1.0
   applicable_versions: *vsphere_versions
   implementation_status: implemented
   execution_mode: default_enabled
@@ -215,6 +218,7 @@ rules:
     type: pyvmomi
     source_domain: config
     api_paths:
+    - connection_state
     - host_log_core_dump_configured
     - host_log_core_dump_detail
     object_path: inventory.hosts
@@ -223,6 +227,8 @@ rules:
   parameters: {}
   condition:
     type: safe_expression
+    not_applicable_when: connection_state not in [null, '', 'connected']
+    unavailable_when: connection_state == ''
     fail_when: host_log_core_dump_configured == False
     pass_when: host_log_core_dump_configured == True
   severity_policy:
@@ -353,7 +359,7 @@ rules:
   risk_level: P3
   confidence_level: medium
   enabled: true
-  rule_version: 1.0.0
+  rule_version: 1.1.0
   applicable_versions: *vsphere_versions
   implementation_status: implemented
   execution_mode: default_enabled
@@ -372,7 +378,7 @@ rules:
       required: false
   condition:
     type: safe_expression
-    not_applicable_when: is_template == True
+    not_applicable_when: is_template == True or is_system_vm == True
     fail_when: power_state == "poweredOff" and is_template == False and is_system_vm == False
     pass_when: power_state != "poweredOff" or is_template == True or is_system_vm == True
   severity_policy:

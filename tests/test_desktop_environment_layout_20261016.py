@@ -19,6 +19,8 @@ class ArchiveHarness(EnvironmentArchiveMixin, QWidget):
         self.rows = rows
         self.histories = histories or {}
         self.history_queries = []
+        self._environment_archives = rows
+        self._archive_history_cache = self._fixture_histories(rows)
         self.service = SimpleNamespace(
             list_environment_archives=lambda _db: self.rows,
             list_report_history=self._history_for_environment,
@@ -26,9 +28,13 @@ class ArchiveHarness(EnvironmentArchiveMixin, QWidget):
             list_environment_customers=lambda _db: [],
         )
         QVBoxLayout(self).addWidget(self._environment_archive_page())
-        self._populate_vcenter_center()
+        self._populate_vcenter_center(rows, self._archive_history_cache)
 
-    def _history_for_environment(self, _db, *, environment_id):
+    def _fixture_histories(self, rows):
+        return {env.environment_id: [(row, ('HTML',)) for row in self.histories.get(env.environment_id, [])]
+                for env in rows}
+
+    def _history_for_environment(self, _db, *, environment_id, include_caliber=True):
         self.history_queries.append(environment_id)
         return self.histories.get(environment_id, [])
 
@@ -126,7 +132,7 @@ def test_empty_archive_keeps_registration_and_disables_selection_actions(qt_appl
     empty_positions = (header.y(), window.environment_edit_button.y())
     assert window.environment_empty.height() > window.environment_archive_page.height() / 2
     assert window.environment_empty.alignment() & Qt.AlignTop
-    window.rows = archive_rows(); window._populate_vcenter_center(); qt_application_lifetime.processEvents()
+    window.rows = archive_rows(); window._populate_vcenter_center(window.rows, window._fixture_histories(window.rows)); qt_application_lifetime.processEvents()
     assert (header.y(), window.environment_edit_button.y()) == empty_positions
     window._edit_environment(None); qt_application_lifetime.processEvents()
     assert window.environment_editor_dialog.isVisible()
@@ -149,7 +155,7 @@ def select_environment(window, environment_id):
 
 def assert_history_environment(window, env):
     assert window._selected_environment().environment_id == env.environment_id
-    assert window.history_queries[-1] == env.environment_id
+    assert env.environment_id in window._archive_history_cache and not window.history_queries
     assert window.environment_history_dialog.windowTitle() == f"环境历史任务 · {env.name}"
     assert window.environment_history_scope.text().startswith(
         f"{env.name} · {env.customer_name} / {env.site_name} · {env.address}\n")
@@ -234,7 +240,7 @@ def test_history_without_current_environment_clears_and_hides_old_display(qt_app
     if clear_mode == "no-current-item":
         window.environment_table.setCurrentCell(-1, -1)
     else:
-        window.rows = []; window._populate_vcenter_center()
+        window.rows = []; window._populate_vcenter_center(window.rows, {})
     app.processEvents()
     assert window._selected_environment() is None
     assert window.environment_history_dialog.windowTitle() == "环境历史任务"

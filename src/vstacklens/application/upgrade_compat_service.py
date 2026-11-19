@@ -18,7 +18,10 @@ from pathlib import Path, PurePath
 from time import perf_counter, sleep
 from typing import Any, Literal
 
+from vstacklens.application.connection_probe import normalize_vcenter_address
+from vstacklens.application.report_names import archive_address, report_environment, report_name
 from vstacklens.collection.collection_plan import CollectionPlan
+from vstacklens.collection import tls_policy
 from vstacklens.collection.pci_collector import PyVmomiPciCollector, SupportBundlePciCollector
 from vstacklens.application.paths import (
     default_hcl_download_dir,
@@ -49,6 +52,23 @@ VsanCheckMode = Literal["auto", "force", "skip"]
 _COMPAT_STORAGE_LOCK = threading.RLock()
 
 
+def upgrade_catalog_environment(mode, address, selected_archive=None):
+    """Use an alias only for the selected archive and its matching actual endpoint."""
+    if mode != 'vcenter':
+        return None
+    try:
+        endpoint = normalize_vcenter_address(address)
+    except ValueError:
+        return None
+    target = archive_address(endpoint.host, endpoint.port)
+    if (
+        selected_archive is not None and selected_archive.host.casefold() == endpoint.host.casefold()
+        and selected_archive.port == endpoint.port
+    ):
+        return report_environment(selected_archive.name, target, host=endpoint.host)
+    return target
+
+
 @dataclass(slots=True)
 class UpgradeCompatConfig:
     collection_mode: CollectionMode = "vcenter"
@@ -61,18 +81,30 @@ class UpgradeCompatConfig:
     vcenter_host: str = ""
     username: str = ""
     password: str = ""
-    ssl_verify: bool = False
+    ssl_verify: bool = field(default_factory=tls_policy.verify_peer_certificate)
     bundle_path: Path | str = ""
     alias_path: Path | str | None = None
 
+    # Desktop-only catalog metadata; the HTML heading continues to use report_title.
+    catalog_environment: str | None = None
+
     def normalized(self) -> "UpgradeCompatConfig":
+        bundle = str(self.bundle_path).strip()
         return UpgradeCompatConfig(
             collection_mode=self.collection_mode,
-            target_release=self.target_release.strip(), vsan_check_mode=self.vsan_check_mode,
-            customer_name=self.customer_name.strip() or "未指定客户", report_title=self.report_title.strip() or DEFAULT_UPGRADE_COMPAT_TITLE,
-            report_dir=Path(self.report_dir), db_path=Path(self.db_path), vcenter_host=self.vcenter_host.strip(),
-            username=self.username.strip(), password=self.password, ssl_verify=bool(self.ssl_verify), bundle_path=Path(str(self.bundle_path).strip()) if str(self.bundle_path).strip() else Path(),
+            target_release=self.target_release.strip(),
+            vsan_check_mode=self.vsan_check_mode,
+            customer_name=self.customer_name.strip(),
+            report_title=self.report_title.strip() or DEFAULT_UPGRADE_COMPAT_TITLE,
+            report_dir=Path(self.report_dir),
+            db_path=Path(self.db_path),
+            vcenter_host=self.vcenter_host.strip(),
+            username=self.username.strip(),
+            password=self.password,
+            ssl_verify=tls_policy.verify_peer_certificate(),
+            bundle_path=Path(bundle) if bundle else Path(),
             alias_path=Path(self.alias_path) if self.alias_path else ensure_default_upgrade_alias_path(),
+            catalog_environment=self.catalog_environment,
         )
 
 
@@ -99,6 +131,9 @@ class UpgradeCompatResult:
     connection_diagnostic: str | None = None
     timings_seconds: dict[str, float] = field(default_factory=dict)
     cancelled: bool = False
+    pdf_path: Path | None = None
+    pdf_error: str | None = None
+    report_warnings: list[str] = field(default_factory=list)
 
 
 class UpgradeCompatService:
@@ -122,7 +157,8 @@ class UpgradeCompatService:
                 if target.exists():
                     self._quarantine_database(target)
                 if seed and seed.exists() and self._database_is_healthy(seed):
-                    self._copy_database(seed, target)
+                    from vstacklens.db.maintenance import seed_compatibility_database
+                    seed_compatibility_database(seed, target)
                 else:
                     init_db(target, force=True)
                 init_db(target, force=True)
@@ -268,15 +304,20 @@ class UpgradeCompatService:
 
     @staticmethod
     def _copy_database(source: Path, destination: Path) -> None:
+        from vstacklens.db.maintenance import (_require_space, _create_owned_file, _discard_owned_file,
+                                               _finalize_snapshot, _open_readonly)
         destination.parent.mkdir(parents=True, exist_ok=True)
-        destination.unlink(missing_ok=True)
-        source_conn = sqlite3.connect(source, timeout=30.0)
-        destination_conn = sqlite3.connect(destination, timeout=30.0)
+        if destination.exists():
+            raise FileExistsError('兼容性数据库候选文件已存在，拒绝覆盖。')
+        _require_space(source, destination.parent)
+        _create_owned_file(destination)
         try:
-            source_conn.backup(destination_conn)
-        finally:
-            destination_conn.close()
-            source_conn.close()
+            with closing(_open_readonly(source)) as source_conn, closing(sqlite3.connect(destination, timeout=30.0)) as destination_conn:
+                source_conn.backup(destination_conn)
+                _finalize_snapshot(destination_conn)
+        except BaseException:
+            _discard_owned_file(destination)
+            raise
 
     @staticmethod
     def _activate_candidate_database(candidate: Path, target: Path) -> None:
@@ -361,13 +402,15 @@ class UpgradeCompatService:
         cancel_requested: Callable[[], bool] | None = None,
     ) -> UpgradeCompatResult:
         cfg = config.normalized()
+        from vstacklens.application.logging_config import register_redaction_secrets
+        register_redaction_secrets(cfg.password)
         errors = self.validate_config(config)
         if errors: raise ValueError("\n".join(errors))
         init_db(cfg.db_path)
         run_id, started = new_id("ucrun"), utc_now_iso()
         status = self.hcl_data_status(cfg.db_path)
         versions = status["sources"]
-        self._insert_run(cfg, run_id, started, versions)
+        cfg.report_title = self._insert_run(cfg, run_id, started, versions)
         cancelled = lambda warnings, devices=None, servers=None, timings=None: self._cancelled_result(
             cfg, run_id, versions, warnings, devices or [], servers or [], timings or {}, progress_callback
         )
@@ -384,7 +427,13 @@ class UpgradeCompatService:
             collected = collector.collect(RunContext(run_id, "upgrade_compat", "upgrade_compat", cfg.vcenter_host or "support_bundle", cfg.db_path), CollectionPlan())
             timings["collection"] = round(perf_counter() - began, 4)
         except Exception as exc:  # collector implementations must not crash this independent workflow.
+            from vstacklens.application.logging_config import get_logger
+            from vstacklens.application.connection_probe import redact_sensitive
+            get_logger(__name__).error('升级兼容性失败 阶段=采集 异常类型=%s 原因=%s',
+                                       type(exc).__name__, redact_sensitive(exc, cfg.password))
             collected = {"objects": [], "collection_warnings": [{"status": "connection_failed", "error": type(exc).__name__}], "source": cfg.collection_mode}
+        from vstacklens.application.artifact_safety import redact_record_credentials
+        collected = redact_record_credentials(collected, cfg.password)
         warnings = list(collected.get("collection_warnings") or [])
         if self._is_cancel_requested(cancel_requested):
             return cancelled(warnings, timings=timings)
@@ -420,6 +469,10 @@ class UpgradeCompatService:
         payload = _jsonable({"metadata": {
             "customer_name": cfg.customer_name,
             "report_title": cfg.report_title,
+            "started_at": started,
+            "vcenter_address": cfg.vcenter_host if cfg.collection_mode == 'vcenter' else None,
+            "environment_name": cfg.catalog_environment,
+            "scope_text": '' if cfg.collection_mode == 'vcenter' else '支持包离线分析；记录仅代表包内状态，不能确认当前在线状态。',
             "target_release": cfg.target_release,
             "collection_source": "直连 vCenter" if cfg.collection_mode == "vcenter" else "support bundle",
             "vcenter_version": collected.get("vcenter_version"),
@@ -429,12 +482,56 @@ class UpgradeCompatService:
         if self._is_cancel_requested(cancel_requested):
             return cancelled(warnings, device_results, server_results, timings)
         self._emit(progress_callback, run_id, "reporting", 82, "生成独立 HTML 升级兼容性报告")
-        report_dir = Path(cfg.report_dir) / f"upgrade-compat-{run_id[-8:]}"
-        html_path = render_upgrade_compat_html(payload, report_dir)
+        report_dir = Path(cfg.report_dir) / cfg.report_title
+        session_secrets = (cfg.password,) if cfg.password else ()
+        try:
+            html_path = render_upgrade_compat_html(payload, report_dir, secrets=session_secrets)
+            if not html_path.is_file():
+                raise RuntimeError('HTML 文件未实际生成')
+            view = json.loads((html_path.parent / 'data/report_view.json').read_text(encoding='utf-8'))
+        except Exception as exc:
+            from vstacklens.application.artifact_safety import sanitize_text
+            from vstacklens.application.logging_config import get_logger
+            failed_result = UpgradeCompatResult(run_id, report_dir, None, None, summary, device_results, server_results, versions, warnings)
+            reason = sanitize_text(str(exc), *session_secrets)
+            get_logger(__name__).error('升级兼容性失败 阶段=HTML 异常类型=%s 原因=%s', type(exc).__name__, reason)
+            self._finish_run(cfg.db_path, failed_result, 'failed', reason)
+            raise RuntimeError('HTML 未生成：' + type(exc).__name__ + '：' + reason) from None
         report_dir = html_path.parent
+        from vstacklens.reports.specialist_pdf import render_specialist_pdf
+        from vstacklens.reports.report_check import report_check_notice
+        from vstacklens.application.artifact_safety import sanitize_text
+        counts = view['statistics']['classification']
+        summary.update(total=sum(counts.values()), passed=counts['O'], failed=counts['A'], unknown=counts['C'] + counts['N'],
+                       excluded=counts['X'], classification_counts=counts, levels=view['statistics']['levels'],
+                       derivation_policy=view['meta']['derivation_policy'])
+        summary['server_blocked'] = len({host for item in view['items'] if item['group'] == 'block' for host in item['hosts']})
+        pdf_path, pdf_error = None, None
+        if self._is_cancel_requested(cancel_requested):
+            return cancelled(warnings, device_results, server_results, timings)
+        try:
+            pdf_path = render_specialist_pdf('compatibility', view, report_dir / (view['meta']['title'] + '.pdf'),
+                                              secrets=session_secrets)
+            if not pdf_path or not Path(pdf_path).is_file():
+                raise RuntimeError('PDF 文件未实际生成')
+        except Exception as exc:
+            pdf_path = None
+            pdf_error = sanitize_text(str(exc), *session_secrets)
+            from vstacklens.application.logging_config import get_logger
+            get_logger(__name__).error('升级兼容性失败 阶段=PDF 异常类型=%s 原因=%s', type(exc).__name__, pdf_error)
+        if self._is_cancel_requested(cancel_requested):
+            return cancelled(warnings, device_results, server_results, timings)
+        for row, compact in zip(device_results, view['devices']):
+            row['report_classification'] = {'code': compact[6], 'note': view['notes'][compact[7]]}
+        summary['delivery'] = {'html': 'success', 'pdf': 'failed' if pdf_error else 'success', 'pdf_error': pdf_error}
         result = UpgradeCompatResult(run_id, report_dir, html_path, None, summary, device_results, server_results, versions, warnings, None, timings)
+        result.pdf_path, result.pdf_error = pdf_path, pdf_error
+        notice = report_check_notice(report_dir)
+        if notice:
+            result.report_warnings.append(notice)
         self._finish_run(cfg.db_path, result, "success", None)
-        self._emit(progress_callback, run_id, "success", 100, "升级兼容性检查完成")
+        message = 'HTML 已生成；PDF 未生成：' + pdf_error if pdf_error else '升级兼容性 HTML 与 PDF 已生成'
+        self._emit(progress_callback, run_id, "success", 100, message)
         return result
 
     def _cancelled_result(
@@ -468,6 +565,11 @@ class UpgradeCompatService:
         quadruple = quad if all(value not in (None, "") for value in quad) else None
         model = prop.get("model")
         driver_name, driver_version = str(prop.get("driver_name") or ""), str(prop.get("driver_version") or "")
+        from vstacklens.upgrade_compat.version_evidence import loaded_driver
+        observations = prop.get('driver_observations') or []
+        selected = loaded_driver(observations, driver_name)
+        if selected:
+            driver_version = selected['version']
         firmware = prop.get("firmware_version")
         if prop.get("firmware_confidence") in {"low", "unknown"}:
             firmware = None
@@ -497,13 +599,28 @@ class UpgradeCompatService:
         if not driver_name or not driver_version:
             for match in matches.values():
                 match.update(status="PLUGIN_DRIVER_INFO_MISSING", detail="缺少当前驱动信息，暂不能确认认证组合")
-        if prop.get("association_conflict"):
+        resolved_module = selected and set(prop.get('field_conflicts') or []) == {'driver_version'}
+        if prop.get("association_conflict") and not resolved_module:
             for match in matches.values():
                 match.update(status="AMBIGUOUS_DEVICE", detail="采集来源的驱动或固件信息冲突，请先核对设备关联")
+        vcg = matches.get('vcg') or {}
+        if vcg.get('status') == 'AMBIGUOUS_DEVICE' and vcg.get('candidate_links'):
+            from vstacklens.upgrade_compat.recommendations import candidate_driver_entries
+            vcg['candidate_versions'] = candidate_driver_entries(store, vcg)
         for match in matches.values():
             if match.get("vcglink"): links.append(match["vcglink"])
             links.extend(match.get("candidate_links") or [])
-        return {"object_key": item.object_key, "object_name": item.object_name, "host": item.object_path, "category": category, "model": model, "driver_name": driver_name or None, "driver_version": driver_version or None, "firmware_version": prop.get("firmware_version"), "firmware_raw": prop.get("firmware_raw"), "firmware_confidence": prop.get("firmware_confidence"), "field_sources": prop.get("field_sources"), "pci_address": prop.get("pci_address"), "pci_association_status": prop.get("pci_association_status"), "matches": matches, "vsan": vsan_payload, "alias_matched": alias_matched, "candidate_links": list(dict.fromkeys(links))}
+        return {
+            'object_key': item.object_key, 'object_name': item.object_name, 'host': item.object_path,
+            'category': category, 'model': model, 'driver_name': driver_name or None, 'driver_version': driver_version or None,
+            'raw_driver_version': prop.get('driver_version'), 'driver_observations': observations,
+            'driver_version_selected_source': selected['source'] if selected else None,
+            'field_conflicts': prop.get('field_conflicts') or [], 'vsan_enabled': prop.get('vsan_enabled'),
+            'firmware_version': prop.get('firmware_version'), 'firmware_raw': prop.get('firmware_raw'),
+            'firmware_confidence': prop.get('firmware_confidence'), 'field_sources': prop.get('field_sources'),
+            'pci_address': prop.get('pci_address'), 'pci_association_status': prop.get('pci_association_status'),
+            'matches': matches, 'vsan': vsan_payload, 'alias_matched': alias_matched, 'candidate_links': list(dict.fromkeys(links)),
+        }
 
     def _default_collector(self, cfg: UpgradeCompatConfig) -> Any:
         if cfg.collection_mode != "vcenter":
@@ -512,7 +629,7 @@ class UpgradeCompatService:
         from vstacklens.application.collection_settings import CollectionSettings
         settings = CollectionSettings.load()
         backend = PowerCliBackend(cfg.vcenter_host, cfg.username, cfg.password, timeout=settings.host_timeout, request_timeout=settings.request_timeout, retry_attempts=settings.retry_attempts)
-        return PyVmomiPciCollector(cfg.vcenter_host, cfg.username, cfg.password, ssl_verify=False, timeout=settings.request_timeout, esxcli_provider=backend)
+        return PyVmomiPciCollector(cfg.vcenter_host, cfg.username, cfg.password, ssl_verify=tls_policy.verify_peer_certificate(), timeout=settings.request_timeout, esxcli_provider=backend)
 
     def _local_source_path(self, file_path: Path | str | None, source: str, requested: str) -> Path:
         if not file_path: raise ValueError("本地导入需要 --file。")
@@ -528,19 +645,76 @@ class UpgradeCompatService:
             return compressed
         return candidate
 
-    def _insert_run(self, cfg: UpgradeCompatConfig, run_id: str, now: str, versions: dict[str, Any]) -> None:
+    def _insert_run(self, cfg: UpgradeCompatConfig, run_id: str, now: str, versions: dict[str, Any]) -> str:
         with closing(connect(cfg.db_path)) as conn, conn:
-            conn.execute("INSERT INTO upgrade_compat_runs (run_id, customer_name, report_title, target_release, collection_mode, vcenter_host, bundle_path, vsan_check_mode, vcg_data_version_id, vsan_data_version_id, run_status, current_stage, progress_percent, started_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', 'collecting', 10, ?, ?, ?)", (run_id, cfg.customer_name, cfg.report_title, cfg.target_release, cfg.collection_mode, cfg.vcenter_host or None, str(cfg.bundle_path) if cfg.collection_mode == "support_bundle" else None, cfg.vsan_check_mode, versions["vcg"]["data_version_id"], versions["vsan_hcl"]["data_version_id"], now, now, now))
+            conn.execute("BEGIN IMMEDIATE")
+            initial = {}
+            environment = cfg.catalog_environment or upgrade_catalog_environment(cfg.collection_mode, cfg.vcenter_host)
+            environment = environment or Path(str(cfg.bundle_path or '离线环境')).stem
+            if environment:
+                stamp = datetime.fromisoformat(now.replace("Z", "+00:00"))
+                base = report_name(cfg.customer_name, environment, kind="upgrade", now=stamp)
+                from vstacklens.application.report_names import output_names
+                previous = conn.execute(
+                    "SELECT json_extract(CASE WHEN json_valid(summary_json) THEN summary_json ELSE '{}' END,"
+                    "'$.report_name') AS title FROM upgrade_compat_runs WHERE instr(title,?)=1 "
+                    "UNION SELECT report_name FROM upgrade_compat_reports WHERE instr(report_name,?)=1",
+                    (base, base),
+                )
+                initial["report_name"] = report_name(
+                    cfg.customer_name, environment, kind="upgrade", now=stamp,
+                    existing={row[0] for row in previous} | output_names(cfg.report_dir)
+                )
+            conn.execute(
+                "INSERT INTO upgrade_compat_runs (run_id, customer_name, report_title, target_release, collection_mode,"
+                " vcenter_host, bundle_path, vsan_check_mode, vcg_data_version_id, vsan_data_version_id, run_status,"
+                " current_stage, progress_percent, started_at, created_at, updated_at, summary_json)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', 'collecting', 10, ?, ?, ?, ?)",
+                (run_id, cfg.customer_name, initial['report_name'], cfg.target_release, cfg.collection_mode,
+                 cfg.vcenter_host or None, str(cfg.bundle_path) if cfg.collection_mode == "support_bundle" else None,
+                 cfg.vsan_check_mode, versions["vcg"]["data_version_id"], versions["vsan_hcl"]["data_version_id"],
+                 now, now, now, json.dumps(initial, ensure_ascii=False)),
+            )
+            return initial['report_name']
 
     def _finish_run(self, db_path: Path, result: UpgradeCompatResult, status: str, error: str | None) -> None:
         now = utc_now_iso()
-        payload = _jsonable({"summary": result.summary, "data_versions": result.data_versions, "collection_warnings": result.collection_warnings, "timings_seconds": result.timings_seconds})
-        assert_json_serializable(payload)
+        payload = _jsonable({
+            "summary": result.summary,
+            "data_versions": result.data_versions,
+            "collection_warnings": result.collection_warnings,
+            "timings_seconds": result.timings_seconds,
+        })
         with closing(connect(db_path)) as conn, conn:
-            conn.execute("UPDATE upgrade_compat_runs SET run_status = ?, current_stage = ?, progress_percent = 100, summary_json = ?, error_message = ?, finished_at = ?, updated_at = ? WHERE run_id = ?", (status, status, json.dumps(payload, ensure_ascii=False), error, now, now, result.run_id))
-            if status == "success":
-                if result.html_path:
-                    conn.execute("INSERT INTO upgrade_compat_reports (report_id, run_id, report_name, report_type, report_status, file_path, generated_at, created_at, updated_at) VALUES (?, ?, ?, 'upgrade_compat_html', 'success', ?, ?, ?, ?)", (new_id("ucrep"), result.run_id, "HTML 报告", str(result.html_path), now, now, now))
+            frozen = conn.execute(
+                "SELECT json_extract(CASE WHEN json_valid(summary_json) THEN summary_json ELSE '{}' END,"
+                "'$.report_name') FROM upgrade_compat_runs WHERE run_id=?",
+                (result.run_id,),
+            ).fetchone()
+            name = frozen[0] if frozen else None
+            # Finalize the temporary reservation into the report row. The run summary
+            # retains its existing four-field contract for engineering and report consumers.
+            assert_json_serializable(payload)
+            conn.execute(
+                "UPDATE upgrade_compat_runs SET run_status=?, current_stage=?, progress_percent=100, summary_json=?,"
+                " error_message=?, finished_at=?, updated_at=? WHERE run_id=?",
+                (status, status, json.dumps(payload, ensure_ascii=False), error, now, now, result.run_id),
+            )
+            if status == "success" and result.html_path:
+                conn.execute(
+                    "INSERT INTO upgrade_compat_reports (report_id, run_id, report_name, report_type, report_status,"
+                    " file_path, generated_at, created_at, updated_at)"
+                    " VALUES (?, ?, ?, 'upgrade_compat_html', 'success', ?, ?, ?, ?)",
+                    (new_id("ucrep"), result.run_id, name or "HTML 报告", str(result.html_path), now, now, now),
+                )
+                pdf_path, pdf_error = getattr(result, 'pdf_path', None), getattr(result, 'pdf_error', None)
+                if pdf_path or pdf_error:
+                    conn.execute(
+                        "INSERT INTO upgrade_compat_reports (report_id,run_id,report_name,report_type,report_status,"
+                        "file_path,error_message,generated_at,created_at,updated_at) VALUES (?,?,?,'upgrade_compat_pdf',?,?,?,?,?,?)",
+                        (new_id('ucrep'), result.run_id, name or 'PDF 报告', 'failed' if pdf_error else 'success',
+                         str(pdf_path) if pdf_path else None, pdf_error, now, now, now),
+                    )
 
     def _summary(self, devices: list[dict[str, Any]], servers: list[dict[str, Any]]) -> dict[str, Any]:
         passing = {"CERTIFIED", "CERTIFIED_NO_FIRMWARE_REQUIREMENT", "DRIVER_VERSION_NOT_LATEST"}
@@ -559,6 +733,7 @@ class UpgradeCompatService:
                 "bios_version", "bios_release_date", "cpu_model", "cpu_sockets",
                 "cpu_cores", "cpu_threads", "memory_bytes", "uptime_seconds", "esxi_version",
                 "esxi_build", "host_context_source",
+                "cluster", "vsan_enabled",
             )
         })
         return payload

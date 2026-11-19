@@ -152,6 +152,7 @@ class DocxReportEngine:
     """Render the customer-facing Word V2 report."""
 
     def render(self, report: ReportData, output_path: Path) -> Path:
+        self._integrated_client = any('risk_assessment' in c for m in report.product_modules for c in m.get('checks', []))
         if not report.product_modules:
             from vstacklens.reports.document_word import render_document_word
             return render_document_word(self, report, output_path)
@@ -169,7 +170,7 @@ class DocxReportEngine:
             ensure_report(report)
         output_path.parent.mkdir(parents=True, exist_ok=True)
         document = Document()
-        self._setup_document(document)
+        self._setup_document(document, report.report_info.report_title)
         risk_groups = self._aggregate_risks(report) if len(assessments) <= 1 else []
         customer_risk_groups = self._customer_visible_risk_groups(risk_groups)
 
@@ -223,7 +224,7 @@ class DocxReportEngine:
 
     def _render_product_report(self, report: ReportData, output_path: Path) -> Path:
         document = Document()
-        self._setup_document(document)
+        self._setup_document(document, report.report_info.report_title)
         self._product_opening(document, report)
         self._product_sections(document, report)
         from vstacklens.reports.product_evidence import staged_product_file
@@ -263,16 +264,24 @@ class DocxReportEngine:
                 border.getparent().remove(border)
         for run in title.runs:
             self._format_run(run, size=25, bold=True, color=RGBColor(0, 0, 0))
-        self._add_paragraph(document, f"客户：{view['customer']}　站点：{view['site']}")
-        self._add_paragraph(document, f"任务：{view['run_id']}　生成时间：{view['generated_at']}")
+        identity = f"客户：{view['customer']}"
+        if view['site']:
+            identity += f"　站点：{view['site']}"
+        self._add_paragraph(document, identity)
+        self._add_paragraph(document, f"生成时间：{view['generated_at']}" if view.get('client_contract_version') else
+                            f"任务：{view['run_id']}　生成时间：{view['generated_at']}")
         self._add_heading(document, "巡检范围与总体说明", 1)
         self._add_paragraph(document, f"范围：{view['scope']}。{view['summary']}")
-        self._add_paragraph(document, "按产品展示状态、证据与限制，不计算跨产品健康分数。")
-        self._add_table(document, ["产品与目标", "执行状态", "检查限制"], [
-            [f"{target['product_name']} {target['name']}\n{target['address']}",
-             f"采集：{target['collection']}\n分析：{target['analysis']}\n{target['delivery']}", target["limits"]]
-            for target in view["targets"]
-        ], widths=[2500, 2500, 4525], context_title="本次选定目标与检查范围")
+        if view.get('priority_rows'):
+            self._add_heading(document, '优先处理事项（前5类）', 2)
+            self._add_table(document, ['等级', '事项', '涉及对象', '时限'], view['priority_rows'],
+                            widths=[750, 5400, 1450, 1925], context_title='优先处理事项')
+        target_table = view['target_table']
+        weights = target_table['weights']
+        widths = [int(TABLE_TOTAL_WIDTH_DXA * weight / sum(weights)) for weight in weights]
+        widths[-1] = TABLE_TOTAL_WIDTH_DXA - sum(widths[:-1])
+        self._add_table(document, target_table['columns'], target_table['rows'], widths=widths,
+                        context_title=target_table['title'])
         for limitation in view["limitations"]:
             self._add_paragraph(document, limitation)
 
@@ -294,8 +303,7 @@ class DocxReportEngine:
         for module in view["sections"]:
             self._add_heading(document, f"{module['product_name']} 专项 {module['name']}", 1)
             self._add_paragraph(document, f"目标：{module['address']}；版本：{module['version']}；Build：{module['build']}")
-            self._add_paragraph(document, f"采集时间说明：{module['time']}；逐来源时间见工程证据。")
-            self._add_paragraph(document, module["security"])
+            self._add_paragraph(document, f"采集时间：{module['time']}")
             body = module["body"]
             self._add_paragraph(document, body["conclusion"])
             if body["empty_business_text"]:
@@ -315,10 +323,9 @@ class DocxReportEngine:
                     widths[free[0]] += TABLE_TOTAL_WIDTH_DXA - sum(widths)
                 self._add_table(document, item["columns"], item["rows"], widths=widths,
                                 context_title=f"{module['product_name']} {item['title']}")
-        self._add_heading(document, "统一检查限制与工程证据", 1)
         for item in view["constraints"]:
             self._add_paragraph(document, f"{item['title']}：{item['text']}")
-        self._add_paragraph(document, f"工程附件：{view['evidence_filename']}。正文 E 编号对应附件 record_index；完整原始字段、内部标识、取数来源及精确采集时间均在附件中保留。")
+        self._add_paragraph(document, '工程附件可回查表中资料编号。' if view.get('client_contract_version') else f"工程附件：{view['evidence_filename']}")
 
     def _customer_visible_risk_groups(self, risk_groups: list[RiskGroup]) -> list[RiskGroup]:
         return risk_groups
@@ -424,7 +431,7 @@ class DocxReportEngine:
             return 2
         return 3
 
-    def _setup_document(self, document: Document) -> None:
+    def _setup_document(self, document: Document, title: str = '') -> None:
         section = document.sections[0]
         section.page_width = Cm(21)
         section.page_height = Cm(29.7)
@@ -456,7 +463,9 @@ class DocxReportEngine:
             styles[name].paragraph_format.keep_with_next = True
         footer = document.sections[0].footer.paragraphs[0]
         footer.alignment = WD_ALIGN_PARAGRAPH.RIGHT
-        footer.add_run("VStackLens · 第 ")
+        from vstacklens.application.report_names import is_report_name
+        document.core_properties.title = title
+        footer.add_run((title if is_report_name(title) else 'VStackLens') + ' · 第 ')
         page_field = OxmlElement("w:fldSimple"); page_field.set(qn("w:instr"), "PAGE")
         footer._p.append(page_field); footer.add_run(" 页")
 
@@ -465,7 +474,7 @@ class DocxReportEngine:
 
         for _ in range(1):
             document.add_paragraph()
-        customer = self._clean(report.customer_info.customer_name or "未指定客户")
+        customer = self._clean(report.customer_info.customer_name)
         vcenter = self._clean(report.customer_info.vcenter or "未指定 vCenter")
         inspection_date = self._date_label(report.report_info.generated_at)
 
@@ -509,7 +518,10 @@ class DocxReportEngine:
         self._add_paragraph(document, "环境与范围：" + customer_join_nonempty([opening['environment'], opening['scope']]))
         self._add_paragraph(document, f"总体结论：{opening['conclusion']}。{opening['explanation']}")
         for item in opening["priorities"]:
-            title = self._display_title(report, RiskGroup(item['level'], "", item['title'], [])) if getattr(report, "customer_caliber", None) else item['title']
+            title = (
+                self._display_title(report, RiskGroup(item['level'], "", item['title'], []))
+                if getattr(report, "customer_caliber", None) else item['title']
+            )
             self._add_paragraph(document, customer_join_nonempty([item['level'], title, f"{item['objects']} 个对象"]))
         for limitation in opening["limitations"]:
             self._add_paragraph(document, limitation)
@@ -721,14 +733,19 @@ class DocxReportEngine:
         else:
             self._add_paragraph(document, "本次未采集到数据存储容量数据。")
 
-        self._add_heading(document, "3.4 版本、证书与授权状态", 2)
+        self._add_heading(document, "3.4 版本与证书", 2)
         version_rows = self._version_certificate_license_rows(report)
         self._add_table(
             document,
-            ["对象", "版本/产品", "证书状态", "授权状态", "说明"],
-            version_rows or [["vCenter", "未采集", "未采集", "未采集", "建议定期复核"]],
-            widths=GENERIC_5_COL_WIDTHS_DXA,
+            ["对象", "版本/产品", "证书状态"],
+            [row[:3] for row in version_rows] or [["vCenter", "资料不足", "资料不足"]],
+            widths=[2500, 3325, 3700],
         )
+        from vstacklens.reports.license_evidence import license_table
+        licenses = license_table(self._display_facts(report)['licenses'])
+        if licenses['rows']:
+            self._add_heading(document, '授权', 3)
+            self._add_table(document, licenses['columns'], licenses['rows'], widths=GENERIC_5_COL_WIDTHS_DXA, context_title='授权')
 
     def _risk_recommendations(self, document: Document, report: ReportData, risk_groups: list[RiskGroup]) -> None:
         from vstacklens.reports.customer_view import customer_join_nonempty
@@ -1168,7 +1185,8 @@ class DocxReportEngine:
         return (LEVEL_ORDER.get(group.level, 99), category_order, group.title)
 
     def _risk_title(self, finding: FindingItem) -> str:
-        return self._clean(finding.title or finding.rule_name or finding.rule_id or "建议关注事项")
+        from vstacklens.reports.customer_names import hide_rule_ids
+        return self._clean(hide_rule_ids(finding.title or finding.rule_name or finding.rule_id or "建议关注事项"))
 
     def _classify_finding(self, finding: FindingItem) -> str:
         title_rule_text = " ".join(self._clean(value) for value in (finding.title, finding.rule_name, finding.object_name))
@@ -2089,6 +2107,8 @@ class DocxReportEngine:
         paragraph = cell.paragraphs[0]
         paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER if align_center else WD_ALIGN_PARAGRAPH.LEFT
         paragraph.paragraph_format.space_after = Pt(0)
+        from vstacklens.reports.customer_format import recorded_object_name
+        text = recorded_object_name(text)
         value = str(text).strip() if getattr(self, "_literal_customer_table", False) else self._clean(text)
         if not bold:
             value = self._wrap_long_tokens(value)
@@ -2096,6 +2116,9 @@ class DocxReportEngine:
         self._format_run(run, size=10 if bold else TABLE_DATA_FONT_SIZE, bold=bold)
 
     def _format_run(self, run: Any, size: float | None = None, bold: bool = False, color: RGBColor | None = None) -> None:
+        if getattr(self, '_integrated_client', False) and run.text:
+            from vstacklens.products.customer_text import client_text
+            run.text = client_text(run.text, identifier=True)
         run.bold = bold
         run.font.name = "Microsoft YaHei"
         run._element.rPr.rFonts.set(qn("w:eastAsia"), "Microsoft YaHei")
@@ -2413,6 +2436,7 @@ class DocxReportEngine:
                 if value.get("date_source"):
                     expiry += f"（{value['date_source']}）"
                 parts.append(expiry)
+            if value.get('status'):parts.append(value['status'])
             return "；".join(parts)
         if value is None or value == "":
             return ""
@@ -2431,7 +2455,7 @@ class DocxReportEngine:
         except (TypeError, ValueError):
             return self._fmt(value)
         if days >= 999999:
-            return "到期状态无法确认（历史数值缺少永久依据）"
+            return "资料不足"
         if days < 0:
             return "已过期"
         return f"剩余 {days} 天"
@@ -2480,7 +2504,12 @@ class DocxReportEngine:
         observed = raw.get("observed_detail") if isinstance(raw, dict) else None
         return observed if isinstance(observed, dict) else {}
 
-    def _current_display(self, finding: FindingItem, default: str = "未采集") -> str:
+    def _current_display(self, finding: FindingItem, default: str = "资料不足") -> str:
+        from vstacklens.reports.standard_wording import describe
+        existing = self._clean(finding.current_value_zh) or self._fmt(finding.current_value, default="")
+        measured=describe(finding.model_dump(),self._observed(finding), current_fallback=existing)
+        if measured:
+            return measured[0]
         return self._clean(finding.current_value_zh) or self._fmt(finding.current_value, default=default)
 
     def _status_value(self, finding: FindingItem) -> str:

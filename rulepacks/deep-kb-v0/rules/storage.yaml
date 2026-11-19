@@ -1,0 +1,506 @@
+# 知识规则表 v0 - 存储领域（代号 A 编写，2026-11-07）
+# KB-STO-001～006 由已确认样例转写，判断和等级未改；其余为新增。
+
+- id: KB-STO-001
+  title: NFS 存储延迟恶化
+  domain: storage
+  class: B
+  sources:
+    - log:vmkernel
+  match:
+    event_ids: []
+    log_regex: 'NFS volume (?P<object>.+?) (?:performance has deteriorated\. I/O latency increased from average value of \d+\(us\) to|average I/O latency) (?P<value>\d+)\(us\)'
+    value_unit: us
+    health_checks: []
+    config: {}
+  group_by: host+object
+  still_present: recent
+  evaluator: count
+  params:
+    floor: 10000
+  levels:
+    - {level: P2, when: "count_24h_max >= 10"}
+    - {level: P3, when: "count >= 3"}
+  exclude: []
+  meaning: 主机访问这个 NFS 存储时，响应时间明显变慢。延迟出在主机外部，通常是 NAS 本身忙或者主机到 NAS 的网络有问题。
+  advice: 查看这台 NAS 在延迟时段的负载，有没有磁盘重建、快照或者备份任务；同时检查主机到 NAS 的网络，看交换机端口有没有错包、两端 MTU 是否一致。延迟集中在固定时段的，对一下当时跑的备份和复制任务。
+  kb: [335047, 392505]
+  versions: ESXi 7.0 及以后（NFS 4.1 从 7.0 U1 开始有这条日志）
+  fixed_in: ""
+  verified: true
+  note: 一个正则同时匹配"性能恶化"和"5分钟平均超过阈值"两种日志，value 都是后一个延迟值（微秒）。卷名可能含空格，所以 object 用非贪婪匹配。v0.2（用户 11-08 定）：P2 从“10 次或单次超过 50 毫秒”改为任意 24 小时内 10 次及以上，偶发的单次尖峰最多 P3。
+  overlap: STO-LOG-001
+
+- id: KB-STO-002
+  title: 存储设备延迟恶化
+  domain: storage
+  class: B
+  sources:
+    - log:vmkernel
+  match:
+    event_ids: []
+    log_regex: 'Device (?P<object>\S+) performance has deteriorated\. I/O latency increased from average value of (?P<from>\d+) microseconds to (?P<value>\d+) microseconds'
+    value_unit: us
+    health_checks: []
+    config: {}
+  group_by: host+device
+  still_present: recent
+  evaluator: count
+  params:
+    floor_by_media: {ssd: 2000, default: 10000}
+  levels:
+    - {level: P2, when: "count >= 10 or max >= 50000"}
+    - {level: P3, when: "count >= 3"}
+  exclude: [device_is_vsan]
+  meaning: 某块盘或某个 LUN 的响应时间比之前翻了一倍以上，并且已经超过这类介质的合理上限（闪存 2 毫秒，机械盘和阵列 LUN 10 毫秒）。
+  advice: 在延迟集中的时段查看对应阵列或本地阵列卡的负载和日志，确认 HBA 卡、阵列卡的驱动和固件在兼容列表内；本地固态盘反复出现时，看一下盘的磨损度和 SMART 状态。
+  kb: [318927, 326234]
+  versions: ""
+  fixed_in: ""
+  verified: true
+  note: 这条日志只看"翻倍"，基数低时也会出现，所以按介质设下限。介质未知按 default 处理。
+  overlap: STO-LOG-001
+
+- id: KB-STO-003
+  title: 存储全部路径断开
+  domain: storage
+  class: A
+  sources:
+    - event
+    - log:vobd
+  match:
+    event_ids:
+      - esx.problem.storage.apd.start
+      - vob.storage.apd.start
+      - esx.problem.storage.apd.timeout
+      - vob.storage.apd.timeout
+      - esx.clear.storage.apd.exit
+      - vob.storage.apd.exit
+    log_regex: ""
+    value_unit: count
+    health_checks: []
+    config: {}
+  group_by: host+device
+  still_present: state:device_paths_all_down
+  evaluator: pair
+  params:
+    start_ids: [esx.problem.storage.apd.start, vob.storage.apd.start]
+    clear_ids: [esx.clear.storage.apd.exit, vob.storage.apd.exit]
+    timeout_ids: [esx.problem.storage.apd.timeout, vob.storage.apd.timeout]
+  levels:
+    - {level: P1, when: "timed_out or unresolved"}
+    - {level: P2, when: "count >= 1"}
+  exclude: [device_is_vsan]
+  meaning: 主机到这个存储设备的所有路径同时断开。主机会继续重试约 140 秒（默认值），超过这个时间后，虚拟机以外的读写会直接失败。
+  advice: 核对断开时段内存储设备和光纤或以太网交换机的日志；如果是有计划地下线 LUN，以后要按"卸载数据存储、分离设备、存储侧取消映射"的顺序操作。断开的如果是本地 SD 卡或 U 盘启动设备，尽快把系统数据分区迁到可靠的本地盘上。
+  kb: [318712, 318850, 318938, 415126, 323075]
+  versions: ""
+  fixed_in: ""
+  verified: true
+  note: SD卡/U盘经 vmkusb 驱动出现的 APD（KB 323075）也会命中本条，设备名一般是 mpx.vmhba3x 开头；目前没有谓词区分启动设备，暂由建议里的最后一句兜底。
+  overlap: STO-DEEP-001
+
+- id: KB-STO-004
+  title: 存储设备永久丢失
+  domain: storage
+  class: A
+  sources:
+    - event
+    - log:vobd
+    - log:vmkernel
+  match:
+    event_ids:
+      - esx.problem.scsi.device.state.permanentloss
+      - vob.scsi.device.state.permanentloss
+      - esx.problem.psastor.device.state.permanentloss
+      - vob.psastor.device.state.permanentloss
+    log_regex: 'Device ?: ?(?P<object>\S+?)\.? has been removed or is permanently inaccessible'
+    value_unit: count
+    health_checks: []
+    config: {}
+  group_by: host+device
+  still_present: state:device_paths_dead
+  evaluator: presence
+  params: {}
+  levels:
+    - {level: P1, when: "device_backs_datastore"}
+    - {level: P3, when: "not device_in_inventory"}
+  exclude: [device_is_vsan]
+  meaning: 存储明确告诉主机"这个设备已经没有了"，主机不会再等它恢复。
+  advice: 设备上还有数据存储或虚拟机文件时，马上找存储管理员确认这个 LUN 的映射和状态；设备已经不在主机清单里的，是 LUN 下线前没在主机上先卸载，清理主机上的残留设备，并按规范流程下线 LUN。
+  kb: [318712, 313878, 397329, 398026, 391710]
+  versions: ""
+  fixed_in: ""
+  verified: true
+  note: 样例里列的 sense 码 0x5 0x25 0x0 没有写进正则——它是逐条命令的状态，重扫描时访问未映射的 LUN 也会出现，单独匹配容易误报。vSAN 磁盘用 device_is_vsan 排除，交给 VSAN 规则。
+  overlap: STO-DEEP-001
+
+- id: KB-STO-005
+  title: 主机失去数据存储访问
+  domain: storage
+  class: A
+  sources:
+    - event
+    - log:vobd
+  match:
+    event_ids:
+      - esx.problem.vmfs.heartbeat.timedout
+      - vob.vmfs.heartbeat.timedout
+      - esx.problem.vmfs.heartbeat.recovered
+      - vob.vmfs.heartbeat.recovered
+    log_regex: ""
+    value_unit: count
+    health_checks: []
+    config: {}
+  group_by: host+datastore
+  still_present: state:datastore_inaccessible
+  evaluator: pair
+  params:
+    start_ids: [esx.problem.vmfs.heartbeat.timedout, vob.vmfs.heartbeat.timedout]
+    clear_ids: [esx.problem.vmfs.heartbeat.recovered, vob.vmfs.heartbeat.recovered]
+  levels:
+    - {level: P1, when: "unresolved"}
+    - {level: P2, when: "count >= 3"}
+    - {level: P3, when: "count >= 1"}
+  exclude: []
+  meaning: 主机大约每 3 秒往 VMFS 数据存储写一次心跳，写不进去就判定失去访问，期间这台主机上相关虚拟机的读写会卡住。
+  advice: 在超时时段核对这台主机的 HBA 卡或网卡、光纤或 iSCSI 链路，以及存储控制器的日志；多台主机同一时刻都出现时，先查存储侧。
+  kb: [318897, 400928]
+  versions: ""
+  fixed_in: ""
+  verified: true
+  note: ""
+  overlap: STO-DEEP-002
+
+- id: KB-STO-006
+  title: 存储路径冗余下降
+  domain: storage
+  class: A
+  sources:
+    - event
+    - log:vobd
+  match:
+    event_ids:
+      - esx.problem.storage.redundancy.degraded
+    log_regex: ""
+    value_unit: count
+    health_checks: []
+    config: {}
+  group_by: host+device
+  still_present: state:device_paths_dead
+  evaluator: count
+  params: {}
+  levels:
+    - {level: P2, when: "path_dead_now"}
+    - {level: P3, when: "count >= 3"}
+  exclude: [device_is_vsan]
+  meaning: 这个设备有多条路径，其中一条或几条断了，剩下的路径还在工作，但已经没有原来的冗余。
+  advice: 检查断开路径对应的 HBA 端口、光纤线、交换机端口和存储端口；路径反复断开时，核对 HBA 卡的驱动和固件版本。
+  kb: [318935, 425918]
+  versions: ""
+  fixed_in: ""
+  verified: true
+  note: 样例里的 vob.scsi.scsipath.pathstate.deadver2 没放进 event_ids——它按路径各报一次，和 redundancy.degraded 名字不同，加载器不会去重，会把次数算重。这个事件只在多路径设备上产生，本地盘和单路径设备天然不在范围内。
+  overlap: ""
+
+- id: KB-STO-007
+  title: NFS 服务器连接中断
+  domain: storage
+  class: A
+  sources:
+    - event
+    - log:vobd
+  match:
+    event_ids:
+      - esx.problem.vmfs.nfs.server.disconnect
+      - vob.vmfs.nfs.server.disconnect
+      - esx.clear.vmfs.nfs.server.restored
+      - vob.vmfs.nfs.server.restored
+    log_regex: ""
+    value_unit: count
+    health_checks: []
+    config: {}
+  group_by: host+datastore
+  still_present: state:datastore_inaccessible
+  evaluator: pair
+  params:
+    start_ids: [esx.problem.vmfs.nfs.server.disconnect, vob.vmfs.nfs.server.disconnect]
+    clear_ids: [esx.clear.vmfs.nfs.server.restored, vob.vmfs.nfs.server.restored]
+  levels:
+    - {level: P1, when: "unresolved"}
+    - {level: P2, when: "count >= 3 or max_duration_s >= 140"}
+    - {level: P3, when: "count >= 1"}
+  exclude: []
+  meaning: 主机和 NFS 服务器之间的连接断了，这段时间里放在这个 NFS 存储上的虚拟机读写会卡住；断得久了会进入全部路径断开状态。
+  advice: 对照断开时间，查看 NAS 的日志（控制器切换、服务重启、升级）和主机到 NAS 之间的交换机端口状态；多台主机同时断开先查 NAS，只有一台主机断开先查这台主机的存储网卡和链路。
+  kb: [404260, 405521, 411637, 415126]
+  versions: ""
+  fixed_in: ""
+  verified: true
+  note: NFS 断开超过约 140 秒时还会触发 APD（KB-STO-003），同一故障会出两条发现；如需合并，加载器可对同主机同数据存储 5 分钟内的 KB-STO-003 做抑制。
+  overlap: STO-DEEP-002
+
+- id: KB-STO-008
+  title: VMFS 数据存储元数据损坏
+  domain: storage
+  class: A
+  sources:
+    - event
+    - log:vobd
+    - log:vmkernel
+  match:
+    event_ids:
+      - esx.problem.vmfs.resource.corruptondisk
+      - vob.vmfs.resource.corruptondisk
+      - esx.problem.vmfs.heartbeat.corruptondisk
+      - vob.vmfs.heartbeat.corruptondisk
+    log_regex: 'VMFS volume (?P<object>.+?)(?: on \S+)? has been detected corrupted'
+    value_unit: count
+    health_checks: []
+    config: {}
+  group_by: host+datastore
+  still_present: persistent
+  evaluator: presence
+  params: {}
+  levels:
+    - {level: P1, when: "count >= 1"}
+  exclude: []
+  meaning: 主机发现这个 VMFS 数据存储上的文件系统元数据已经损坏。损坏的区域可能导致虚拟机打不开、快照合并失败，严重时整个数据存储无法挂载。
+  advice: 先确认这个数据存储上的虚拟机都有可用的备份，暂停在上面做扩容、快照合并等变更；在维护窗口用官方的元数据检查工具做只读检查，并联系存储厂商排查阵列、HBA 驱动和固件；无法修复时，新建数据存储把虚拟机迁过去。
+  kb: [395776, 401385, 391481, 394148, 431052]
+  versions: ""
+  fixed_in: ""
+  verified: true
+  note: 事件在频繁出现时会被 vobd 限流丢弃（日志里有 Event rate limit reached），所以同时匹配 vmkernel 的"has been detected corrupted"。OSDATA 分区损坏（KB 370038）也是这句日志，同样按 P1 处理。
+  overlap: ""
+
+- id: KB-STO-009
+  title: 跨盘数据存储有成员盘离线
+  domain: storage
+  class: A
+  sources:
+    - event
+    - log:vobd
+  match:
+    event_ids:
+      - esx.problem.vmfs.extent.offline
+      - vob.vmfs.extent.offline
+    log_regex: ""
+    value_unit: count
+    health_checks: []
+    config: {}
+  group_by: host+datastore
+  still_present: recent
+  evaluator: presence
+  params: {}
+  levels:
+    - {level: P1, when: "count >= 1"}
+  exclude: []
+  meaning: 这个数据存储由多块 LUN 拼起来，其中一块离线了。数据存储看起来还能用，但落在那块 LUN 上的虚拟机数据读不到，相关虚拟机和主机管理服务可能卡死。
+  advice: 找存储管理员确认离线那块 LUN 的映射和状态，尽快恢复；恢复之前不要对这个数据存储做扩容或迁移。长期看，把虚拟机迁到单 LUN 的数据存储上，减少拼接数据存储的使用。
+  kb: [323044, 409341, 344722]
+  versions: ""
+  fixed_in: ""
+  verified: true
+  note: KB 里没有给出对应的"恢复上线"事件，所以按出现即算处理。
+  overlap: ""
+
+- id: KB-STO-010
+  title: iSCSI 连接反复中断
+  domain: storage
+  class: A
+  sources:
+    - log:vmkernel
+  match:
+    event_ids: []
+    log_regex: 'iscsivmk_StopConnection:\d+: (?P<object>vmhba\d+:CH:\d+ T:\d+) CN:\d+: iSCSI connection is being marked "OFFLINE"'
+    value_unit: count
+    health_checks: []
+    config: {}
+  group_by: host+object
+  still_present: recent
+  evaluator: count
+  params: {}
+  levels:
+    - {level: P2, when: "count_24h_max >= 10"}
+    - {level: P3, when: "count >= 3"}
+  exclude: []
+  meaning: 主机到 iSCSI 存储目标的连接多次被断开，常见原因是心跳包超时或者对端主动复位连接。每断一次，走这条连接的读写都要重试或切换路径。
+  advice: 对照断开时间，查看存储端口的日志和主机 iSCSI 网卡、交换机端口的错包和丢包；检查 iSCSI 网络的 MTU 是否端到端一致、是否和其他业务流量混在一起；存储做过控制器升级或切换的时段可以排除。
+  kb: [314371, 437440, 447262, 396689, 421062]
+  versions: ""
+  fixed_in: ""
+  verified: true
+  note: 只取 vmkernel，不取 vmkwarning（WARNING 行两边都有，会算重）。vobd 里的 vob.iscsi.connection.stopped 是同一次断开的另一条记录，也不计。
+  overlap: ""
+
+- id: KB-STO-011
+  title: 存储设备读写介质错误
+  domain: storage
+  class: A
+  sources:
+    - log:vmkernel
+  match:
+    event_ids: []
+    log_regex: 'to dev "(?P<object>[^"]+)" failed H:0x0 D:0x2 P:0x0 Valid sense data: 0x3 0x(?:11|0) 0x0'
+    value_unit: count
+    health_checks: []
+    config: {}
+  group_by: host+device
+  still_present: state:device_present
+  evaluator: count
+  params: {}
+  levels:
+    - {level: P1, when: "device_backs_datastore"}
+    - {level: P2, when: "count >= 1"}
+  exclude: [device_is_vsan]
+  meaning: 存储设备报告某些数据块读不出来（坏块）。这说明阵列或本地盘自身的冗余已经没能把数据救回来，落在这些块上的虚拟机文件可能已经损坏。
+  advice: 马上联系存储或服务器厂商检查对应 LUN 或硬盘的状态；确认上面虚拟机的备份可用；在修复前尽量不要对相关虚拟机做快照合并或存储迁移，这类操作会因为读不到坏块而失败。
+  kb: [396695, 421770]
+  versions: ""
+  fixed_in: ""
+  verified: true
+  note: 只收 sense key 0x3（Medium Error）的 0x11/0x0 两种 ASC。vSAN 磁盘的介质错误用 device_is_vsan 排除，交给 VSAN 规则。
+  overlap: ""
+
+- id: KB-STO-012
+  title: 存储路径频繁上电复位
+  domain: storage
+  class: A
+  sources:
+    - event
+  match:
+    event_ids:
+      - esx.problem.storage.connectivity.pathpor
+    log_regex: ""
+    value_unit: count
+    health_checks: []
+    config: {}
+  group_by: host+device
+  still_present: recent
+  evaluator: count
+  params: {}
+  levels:
+    - {level: P2, when: "count >= 5"}
+    - {level: P3, when: "count >= 1"}
+  exclude: [device_is_vsan]
+  meaning: 主机在短时间内多次收到存储端"设备刚上电复位"的通知，通常是存储控制器、硬盘或者阵列卡在反复重启或复位。
+  advice: 查看对应存储控制器或本地阵列卡、硬盘的日志，确认有没有控制器重启、硬盘掉线；核对阵列卡驱动和固件是否在兼容列表内。
+  kb: [414967, 391946]
+  versions: ""
+  fixed_in: ""
+  verified: true
+  note: 这个事件本身就是 ESXi 在"短时间内多次上电复位"后才发的，所以出现一次即报 P3。每次复位的 vob.scsi.scsipath.por 不计。
+  overlap: ""
+
+- id: KB-STO-013
+  title: 思科 nfnic 光纤卡驱动过旧
+  domain: storage
+  class: B
+  sources:
+    - config
+  match:
+    event_ids: []
+    log_regex: ""
+    value_unit: count
+    health_checks: []
+    config: {driver: nfnic, driver_version: "<5.0.0.48"}
+  group_by: host
+  still_present: persistent
+  evaluator: config_match
+  params: {}
+  levels:
+    - {level: P2, when: "matched"}
+  exclude: []
+  meaning: 这台主机的思科光纤卡驱动版本较旧，有多个已知缺陷：在链路复位时可能死锁导致整台主机的虚拟机卡死，在目标端反复上下线时可能宕机。
+  advice: 按思科和兼容列表的要求，把 nfnic 驱动升级到 5.0.0.48 或更新的版本，并同步升级服务器和 VIC 卡固件；升级前先在一台主机上验证。
+  kb: [427482, 439742, 385078, 419810, 434775]
+  versions: ESXi 所有版本
+  fixed_in: nfnic 5.0.0.48
+  verified: true
+  note: 版本比较只取驱动版本号里"-"之前的点分数字。5.0.0.51/5.0.0.52 另有宕机缺陷（KB 449026），修复版 5.0.0.53 尚未确认发布，v0 不收。
+  overlap: ""
+
+- id: KB-STO-014
+  title: QLogic 光纤卡驱动有已知缺陷
+  domain: storage
+  class: B
+  sources:
+    - config
+  match:
+    event_ids: []
+    log_regex: ""
+    value_unit: count
+    health_checks: []
+    config: {driver: qlnativefc, driver_version: "<4.1.22.0", esxi_version: [">=7.0", "<8.0"]}
+  group_by: host
+  still_present: persistent
+  evaluator: config_match
+  params: {}
+  levels:
+    - {level: P2, when: "matched"}
+  exclude: []
+  meaning: 这台主机的 QLogic 光纤卡驱动版本在已知问题范围内，可能导致主机宕机，或者把出错的读写当成成功，进而损坏 VMFS 数据存储的元数据。
+  advice: 把 qlnativefc 驱动升级到兼容列表里和当前固件配套的版本（ESXi 7.0 至少 4.1.22.0），升级前先在一台主机上验证。
+  kb: [318822, 318745]
+  versions: ESXi 7.0（KB 也涉及 6.5、6.7，本条不收）
+  fixed_in: qlnativefc 4.1.22.0（ESXi 7.0）
+  verified: true
+  note: 318745 写明 7.0 上低于 4.1.12.0 会宕机；318822 写明 7.0 上的元数据损坏在 4.1.22.0 修复，合起来取 <4.1.22.0。6.7（<3.1.46.0）、6.5（<2.1.101.0）已停止支持，v0 不单独出规则。
+  overlap: ""
+
+- id: KB-STO-015
+  title: lsi_msgpt35 驱动定时丢盘缺陷
+  domain: storage
+  class: B
+  sources:
+    - config
+  match:
+    event_ids: []
+    log_regex: ""
+    value_unit: count
+    health_checks: []
+    config: {driver: lsi_msgpt35, driver_version: [">=15.0", "<18.00.02.00"], esxi_version: "<7.0.3"}
+  group_by: host
+  still_present: persistent
+  evaluator: config_match
+  params: {}
+  levels:
+    - {level: P2, when: "matched"}
+  exclude: []
+  meaning: 这个版本的存储控制器驱动有已知缺陷，主机连续运行约 49 天就可能触发，表现为多块硬盘同时掉线或主机宕机；用于 vSAN 时会让磁盘组离线。
+  advice: 尽快把 lsi_msgpt35 驱动升级到 18.00.02.00 或更新的版本（或升级到 ESXi 7.0 U3 及以上，其自带驱动已修复）；升级前，避免让这类主机连续运行超过 49 天。
+  kb: [317671]
+  versions: ESXi 7.0 U3 之前
+  fixed_in: lsi_msgpt35 18.00.02.00；ESXi 7.0 U3 自带驱动
+  verified: true
+  note: KB 写明受影响驱动为 15.xx 到 18.00.01.00，受影响 ESXi 为 7.0 U3（build 19193900）之前。版本号只能比到 7.0.3，7.0 U3 GA～U3b（build 低于 19193900）不会命中，属于少报方向。
+  overlap: ""
+
+- id: KB-STO-016
+  title: Emulex lpfc 光纤卡驱动有死锁缺陷
+  domain: storage
+  class: B
+  sources:
+    - config
+  match:
+    event_ids: []
+    log_regex: ""
+    value_unit: count
+    health_checks: []
+    config: {driver: lpfc, driver_version: "<14.4.576.11", esxi_version: ">=8.0"}
+  group_by: host
+  still_present: persistent
+  evaluator: config_match
+  params: {}
+  levels:
+    - {level: P2, when: "matched"}
+  exclude: []
+  meaning: 这台主机的 Emulex 光纤卡驱动版本有已知缺陷：存储控制器重新接入光纤网络后，如果扫描 LUN 失败或很慢，驱动会卡住，导致主机管理无响应、所有虚拟机读写挂死，进维护模式也会卡在 0%。
+  advice: 把 lpfc 驱动升级到 14.4.576.11 或更新的版本，同时按兼容列表配套升级光纤卡固件；升级前先在一台主机上验证。在升级完成前做存储控制器维护或升级时，要盯紧主机状态。
+  kb: [441774]
+  versions: ESXi 8.x
+  fixed_in: lpfc 14.4.576.11
+  verified: true
+  note: KB 写明 ESXi 8.x、lpfc 低于 14.4.576.11，没有区分自带驱动和厂商驱动。
+  overlap: ""

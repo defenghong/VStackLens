@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import closing
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -31,8 +32,12 @@ def synthetic_run(monkeypatch, tmp_path):
             pass
 
         def collect(self, context, plan, progress=None):
-            return {"objects": [{"object_type": "vCenter", "object_key": "offline-vc",
-                                 "object_name": "Offline VC", "properties": {"connected": True}}]}
+            raw = {"objects": [{"object_type": "vCenter", "object_key": "offline-vc",
+                                "object_name": "Offline VC", "properties": {"connected": True}}]}
+            if hasattr(state, "collection_metrics"):
+                raw["collection_metrics"] = state.collection_metrics
+                raw["collection_diagnostics"] = [{"context": "offline_fixture", "status": "unavailable"}]
+            return raw
 
     request = VCenterRunRequest(
         db_path=tmp_path / "run.db", rulepack_path=RULEPACK,
@@ -93,6 +98,49 @@ def synthetic_run(monkeypatch, tmp_path):
     monkeypatch.setattr(module, "write_engineering_diagnostics", diagnostics)
     state.runner, state.request = runner, request
     return state
+
+
+def test_collection_metrics_append_to_diagnostic_array_and_runtime_log(synthetic_run, caplog, monkeypatch):
+    from vstacklens.application.logging_config import get_logger
+    from vstacklens.collection.collection_metrics import CollectionMetrics
+
+    state = synthetic_run
+    metrics = CollectionMetrics()
+    with metrics.phase("host", 2):
+        metrics.count("soap_calls", 3)
+    state.collection_metrics = metrics.data
+    monkeypatch.setattr(get_logger("vstacklens"), "propagate", True)
+    with caplog.at_level("INFO", logger=get_logger(module.__name__).name):
+        result = state.runner.run_vcenter(state.request)
+    records = json.loads((result.report_dir / "collection_diagnostics.json").read_text(encoding="utf-8"))
+    assert records == [
+        {"context": "offline_fixture", "status": "unavailable"},
+        {"context": "collection_metrics", "collection_metrics": metrics.data},
+    ]
+    assert any("标准巡检采集统计" in entry.message and result.run_id in entry.message for entry in caplog.records)
+
+
+def test_standard_runner_passes_configured_read_recovery_settings(synthetic_run, monkeypatch):
+    from vstacklens.application.collection_settings import CollectionSettings
+
+    state = synthetic_run
+    state.runner.collector_factory = None
+    settings = CollectionSettings(request_timeout=13, retry_attempts=3)
+    monkeypatch.setattr(CollectionSettings, "load", lambda: settings)
+    received = []
+
+    class Collector:
+        def __init__(self, *args, **kwargs):
+            received.append(kwargs)
+
+        def precheck(self):
+            raise RunnerCancelledError("end offline test after construction")
+
+    monkeypatch.setattr(module, "PyVmomiCollector", Collector)
+    cancelled = lambda: False
+    with pytest.raises(RunnerCancelledError):
+        state.runner.run_vcenter(state.request, cancel_requested=cancelled)
+    assert received == [{"timeout": 13, "retry_attempts": 3, "cancel_requested": cancelled}]
 
 
 def _row(db_path):

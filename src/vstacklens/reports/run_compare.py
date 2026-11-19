@@ -135,9 +135,10 @@ class RunComparisonBuilder:
         return {row["finding_key"]: dict(row) for row in rows}
 
     def _finding_item(self, result_row: dict[str, Any], finding: dict[str, Any] | None) -> dict[str, Any]:
+        from vstacklens.reports.customer_names import customer_issue_name
         definition = self._json(result_row.get("definition_json"))
         report_fields = definition.get("report_fields", {})
-        title = report_fields.get("finding_title_zh") or report_fields.get("title_zh") or result_row.get("rule_name") or result_row["rule_id"]
+        title = customer_issue_name(result_row["rule_id"], result_row.get("rule_name"))
         finding = finding or {}
         return {
             "finding_key": self._finding_key(result_row),

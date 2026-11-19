@@ -9,7 +9,7 @@ from vstacklens.desktop.widgets import ElidingLabel,PageHeader,SectionCard,NoWhe
 from vstacklens.desktop.layout3a import button,page_layout,table,fill_table,FoldSection,badge_cell
 from vstacklens.desktop.presentation import ui_text,local_time,object_name,history_change,power_state,metadata_text
 from vstacklens.desktop.theme import COLORS,SIZES
-from vstacklens.desktop.data3a2 import inventory,asset_fields,related_assets,display,run_target,nic_link_state
+from vstacklens.desktop.data3a2 import asset_fields,related_assets,display,nic_link_state
 from vstacklens.desktop.navigation_icons import navigation_icon
 
 def populate_table(widget,rows):
@@ -127,7 +127,7 @@ class Layout3a2Mixin:
         selected_identity=self._asset_row_identity(old_rows[old_row]) if 0<=old_row<len(old_rows) else None
         scroll_position=(self.asset_table.verticalScrollBar().value(),self.asset_table.horizontalScrollBar().value())
         data=self._view_data();run_id=data.run_id if data else ""
-        self._asset_records=inventory(self._db_path(),run_id)
+        self._asset_records=getattr(self,"_asset_records",[])
         self._asset_props={}
         for record in self._asset_records:self._asset_props.setdefault((record["object_type"],record["object_name"]),[]).append(record)
         counts={key:sum(x.object_type_label==key for x in self._asset_items) for key in self.asset_category_buttons}
@@ -230,7 +230,7 @@ class Layout3a2Mixin:
             if key!="new":divider=QFrame();divider.setObjectName("conclusionDivider");divider.setFixedSize(1,SIZES["title_strip_height"]*2);total_row.addWidget(divider)
             wrapper=QWidget();wrapper.setObjectName("inlineNumberGroup");wrapper.setSizePolicy(QSizePolicy.Maximum,QSizePolicy.Preferred);group=QHBoxLayout(wrapper);group.setContentsMargins(0,0,0,0);group.setSpacing(SIZES["number_pair_gap"])
             value=QLabel("—");value.setObjectName("largeNumber");value.setSizePolicy(QSizePolicy.Maximum,QSizePolicy.Preferred);group.addWidget(value);text=QLabel(title);text.setWordWrap(True);text.setSizePolicy(QSizePolicy.Maximum,QSizePolicy.Preferred);group.addWidget(text);total_row.addWidget(wrapper);self.history_change_counts[key]=value
-        total_row.addWidget(muted_label("ⓘ 仅比较两次有效结果；未采集不代表问题已解决"));totals.layout.addLayout(total_row);content.addWidget(totals)
+        total_row.addWidget(muted_label("ⓘ 仅比较两次有效结果；资料不足不代表问题已解决"));totals.layout.addLayout(total_row);content.addWidget(totals)
         self.history_metric_labels={};self.history_metric_subtitles={};legacy=QWidget();legacy_layout=QFormLayout(legacy)
         for key in ("P1","P2","P3","host","vm","datastore"):
             value=QLabel();description=QLabel();self.history_metric_labels[key]=value;self.history_metric_subtitles[key]=description;line=QHBoxLayout();line.addWidget(value);line.addWidget(description);legacy_layout.addRow(object_name(key),line)
@@ -261,11 +261,12 @@ class Layout3a2Mixin:
             parts.append(f"{title}数量未变" if value==0 else f"{title}数量变化 {value:+g}" if isinstance(value,(int,float)) else f"{title}数量不可比")
         self.history_asset_overview.setText("资产变化概览："+" · ".join(parts))
         for button,key in ((self.history_baseline_report,"baseline_run_id"),(self.history_comparison_report,"comparison_run_id")):
-            button.setEnabled(bool(self.service.desktop_report_formats(self._db_path(),getattr(comparison,key,""))))
+            button.setEnabled(bool(self._desktop_report_formats.get(getattr(comparison,key,""),{})))
     def _history_open_report(self,key):
         comparison=self._history_comparison
         if comparison:
-            formats=self.service.desktop_report_formats(self._db_path(),getattr(comparison,key));self._open_path_safe(next(iter(formats.values()),None))
+            formats = self._history_report_formats(getattr(comparison, key, None))
+            self._open_registered_formats(formats)
 
     def _render_history_page(self,category):
         groups=list(getattr(self,f"_history_{category}_groups",[]));widget=getattr(self,f"history_{category}_list");label=getattr(self,f"history_{category}_page_label")
@@ -311,7 +312,7 @@ class Layout3a2Mixin:
             control=NoWheelComboBox();control.addItems(values);control.currentIndexChanged.connect(self._populate_report_list);control.setSizeAdjustPolicy(NoWheelComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon);control.setMinimumContentsLength(6);control.setMinimumWidth(control.fontMetrics().horizontalAdvance("全部客户")+74);control.currentTextChanged.connect(control.setToolTip);box=QWidget();pair=QHBoxLayout(box);pair.setContentsMargins(0,0,0,0);pair.addWidget(QLabel(title+"："));pair.addWidget(control);box.setMinimumWidth(174);box.setSizePolicy(QSizePolicy.Preferred,QSizePolicy.Preferred);filters.addWidget(box,0,len(self.report_filter_boxes));filters.setColumnStretch(len(self.report_filter_boxes),1);self.report_filter_boxes.append(box);self.report_filters[key]=control
         self.report_search_input=QLineEdit();self.report_search_input.setMinimumWidth(100);self.report_search_input.setPlaceholderText("报告名或任务编号");self.report_search_input.addAction(navigation_icon("log_analysis"),QLineEdit.LeadingPosition);self.report_search_input.textChanged.connect(self._populate_report_list);filters.addWidget(self.report_search_input,0,4);filters.setColumnStretch(4,2);layout.addLayout(filters)
         self.report_center_table=table(self,["时间","类型","任务","可用格式"]);self.report_center_table.hide()
-        self.report_list=table(self,["时间","类型","任务","可用格式"]);self.report_list.currentCellChanged.connect(self._report_selection_changed)
+        self.report_list=table(self,["时间","类型","任务","可用格式","状态"]);self.report_list.currentCellChanged.connect(self._report_selection_changed)
         self.report_center_empty=muted_label("尚无实际生成的报告");layout.addWidget(self.report_center_empty);self.report_empty_action=button("前往巡检中心",lambda:self.go_to_module("inspection_center"));layout.addWidget(self.report_empty_action,alignment=Qt.AlignLeft)
         self.report_detail=QTextEdit();self.report_detail.setReadOnly(True)
         panel=SectionCard();self.report_detail_panel=panel;panel.layout.setSizeConstraint(QLayout.SetMinimumSize)
@@ -346,8 +347,9 @@ class Layout3a2Mixin:
         return label if label not in {"编号待确认","—"} else "任务 · "+hashlib.sha256(str(item.run_id or item.report_dir).encode()).hexdigest()[:8]
 
     def _report_formats(self,item):
+        if getattr(item, 'available_formats', None):return item.available_formats
         if self._is_product_report_item(item):return self._available_product_reports(item.run_id)
-        if item.run_id and not self._is_log_report_item(item):return self.service.desktop_report_formats(self._db_path(),item.run_id)
+        if item.run_id and not self._is_log_report_item(item):return self._desktop_report_formats.get(item.run_id,{})
         result={}
         for candidate in self._report_items:
             path=candidate.report_path
@@ -376,7 +378,7 @@ class Layout3a2Mixin:
             task=self._report_task_label(item)
             prefix,separator,sequence=task.rpartition("-")
             task_display=task if task!="编号待确认" else "任务 · "+hashlib.sha256(str(item.run_id or item.report_path).encode()).hexdigest()[:8]
-            rows.append([local_time(item.assessment_time,compact=True),self._display_report_kind(item),task_display," · ".join(self._report_formats(item)) or "—"]);indexes.append(index)
+            rows.append([local_time(item.assessment_time,compact=True),self._display_report_kind(item),task_display," · ".join(self._report_formats(item)) or "—",item.status]);indexes.append(index)
         self.report_list.blockSignals(True);populate_table(self.report_list,rows)
         for row,index in enumerate(indexes):
             self.report_list.item(row,0).setData(Qt.UserRole,index);self.report_list.item(row,2).setToolTip(self._report_task_label(self._report_items[index])+"\n"+(self._report_items[index].run_id or str(self._report_items[index].report_dir)))
@@ -401,15 +403,12 @@ class Layout3a2Mixin:
             return
         for control in (self.open_selected_dir_button,self.report_copy_path_button,self.report_details_button):control.show()
         self.report_title_label.setText(item.title or item.report_type);self._clear_layout(self.report_kv_holder)
-        metadata={}
-        if item.payload_path and item.payload_path.is_file():
-            try:metadata=json.loads(item.payload_path.read_text(encoding="utf-8")).get("metadata",{})
-            except (ValueError,OSError):pass
+        metadata=self._report_metadata.get(str(item.payload_path),{}) if item.payload_path else {}
         target=metadata.get("vcenter",metadata.get("vcenter_host",metadata.get("target_release","—")))
         if self._is_product_report_item(item):
             run=self._integrated_report_runs[item.run_id]
             target=" / ".join(f"{self._product_snapshot_name(run, t)} · {t.get('name', t.get('target_name', ''))}" for t in run.get("targets",[])) or "已选择产品目标"
-        if target=="—":target=run_target(self._db_path(),item.run_id)
+        if target=="—":target=self._report_targets.get(item.run_id,"—")
         self.report_scope_label.setText(f"客户：{metadata_text(item.customer_name)} · 环境：{metadata_text(item.site_name)} · 目标：{metadata_text(target)}")
         self.report_key_fields=[("任务编号",self._report_task_label(item)),("客户",metadata_text(item.customer_name)),("环境 / 范围",metadata_text(item.site_name)),("目标",metadata_text(target)),("时间",local_time(item.assessment_time))]
         self.report_kv_holder.addWidget(key_values(self,self.report_key_fields,wrap_values=True))
@@ -420,7 +419,7 @@ class Layout3a2Mixin:
         for kind,path in formats.items():
             wrapper=QWidget();wrapper.setObjectName("inlineNumberGroup");wrapper.setFixedHeight(SIZES["report_file_row"]);line=QHBoxLayout(wrapper);line.setContentsMargins(0,0,0,0);icon=QLabel();icon.setPixmap(navigation_icon("report_center").pixmap(SIZES["navigation_icon"],SIZES["navigation_icon"]));
             control=self.report_word_button if kind=="Word" else self.report_pdf_button if kind=="PDF" else button("打开",lambda checked=False,p=path:self._open_path_safe(p))
-            control.setText("打开 "+kind);control.setEnabled(True);control.show();line.addWidget(control);self.report_files_layout.addWidget(wrapper)
+            control.setText("打开 "+kind);control.setEnabled(True);line.addWidget(control);control.show();self.report_files_layout.addWidget(wrapper)
         self.report_task_button.setEnabled(bool(item.run_id and self._report_formats(item)))
     def _toggle_report_details(self):
         panel=self.report_splitter.widget(1);panel.setVisible(panel.isHidden())

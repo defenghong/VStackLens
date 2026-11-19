@@ -10,7 +10,7 @@ import copy
 import pytest
 
 from test_product_nsx import FakeTransport, check, target
-from vstacklens.products.management_scope import MANAGEMENT_SCOPE_ID
+from vstacklens.products.management_scope import MANAGEMENT_SCOPE_ID, PRODUCT_SCOPE_ID
 from vstacklens.products.model import SessionCredential, TargetRef
 from vstacklens.products.nsx import collect_nsx
 from vstacklens.products.transport import CollectionError
@@ -57,6 +57,7 @@ class ManagerTransport(FakeTransport):
 
 def collect(fake=None, **kwargs):
     fake = fake or ManagerTransport()
+    kwargs.setdefault('inspection_scope', MANAGEMENT_SCOPE_ID)
     module = collect_nsx(target(), SessionCredential("admin", "offline-only-credential"), transport_factory=fake, **kwargs)
     return module, fake
 
@@ -66,7 +67,7 @@ def backup_with_cluster(success=True):
             "backup_operation_history": {"cluster_backup_statuses": [{"start_time": 1, "end_time": 10, "success": success}]}}
 
 
-def test_default_manager_scope_schedules_only_manager_sources_before_collection():
+def test_explicit_manager_scope_schedules_only_manager_sources_before_collection():
     fake = ManagerTransport()
     fake.data["transport_nodes"] = {"results": [{"id": "should-never-be-collected", "node_deployment_info": {"resource_type": "EdgeNode"}}]}
     fake.data["security_policies"] = {"results": [{"id": "should-never-be-collected"}]}
@@ -80,6 +81,16 @@ def test_default_manager_scope_schedules_only_manager_sources_before_collection(
     assert module["coverage"]["interface_specifications"][0]["kind"] == "manager"
     assert "should-never-be-collected" not in str(module)
     assert module["verified_pass_count"] == 0
+
+
+def test_default_product_scope_checks_selected_data_plane_only():
+    module, fake = collect(inspection_scope=None)
+    assert module["coverage"]["inspection_scope"]["id"] == PRODUCT_SCOPE_ID
+    keys = {key for key, _, _ in fake.calls}
+    assert {"policy_spec", "transport_nodes", "edge_clusters", "t0", "t1"} <= keys <= fake.allowed_keys
+    assert not keys & {"segments", "domains", "security_policies", "t0_nat"}
+    for name in ("hosts", "uplink_tunnels", "edge", "gateways"):
+        assert check(module, name)["status"] == "not_deployed"
 
 
 def test_explicit_management_scope_has_same_execution_scope():
@@ -98,7 +109,7 @@ def test_no_public_full_collection_switch_and_invalid_scope_precedes_transport(r
 
 @pytest.mark.parametrize("native,lifecycle,expected_status", [
     ("OPEN", "active", "attention"), ("ACKNOWLEDGED", "active", "attention"),
-    ("RESOLVED", "cleared", "normal"), ("SUPPRESSED", "unknown", "insufficient_data"),
+    ("RESOLVED", "cleared", "normal"), ("SUPPRESSED", "active", "attention"),
     ("NEW_NATIVE_STATE", "unknown", "insufficient_data"), (None, "unknown", "insufficient_data"),
 ])
 def test_C1_alarm_lifecycle_keeps_original_state_severity_and_time(native, lifecycle, expected_status):
@@ -107,9 +118,13 @@ def test_C1_alarm_lifecycle_keeps_original_state_severity_and_time(native, lifec
         "last_reported_time": 1792233561302, "description": "Synthetic lifecycle record"}]}
     module, _ = collect(fake)
     row = check(module, "alarms")
-    alarm = module["native_alerts"][0]
-    assert (alarm["status"], alarm["severity"], alarm["last_reported_time"]) == (native, "HIGH", 1792233561302)
-    assert alarm["lifecycle"] == lifecycle and row["status"] == expected_status
+    if lifecycle == "cleared":
+        assert module["native_alerts"] == []
+    else:
+        alarm, = module["native_alerts"]
+        assert (alarm["status"], alarm["severity"], alarm["last_reported_time"]) == (native, "HIGH", 1792233561302)
+        assert alarm["lifecycle"] == lifecycle
+    assert row["status"] == expected_status
     assert row["values"]["active_count"] == int(lifecycle == "active")
     assert row["values"]["cleared_count"] == int(lifecycle == "cleared")
     assert row["values"]["unknown_state_count"] == int(lifecycle == "unknown")
@@ -118,11 +133,12 @@ def test_C1_alarm_lifecycle_keeps_original_state_severity_and_time(native, lifec
 def test_C1_mixed_active_cleared_unknown_remain_separate_records():
     fake = ManagerTransport()
     fake.data["alarms"] = {"results": [{"id": "active", "status": "OPEN", "severity": "MEDIUM"},
-        {"id": "history", "status": "RESOLVED", "severity": "CRITICAL"}, {"id": "unknown", "status": "SUPPRESSED", "severity": "LOW"}]}
+        {"id": "history", "status": "RESOLVED", "severity": "CRITICAL"}, {"id": "unknown", "status": "NEW_NATIVE_STATE", "severity": "LOW"}]}
     module, _ = collect(fake)
     row = check(module, "alarms")
     assert row["values"]["unresolved_count"] == 1
-    assert len(module["native_alerts"]) == 3
+    assert {item["id"] for item in module["native_alerts"]} == {"active", "unknown"}
+    assert row["values"]["cleared_count"] == 1 and row["values"]["unknown_state_count"] == 1
     assert row["status"] != "normal"
     assert "P2" not in str(module["native_alerts"])
 
@@ -252,7 +268,7 @@ def test_C4_missing_enabled_does_not_hide_explicit_native_overall_failure():
     assert row["status"] == "abnormal" and row["completeness"] == "partial"
     assert row["values"]["backup_enabled"] is None and row["values"]["schedule_present"] is None
     assert row["values"]["configuration_data_incomplete"] is True
-    assert "无法确认" in row["summary"] and "字段未返回" in row["summary"]
+    assert "未取得完整备份设置" in row["summary"] and "备份和还原页面" in row["summary"]
     assert "未配置" not in row["summary"] and "未启用" not in row["summary"]
 
 
@@ -265,7 +281,7 @@ def test_C4_missing_enabled_does_not_hide_confirmed_cluster_failure():
     assert row["status"] == "abnormal" and row["completeness"] == "partial"
     assert row["values"]["latest_by_component"]["cluster_backup_statuses"]["success"] is False
     assert row["values"]["configuration_data_incomplete"] is True
-    assert "无法确认启用状态" in row["summary"] and "无法确认是否已配置" in row["summary"]
+    assert "未取得自动备份是否启用" in row["summary"] and "未取得完整备份计划" in row["summary"]
     assert "未配置" not in row["summary"] and "未启用" not in row["summary"]
 
 
@@ -276,7 +292,7 @@ def test_missing_schedule_is_unknown_even_when_enabled_was_read():
     row = check(module, "backup")
     assert row["status"] == "insufficient_data" and row["completeness"] == "partial"
     assert row["values"]["schedule_present"] is None
-    assert "无法确认是否已配置" in row["summary"] and "未配置" not in row["summary"]
+    assert "未取得完整备份计划" in row["summary"] and "未配置" not in row["summary"]
 
 
 def test_misrouted_avi_target_is_rejected_before_factory_or_io():

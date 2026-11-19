@@ -69,7 +69,7 @@ def test_formal_deep_entry_rolls_back_all_business_rows_on_failure(tmp_path, mon
     elif failure == "report":
         def fail_report(*_args, **_kwargs):
             raise RuntimeError("injected report failure")
-        monkeypatch.setattr("vstacklens.deep.service.DeepHtmlReportBuilder.render", fail_report)
+        monkeypatch.setattr('vstacklens.reports.report_template.write_view_stage', fail_report)
     else:
         real_connect = sqlite3.connect
         class CommitFailure(sqlite3.Connection):

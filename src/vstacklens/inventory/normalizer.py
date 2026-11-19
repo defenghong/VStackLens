@@ -51,6 +51,7 @@ class InventoryNormalizer:
             for field in PCI_REQUIRED_FIELDS + PCI_QUADRUPLE_FIELDS + (
                 "model", "firmware_version", "pci_address", "pci_association_status", "association_conflict",
                 "firmware_raw", "firmware_candidate", "firmware_confidence", "field_sources",
+                "driver_observations", "field_conflicts",
                 "drive_type", "raid_level", "physical_drive_count", "drive_type_source",
                 "vsan_enabled", "vsan_architecture", "vsan_disk_layout", "controller_mode",
             ):

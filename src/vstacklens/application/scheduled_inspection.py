@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from contextlib import closing
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, time, timedelta, timezone
 import json
 from pathlib import Path
@@ -16,11 +16,13 @@ from vstacklens.application.batch_inspection import BatchInspectionService, Batc
 from vstacklens.application.environment_archive import list_archives
 from vstacklens.application.execution_guard import acquire, lease_keys, release_owner
 from vstacklens.application.connection_probe import redact_sensitive
+from vstacklens.application.logging_config import get_logger
 from vstacklens.core.process_identity import OwnerState, owner_alive
 from vstacklens.db.connection import connect
 from vstacklens.db.schedule_store import ScheduleStore
 
 UTC = timezone.utc
+LOGGER = get_logger(__name__)
 
 
 def utc(value):
@@ -62,7 +64,8 @@ class SessionGrant:
 
 
 class ScheduledInspectionService:
-    def __init__(self, db_path, *, batch_manager=None, clock=None, monotonic=None):
+    def __init__(self, db_path, *, batch_manager=None, clock=None, monotonic=None, report_dir_provider=None):
+        self.report_dir_provider = report_dir_provider
         self.store = ScheduleStore(db_path)
         self.batch = batch_manager or BatchInspectionService(Path(db_path))
         self.clock = clock or (lambda: datetime.now(UTC))
@@ -96,7 +99,10 @@ class ScheduledInspectionService:
             if check.state is OwnerState.ENDED:
                 self.store.outcome(occurrence["schedule_id"], occurrence["slot"], state="interrupted", reason="原进程已结束；中断计划未自动续跑。")
 
-    def save_plan(self, *, name, environment_ids, settings: BatchSettings, frequency="daily", weekdays=(), local_time="09:00", timezone_name="Asia/Shanghai", enabled=True, schedule_id=None, expected_revision=None):
+    def save_plan(
+        self, *, name, environment_ids, settings: BatchSettings, frequency="daily", weekdays=(),
+        local_time="09:00", timezone_name="Asia/Shanghai", enabled=True, schedule_id=None, expected_revision=None,
+    ):
         if self._stop.is_set():
             raise ValueError("软件正在退出，不再修改计划。")
         if not isinstance(settings, BatchSettings):
@@ -121,7 +127,7 @@ class ScheduledInspectionService:
         if not ids or any(i not in profiles for i in ids):
             raise ValueError("请从现有环境档案选择目标。")
         targets = [target_snapshot(profiles[i]) for i in ids]
-        settings_public = {k: str(getattr(settings, k)) for k in ("db_path", "report_output_dir", "rulepack_path", "report_title")}
+        settings_public = settings.public_snapshot()
         # Never accept a dict of arbitrary execution/config keys or credentials.
         plan = dict(schedule_id=schedule_id or uuid4().hex, name=name, frequency=frequency,
                     weekdays=weekdays, local_time=parsed.strftime("%H:%M"), timezone=timezone_name,
@@ -130,6 +136,19 @@ class ScheduledInspectionService:
         saved = self.store.save(plan, expected_revision)
         self.revoke(saved["schedule_id"])
         return saved
+
+    def delete_plan(self, schedule_id, expected_revision) -> None:
+        # Serialize selection/claim/submission with deletion, including a tick
+        # that already holds an in-memory plan snapshot.
+        with self._tick_lock, self._lock:
+            if self._stop.is_set():
+                raise ValueError("软件正在退出，不再修改计划。")
+            if any(t is not None and t.schedule_id == schedule_id
+                   for t in (self._active, self._running_trigger)):
+                raise ValueError("计划正在执行，请等本次结束后再删除。")
+            self.store.delete(schedule_id, expected_revision)
+            self._grants.pop(schedule_id, None)
+            self._missed = {key: value for key, value in self._missed.items() if key[0] != schedule_id}
 
     def set_enabled(self, schedule_id, enabled):
         plan = self.store.get(schedule_id)
@@ -143,7 +162,10 @@ class ScheduledInspectionService:
         profiles = {p.environment_id: p for p in list_archives(self.store.path)}
         for frozen in plan["targets"]:
             current = profiles.get(frozen["environment_id"])
-            if current is None or target_snapshot(current) != frozen:
+            # Old plans may contain the former per-target TLS flag. It no
+            # longer participates in identity or connection decisions.
+            comparable = {key: value for key, value in frozen.items() if key != 'ssl_verify'}
+            if current is None or target_snapshot(current) != comparable:
                 return "环境档案资料已变化或移除，请编辑计划并重新确认目标。"
             if not current.enabled:
                 return "目标环境档案已停用，未执行。"
@@ -171,6 +193,8 @@ class ScheduledInspectionService:
                 raise ValueError("凭据与公开计划资料冲突，未授权。")
             private[target["environment_id"]] = SessionCredential(credential.username.strip(), credential.password)
         with self._lock:
+            if self._stop.is_set() or self.store.get(schedule_id)["revision"] != plan["revision"]:
+                raise ValueError("计划已修改或软件正在退出，请刷新后重试。")
             self._grants[schedule_id] = SessionGrant(plan["revision"], private)
 
     def revoke(self, schedule_id):
@@ -281,6 +305,15 @@ class ScheduledInspectionService:
                 finally:
                     conn.rollback()
             settings = BatchSettings(**{k: Path(v) if k in {"db_path", "report_output_dir", "rulepack_path"} else v for k, v in plan["settings"].items()})
+            if self.report_dir_provider is not None:
+                try:
+                    selected = self.report_dir_provider()
+                    if selected is None or not str(selected).strip():
+                        raise ValueError('目录为空')
+                    settings = replace(settings, report_output_dir=Path(selected))
+                except Exception:
+                    self.store.outcome(plan['schedule_id'], slot, state='failed', reason='无法取得当前报告目录，请检查当前设置后重试。')
+                    return None
             job = self.batch.submit([t["environment_id"] for t in plan["targets"]], credentials, settings,
                                     submission_id=f"schedule:{plan['schedule_id']}:{slot}")
             trigger = PlanTrigger(plan["schedule_id"], slot, job)
@@ -296,6 +329,8 @@ class ScheduledInspectionService:
             self.store.outcome(plan["schedule_id"], slot, state="submitted", batch_id=job)
             return trigger
         except Exception as exc:
+            LOGGER.error('计划巡检失败 阶段=提交 异常类型=%s 原因=%s', type(exc).__name__,
+                         redact_sensitive(exc, *(c.password for c in credentials.values())))
             if trigger is not None:
                 self.batch.cancel(trigger.batch_id)
                 try:
@@ -318,6 +353,9 @@ class ScheduledInspectionService:
         else:
             state = "completed"
         reason = "；".join(i["reason"] for i in result["items"] if i["reason"])
+        if state in {'failed', 'partial_failed', 'interrupted'}:
+            LOGGER.error('计划巡检未完成 阶段=结果汇总 异常类型=未记录 原因=%s',
+                         redact_sensitive(reason or '部分步骤未完成'))
         self.store.outcome(trigger.schedule_id, trigger.slot, state=state, reason=reason, batch_id=trigger.batch_id)
 
     def run_trigger(self, trigger, progress=None):
@@ -332,7 +370,12 @@ class ScheduledInspectionService:
             result = self.batch.run(trigger.batch_id, progress)
             self._record_result(trigger, result)
             return result
-        except BaseException:
+        except BaseException as exc:
+            reason = ('计划执行超时' if isinstance(exc, TimeoutError) else
+                      '计划执行权限不足' if isinstance(exc, PermissionError) else
+                      '计划参数或执行状态无效' if isinstance(exc, ValueError) else
+                      '本地数据库或文件操作异常' if isinstance(exc, (OSError, sqlite3.Error)) else '计划任务异常中断')
+            LOGGER.error('计划巡检中断 阶段=执行 异常类型=%s 原因=%s', type(exc).__name__, reason)
             self.store.outcome(trigger.schedule_id, trigger.slot, state="interrupted", reason="计划任务异常中断，保留原任务证据；未自动重跑。", batch_id=trigger.batch_id)
             raise
         finally:

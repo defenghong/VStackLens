@@ -179,7 +179,7 @@ function renderOverview() {
     <h3>巡检任务信息</h3>
     <div class="kv compact-kv">
       <div>报告名称</div><div>${esc(ri.report_title)}</div>
-      <div>客户名称</div><div>${esc(ci.customer_name || "未指定客户")}</div>
+      ${ci.customer_name && !["未指定客户", "默认客户", "Default Customer"].includes(String(ci.customer_name).trim()) ? `<div>客户名称</div><div>${esc(ci.customer_name)}</div>` : ""}
       <div>vCenter</div><div>${esc(envInfo.vcenter || "未采集")}</div>
       <div>vCenter 版本</div><div>${esc(envInfo.vcenter_version || "未采集")}</div>
       <div>采集方式</div><div>${esc(envInfo.collection_mode_label || "完整 SDK 采集")}</div>
@@ -638,8 +638,10 @@ function renderSummary() {
   const vcenterSummary = `<div class="summary-vcenter"><p class="judgement ${problems.length || (overview.limitations || []).length ? "attention" : "normal"}">${esc(vcenterLead)}</p>${lines ? `<h3>优先确认事项（前 5 类）</h3><ol class="summary-issues">${lines}</ol><p>完整问题与对象明细见“问题”章节。</p>` : ""}</div>`;
   const vsanCluster = (DATA.environment?.clusters || []).find(cluster => cluster.vsan);
   const vsanSummary = vsanCluster ? renderVsanSummary(vsanCluster) : "";
-  const boundary = s.judgmentBoundary ? `<p class="plain-line">${esc(s.judgmentBoundary)}</p>` : "";
-  const limits = (overview.limitations || []).map(text => `<li>${esc(text)}</li>`).join("");
+  const limitTexts = [...new Set(overview.limitations || [])].filter(text => text !== overview.explanation);
+  const boundary = s.judgmentBoundary && s.judgmentBoundary !== overview.explanation && !limitTexts.includes(s.judgmentBoundary)
+    ? `<p class="plain-line">${esc(s.judgmentBoundary)}</p>` : "";
+  const limits = limitTexts.map(text => `<li>${esc(text)}</li>`).join("");
   const problemStats = [
     counts.problem_count === null || counts.problem_count === undefined ? "" : `${counts.problem_label}：${num(counts.problem_count)}`,
     counts.affected_total === null || counts.affected_total === undefined ? "" : `${counts.affected_label}：${num(counts.affected_total)}`,
@@ -688,18 +690,28 @@ function renderCertificates(certificates) {
   if (!certificates) return "";
   const vcenters = certificates.vcenter ? [certificates.vcenter] : [];
   const hosts = certificates.hosts || [];
-  if (!vcenters.length && !hosts.length) return "";
-  const licenseLine = certificates.licenses?.length
-    ? `<p class="certificate-license">授权类型：${esc(certificates.licenses.join("；"))}</p>`
-    : "";
-  const rows = items => items.map(item => [item.name,
-    joinFields([item.expiry_date, item.date_source], "\n"),
-    item.days === null || item.days === undefined ? "" : `${num(item.days)} 天`]);
+  const licenses = certificates.license_table || {rows:[]};
+  if (!vcenters.length && !hosts.length && !licenses.rows.length) return "";
+  const certificateTable = (name, items) => {
+    const headers=[name,"到期日 / 日期来源","剩余时间","状态"];
+    const values=items.map(item=>[item.name,joinFields([item.expiry_date,item.date_source],"\n"),
+      item.days===null || item.days===undefined ? "" : `${num(item.days)} 天`,item.status]);
+    const visible=headers.map((_,i)=>i).filter(i=>values.some(row=>row[i]!==null && row[i]!==undefined && String(row[i]).trim()!==""));
+    const rows=items.map((item,index)=>{
+      const color=({P1:"var(--red)",P2:"var(--amber)",P3:"var(--blue)"})[item.risk_level] || "var(--ink)";
+      return `<tr>${visible.map(i=>`<td${i===3 ? ` style="color:${color}"` : ""}>${esc(values[index][i]).replace(/\n/g,"<br>")}</td>`).join("")}</tr>`;
+    });
+    return table(visible.map(i=>headers[i]),rows,"certificate-table");
+  };
   const vcenterDetails = vcenters.length
-    ? `<details class="certificate-details"><summary>vCenter 证书</summary>${valueTable(["名称", "到期日 / 日期来源", "剩余时间"], rows(vcenters), "certificate-table")}</details>`
+    ? `<details class="certificate-details"><summary>vCenter 证书</summary>${certificateTable("名称",vcenters)}</details>`
     : "";
-  const hostDetails = hosts.length ? `<details class="certificate-details"><summary>ESXi 主机证书</summary>${valueTable(["主机名", "到期日 / 日期来源", "剩余时间"], rows(hosts), "certificate-table")}</details>` : "";
-  return `<section class="certificate-block"><h3>证书</h3>${licenseLine}${vcenterDetails}${hostDetails}</section>`;
+  const hostDetails = hosts.length ? `<details class="certificate-details"><summary>ESXi 主机证书</summary>${certificateTable("主机名",hosts)}</details>` : "";
+  const licenseSection = licenses.rows.length
+    ? `<section class="license-block"><h3>授权</h3>${productTable(licenses.columns, licenses.rows, "授权")}</section>` : "";
+  const certificateSection = vcenterDetails || hostDetails
+    ? `<section class="certificate-block"><h3>证书</h3>${vcenterDetails}${hostDetails}</section>` : "";
+  return certificateSection + licenseSection;
 }
 
 function renderProblems() {
@@ -708,7 +720,9 @@ function renderProblems() {
     const locations = new Set((DATA.environment?.clusters || []).map(cluster => cluster.name).filter(Boolean));
     const involved = new Set();
     for (const object of item.objects || []) {
-      if (["集群 HA 未启用", "集群 DRS 未启用"].includes(item.title) && locations.has(String(object.name || ""))) {
+      const clusterObject = object.object_type === "ClusterComputeResource";
+      const legacyClusterIssue = ["集群 HA 未启用", "集群 DRS 未启用"].includes(item.title);
+      if ((clusterObject || legacyClusterIssue) && locations.has(String(object.name || ""))) {
         involved.add(String(object.name));
       }
       for (const segment of String(object.location || "").split(/[、/|,，]+/).map(value => value.trim())) {
@@ -716,7 +730,9 @@ function renderProblems() {
       }
     }
     const clusterText = involved.size ? [...involved].join("、") : (item.objects || []).some(object => /vCenter/i.test(object.location || "")) ? "vCenter" : "—";
-    return `<tr><td class="problem-risk-${esc(item.level)}">${esc(item.level)}</td><td>${esc(item.title)}</td><td>${esc(num((item.objects || []).length))}</td><td>${esc(clusterText)}</td><td>${esc(summarySentence(item.current))}</td><td>见对应问题的处理建议</td></tr>`;
+    return `<tr><td class="problem-risk-${esc(item.level)}">${esc(item.level)}</td><td>${esc(item.title)}</td>` +
+      `<td>${esc(num((item.objects || []).length))}</td><td>${esc(clusterText)}</td>` +
+      `<td>${esc(summarySentence(item.current))}</td><td>${esc(summarySentence(item.remediation || ""))}</td></tr>`;
   });
   const groups = ["P1", "P2", "P3"].map(level => {
     const rows = problems.filter(x => x.level === level);
@@ -793,16 +809,27 @@ function renderProductSections() {
     }`;
     document.head.appendChild(style);
   }
-  const targets = productTable(["产品与目标", "执行状态", "检查限制"], (view.targets || []).map(target => [`${joinFields([target.product_name, target.name])}\n${target.address || ""}`, `采集：${target.collection}\n分析：${target.analysis}\n${target.delivery}`, target.limits]), "本次选定目标与检查范围");
-  const overview = `<div class="summary-panel"><h3>本次选定范围 ${esc(view.scope)}</h3><p>${esc(joinFields([view.customer, view.site]))}<br>生成时间：${esc(view.generated_at)}</p><p>${esc(view.summary)}</p><p>各产品分别保留状态与原始结论，不计算跨产品健康分数。</p>${targets}<p>报告章节：${(view.navigation || []).map(esc).join("；")}</p><ul class="check-limitations">${productList(view.limitations)}</ul></div>`;
+  const targetTable = view.target_table || {columns: ["产品与目标", "执行状态"],
+    rows: (view.targets || []).map(target => [joinFields([target.product_name, target.name, target.address]),
+      target.execution || target.collection]), title: "本次选定目标与检查范围"};
+  const targets = productTable(targetTable.columns, targetTable.rows, targetTable.title);
+  const priorities = (view.priority_rows || []).length
+    ? `<h4>优先处理事项（前5类）</h4>${productTable(["等级", "事项", "涉及对象", "时限"], view.priority_rows, "优先处理事项")}` : "";
+  const overview = `<div class="summary-panel"><h3>本次选定范围 ${esc(view.scope)}</h3>
+    <p>${esc(joinFields([view.customer, view.site]))}<br>生成时间：${esc(view.generated_at)}</p><p>${esc(view.summary)}</p>${priorities}
+    ${targets}
+    <p>报告章节：${(view.navigation || []).map(esc).join("；")}</p><ul class="check-limitations">${productList(view.limitations)}</ul></div>`;
   const sections = view.sections.map(module => {
     const body = module.body;
     const tables = body.tables.map(item => `<h4>${esc(item.title)}</h4>${productTable(item.columns, item.rows, joinFields([module.product_name, item.title]))}`).join("");
     const moduleIdentity = joinFields([module.address, module.version === null || module.version === undefined || String(module.version).trim() === "" ? "" : `版本 ${module.version}`, module.build === null || module.build === undefined || String(module.build).trim() === "" ? "" : `Build ${module.build}`]);
-    return `<article><h3>${esc(joinFields([String(module.product_name || "").trim() ? `${module.product_name} 专项` : "", module.name]))}</h3><p>${esc(moduleIdentity)}<br>采集时间说明：${esc(module.time)}；逐来源时间见工程证据。<br>${esc(module.security)}</p><p>${esc(body.conclusion)}</p>${body.empty_business_text ? `<p>${esc(body.empty_business_text)}</p>` : ""}${tables}</article>`;
+    return `<article><h3>${esc(joinFields([String(module.product_name || "").trim() ? `${module.product_name} 专项` : "", module.name]))}</h3>` +
+      `<p>${esc(moduleIdentity)}<br>采集时间：${esc(module.time)}</p><p>${esc(body.conclusion)}</p>` +
+      `${body.empty_business_text ? `<p>${esc(body.empty_business_text)}</p>` : ""}${tables}</article>`;
   }).join("");
   const limits = (view.constraints || []).map(item => `<li><strong>${esc(item.title)}</strong>：${esc(item.text)}</li>`).join("");
-  document.getElementById("products").innerHTML = `<h2>产品专项</h2>${sections}<h3>统一检查限制与工程证据</h3><ul>${limits}</ul><p><a href="${esc(view.evidence_filename)}">打开完整工程证据附件</a>（${esc(view.evidence_filename)}）。正文 E 编号对应附件 record_index，完整原始字段、内部标识、取数来源及精确采集时间均在附件保留。</p>`;
+  document.getElementById("products").innerHTML = `<h2>产品专项</h2>${sections}` +
+    (limits ? `<ul>${limits}</ul>` : "") + `<p><a href="${esc(view.evidence_filename)}">查看工程附件</a></p>`;
   if (!view.has_vcenter) {
     reportSection("summary").innerHTML = `<h2>巡检总结</h2>${overview}`;
   } else {

@@ -1,13 +1,31 @@
 from pathlib import Path
 
-from vstacklens.reports.category_mapping import FindingCategoryMapper, map_findings_to_categories as map_recorded_findings, report_category_count
-from vstacklens.reports.customer_caliber import yaml_rules
+from vstacklens.reports.category_mapping import CATEGORY_DEFINITIONS, RULE_TO_CATEGORY, FindingCategoryMapper, report_category_count
+from vstacklens.reports.category_mapping import map_findings_to_categories as map_recorded_findings
+from vstacklens.reports.customer_caliber import reportable_result, yaml_rules
 from vstacklens.reports.rule_provenance import capture_rule
 from vstacklens.rules.rulepack_loader import RulePackLoader
 from vstacklens.rules.schema_validator import SchemaValidator
 
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_standard_rule_categories_are_declared_before_any_finding_is_mapped():
+    from vstacklens.reports.category_mapping import _DEFINITIONS
+
+    expected = {
+        "VSL-HOST-027": ("HOST-LIFECYCLE", "ESXi 版本支持期限需关注"),
+        "VSL-VC-016": ("VC-YELLOW-ALARMS", "vCenter 存在黄色活动告警"),
+        "VSL-DS-003": ("DS-LATENCY", "数据存储平均延迟过高"),
+    }
+    declared = {definition.category_id for definition in _DEFINITIONS}
+    for rule_id, (category_id, title) in expected.items():
+        assert category_id in declared
+        assert RULE_TO_CATEGORY[rule_id] == category_id
+        assert CATEGORY_DEFINITIONS[category_id].title_zh == title
+        assert rule_id in CATEGORY_DEFINITIONS[category_id].source_rule_ids
+        assert reportable_result({"rule_id": rule_id, "risk_level": "P3"})
 
 
 def current_findings(findings):
@@ -100,7 +118,8 @@ def test_vsan_resync_activity_alone_is_not_a_finding_and_ds020_is_bridge() -> No
     result = map_findings_to_categories([
         {"rule_id": "VSAN-05", "object_key": "cluster", "object_name": "vSAN", "evidence": {"totalObjectsToSync": 2}},
         {"rule_id": "VSL-DS-020", "object_key": "ds", "object_name": "vsanDatastore"},
-        {"rule_id": "VSAN-01", "object_key": "cluster", "object_name": "vSAN", "grade_source_rule_id": "VSL-DS-020"},
+        {"rule_id": "VSAN-01", "object_key": "cluster", "object_name": "vSAN",
+         "risk_level": "P2", "grade_source_rule_id": "VSL-DS-020"},
     ], vsan_applicable=True)
     assert [item["category_id"] for item in result.categories] == ["VSAN-CLUSTER-HEALTH"]
 

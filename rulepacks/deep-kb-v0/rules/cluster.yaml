@@ -1,0 +1,146 @@
+# 知识规则表 v0 · 集群 HA/DRS/vMotion（子代理 B）
+
+- id: KB-CL-001
+  title: 主机被 HA 判定为网络隔离
+  domain: cluster
+  class: A
+  sources: [log:fdm]
+  match:
+    event_ids: []
+    log_regex: 'Host isolated is true'
+  group_by: host
+  still_present: recent
+  evaluator: count
+  params: {}
+  levels:
+    - {level: P1, when: "count >= 3"}
+    - {level: P2, when: "count >= 1"}
+  exclude: []
+  meaning: 这台主机的 HA 代理既联系不上集群里的其他主机，也 ping 不通隔离地址，于是认定自己被隔离。如果隔离响应设成了关机或断电，这台主机上的虚拟机会被关掉再到别的主机上启动；反复隔离又很快恢复时，HA 来不及接管，虚拟机可能一直处于不通的状态。
+  advice: 对照隔离发生的时间，查这台主机管理网络（vSAN 集群看 vSAN 网络）对应网卡的链路记录和交换机端口；确认管理网络有两条走不同交换机的上联，隔离地址（默认是管理网关）在交换机维护时仍然可达；如果有存储流量走了管理网卡，把路由分开。
+  kb: [388068, 410417, 430168, 424106]
+  versions: ""
+  fixed_in: ""
+  verified: true
+  note: 只认 fdm.log 里隔离成立的那一行；同时会出现的“Host isolated is false”是恢复，不计数。只覆盖 CL-DEEP-002 的隔离部分，按第二轮补充第 6 条，被本条命中的日志行不再交给硬编码规则。
+  overlap: CL-DEEP-002
+
+- id: KB-CL-002
+  title: HA 自动重启了虚拟机
+  domain: cluster
+  class: A
+  sources: [event, log:fdm]
+  match:
+    event_ids: [com.vmware.vc.ha.VmRestartedByHAEvent, com.vmware.vc.HA.ClusterFailoverActionInitiatedEvent]
+  group_by: cluster
+  still_present: ended
+  evaluator: count
+  params: {}
+  levels:
+    - {level: P2, when: "count >= 1"}
+  exclude: []
+  meaning: 集群里有主机故障或被隔离，HA 把上面的虚拟机在其他主机上重新开机了。这些虚拟机已经经历过一次非计划停机。
+  advice: 按事件时间找出是哪台主机出的问题（宕机、紫屏、断网或存储断开），把根因查清；同时核对被重启的虚拟机业务是否已恢复正常，应用层有没有需要人工处理的残留。
+  kb: [316525, 426030, 438264, 445305]
+  versions: ""
+  fixed_in: ""
+  verified: true
+  note: count 为被重启的虚拟机条数加故障切换启动次数。根因通常由 KB-CL-001、KB-NET-005、存储类规则另行定级，本条只报“发生过”。v0.2（用户 11-08 定）：重启时间落在某台主机整体故障归并窗口内的，归到那台主机的故障下写，不单独出（见格式说明第四轮补充）。vCenter 告警“vSphere HA virtual machine failed to failover”在隔离响应为保持开机时属预期，不收（KB 339335）。
+  overlap: ""
+
+- id: KB-CL-003
+  title: HA 心跳网络时通时断
+  domain: cluster
+  class: A
+  sources: [event, log:fdm]
+  match:
+    event_ids: [com.vmware.vc.HA.NotAllHostAddrsPingable]
+  group_by: host
+  still_present: recent
+  evaluator: count
+  params: {}
+  levels:
+    - {level: P2, when: "count >= 10 or count_24h_max >= 5"}
+    - {level: P3, when: "count >= 2"}
+  exclude: []
+  meaning: 这台主机的 HA 代理有一段时间 ping 不通其他主机的管理地址，告警会自己消失又反复出现。说明主机之间的管理网络不稳定，真出故障时 HA 可能误判或来不及判断。
+  advice: 用 vmkping 从这台主机的管理网卡逐个测试其他主机的管理地址；检查防火墙是否放通了 HA 用的 8182 端口（TCP 和 UDP 双向），交换机上有没有 ARP 表老化、端口错包或抖动。
+  kb: [418585, 440168, 445305]
+  versions: ESXi 8.x、9.0
+  fixed_in: ""
+  verified: true
+  note: 只出现 1 次不报（偶发丢一次 ping 属正常波动）。
+  overlap: ""
+
+- id: KB-CL-004
+  title: HA 代理内存耗尽崩溃
+  domain: cluster
+  class: A
+  sources: [log:fdm]
+  match:
+    event_ids: []
+    log_regex: '(?i)fdm\[\w+\]:? .*Unable to allocate memory'
+  group_by: host
+  still_present: recent
+  evaluator: count
+  params: {}
+  levels:
+    - {level: P2, when: "count >= 1"}
+  exclude: []
+  meaning: 这台主机上的 HA 代理内存用光后崩溃了，HA 状态会变成无效。在这期间这台主机上的虚拟机没有 HA 保护；如果同时开着 DRS 全自动，还可能出现大批虚拟机被迁来迁去。
+  advice: 先看这台主机的存储路径是否在反复增删（多见于 Cisco 光纤卡驱动遇到路径抖动），把路径抖动的根因处理掉；临时恢复可以对集群关闭再开启 HA，期间把 DRS 改成手动。
+  kb: [379616]
+  versions: ESXi 7.x、8.x、9.0
+  fixed_in: ""
+  verified: true
+  note: 原文 error 行之后还有一条“Panic”续行（内容同为 Unable to allocate memory）；续行不带 fdm 进程名，正则不会命中，所以一次崩溃只计一次。
+  overlap: ""
+
+- id: KB-CL-005
+  title: vMotion 因网络超时失败
+  domain: cluster
+  class: A
+  sources: [log:hostd]
+  match:
+    event_ids: []
+    log_regex: 'Migration to host .{1,80}? failed with error (?P<err>Timeout|Broken pipe|Connection closed by remote host, possibly due to timeout) \((?:0xbad0021|195887137|195887187|0xbad003f)\)'
+  group_by: host
+  still_present: recent
+  evaluator: count
+  params: {}
+  levels:
+    - {level: P2, when: "count >= 5"}
+    - {level: P3, when: "count >= 2"}
+  exclude: []
+  meaning: 虚拟机迁移时，源主机和目标主机之间的 vMotion 网络传输超时或连接被断开，迁移失败。偶尔一次可能是瞬时拥塞，反复出现说明 vMotion 网络本身有问题，DRS 平衡和维护模式疏散都会受影响。
+  advice: 在两台主机之间用 vmkping 带大包、不分片参数测试 vMotion 网卡，确认全路径 MTU 一致；用 iperf 测带宽和延迟；检查 vMotion 网卡对应的物理网卡驱动固件是否配套。目标主机的内存盘写满也会导致这类失败，一并看一下。
+  kb: [409291, 445401, 455517]
+  versions: ""
+  fixed_in: ""
+  verified: true
+  note: 只收网络超时类错误码（0xbad0021/195887137 超时、195887187 管道断开、0xbad003f 连接被关）；其他迁移失败仍由 COMPUTE-DEEP-001 报；按第二轮补充第 6 条，被本条命中的失败不再交给硬编码规则。
+  overlap: COMPUTE-DEEP-001
+
+- id: KB-CL-006
+  title: vSphere 集群服务状态异常
+  domain: cluster
+  class: A
+  sources: [event]
+  match:
+    event_ids: [com.vmware.vc.vcls.DegradedEvent, com.vmware.vc.vcls.NonHealthyEvent]
+  group_by: cluster
+  still_present: state:vcls_not_healthy
+  evaluator: count
+  params: {}
+  levels:
+    - {level: P2, when: 'event_is(["com.vmware.vc.vcls.NonHealthyEvent"])'}
+    - {level: P3, when: "count >= 1"}
+  exclude: []
+  meaning: 这个集群的 vCLS 集群服务进入过降级或不健康状态。降级是部分 vCLS 虚拟机不可用，DRS 仍能工作；不健康时 DRS 停止工作，不做负载均衡，进入维护模式时也不会自动迁走虚拟机。
+  advice: 在集群的“监控”里看集群服务当前状态和 vCLS 虚拟机是否都已开机；8.0 U3 新旧版本主机混在一个集群里时，尽量把升级做完再长期运行；如果一直不恢复，查 vCenter 的扩展证书指纹和 ESXi 主机的 DNS 后缀是否一致。
+  kb: [370351, 319465, 400261, 407460]
+  versions: ""
+  fixed_in: ""
+  verified: true
+  note: 事件 ID 出自 370351（原文场景是 8.0 U3 新旧版本混合集群，但这两个是通用的 vCLS 异常事件）；证书指纹、DNS 后缀两条排查方向分别出自 400261、407460。319465：当前集群服务状态为 Healthy 时历史 Degraded 可忽略，且 Degraded 时 DRS 仍工作，所以只有 NonHealthy 定 P2，采集时状态正常的只出关注。只覆盖 CL-DEEP-003 的 DRS 失效部分，规则违反仍由对方判断（第二轮补充第 6 条）。
+  overlap: CL-DEEP-003

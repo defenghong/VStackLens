@@ -91,3 +91,14 @@ def release_test_windows(qt_application_lifetime, monkeypatch):
     app.processEvents()
     QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
     gc.collect()
+
+@pytest.fixture
+def isolated_desktop_settings(tmp_path, monkeypatch):
+    """Keep font/form tests independent of saved config and production HCL seeding."""
+    from test_desktop_theme_switch import TinyUpgrade
+    from vstacklens.application.upgrade_compat_service import UpgradeCompatService
+
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
+    monkeypatch.setenv("APPDATA", str(tmp_path / "roaming"))
+    for name in ("ensure_isolated_database", "hcl_data_status", "supported_releases"):
+        monkeypatch.setattr(UpgradeCompatService, name, getattr(TinyUpgrade, name))

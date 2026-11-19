@@ -121,7 +121,7 @@ def _render_log_check_docx(payload: dict[str, Any], docx_path: Path, doc: Docume
     files = payload.get("files", []) if isinstance(payload.get("files"), list) else []
     diagnosis = payload.get("diagnosis", {}) if isinstance(payload.get("diagnosis"), dict) else {}
     engine = diagnosis.get("diagnosis_engine") if isinstance(diagnosis.get("diagnosis_engine"), dict) else {}
-    customer = str(meta.get("customer_name") or "未指定客户")
+    customer = _display_customer(meta.get("customer_name"))
     generated_at = str(meta.get("generated_at") or "")
     bundle_name = str(meta.get("support_bundle_name") or "")
     problem = str(meta.get("problem_description") or diagnosis.get("customer_question") or "未记录")
@@ -130,13 +130,14 @@ def _render_log_check_docx(payload: dict[str, Any], docx_path: Path, doc: Docume
     recommendations = _log_check_recommendations(payload)
     missing = _log_check_missing_materials(payload)
 
-    heading = doc.add_paragraph()
-    heading.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    run = heading.add_run(customer)
-    run.font.name = "Microsoft YaHei"
-    run._element.rPr.rFonts.set(qn("w:eastAsia"), "Microsoft YaHei")
-    run.font.size = Pt(18)
-    run.font.bold = True
+    if customer:
+        heading = doc.add_paragraph()
+        heading.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        run = heading.add_run(customer)
+        run.font.name = "Microsoft YaHei"
+        run._element.rPr.rFonts.set(qn("w:eastAsia"), "Microsoft YaHei")
+        run.font.size = Pt(18)
+        run.font.bold = True
 
     title_paragraph = doc.add_paragraph()
     title_paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
@@ -290,7 +291,7 @@ def _log_check_html_document(payload: dict[str, Any]) -> str:
   <main class="page">
     <div class="hero">
       <h1>{_esc(LOG_CHECK_REPORT_TITLE)}</h1>
-      <p>客户名称：{_esc(meta.get("customer_name") or "未指定客户")}</p>
+      {_customer_row(meta.get("customer_name"))}
       <p>日志包：{_esc(meta.get("support_bundle_name") or "未记录")}</p>
       <p>排查时间：{_esc(meta.get("generated_at") or "")}</p>
       <p>客户问题：{_esc(problem)}</p>
@@ -759,18 +760,19 @@ def _render_model_triage_docx(payload: dict[str, Any], docx_path: Path, doc: Doc
     affected = diagnosis.get("affected_objects", {}) if isinstance(diagnosis.get("affected_objects"), dict) else {}
     report_title = str(meta.get("report_title") or MODEL_ASSISTED_TRIAGE_TITLE)
     diagnosis_title = str(diagnosis.get("title") or diagnosis.get("diagnosis_title") or "客户问题日志粗排查")
-    customer = str(meta.get("customer_name") or "未指定客户")
+    customer = _display_customer(meta.get("customer_name"))
     generated_at = str(meta.get("generated_at") or "")
     bundle_name = str(meta.get("support_bundle_name") or "")
     problem = _diagnosis_problem_text(diagnosis, meta)
 
-    heading = doc.add_paragraph()
-    heading.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    run = heading.add_run(customer)
-    run.font.name = "Microsoft YaHei"
-    run._element.rPr.rFonts.set(qn("w:eastAsia"), "Microsoft YaHei")
-    run.font.size = Pt(18)
-    run.font.bold = True
+    if customer:
+        heading = doc.add_paragraph()
+        heading.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        run = heading.add_run(customer)
+        run.font.name = "Microsoft YaHei"
+        run._element.rPr.rFonts.set(qn("w:eastAsia"), "Microsoft YaHei")
+        run.font.size = Pt(18)
+        run.font.bold = True
 
     title_paragraph = doc.add_paragraph()
     title_paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
@@ -892,7 +894,7 @@ def _model_triage_html_document(payload: dict[str, Any]) -> str:
     <div class="hero">
       <h1>{_esc(report_title)}</h1>
       <p>排查类型：{_esc(diagnosis_title)}</p>
-      <p>客户名称：{_esc(meta.get("customer_name") or "未指定客户")}</p>
+      {_customer_row(meta.get("customer_name"))}
       <p>日志包：{_esc(meta.get("support_bundle_name") or "未记录")}</p>
       <p>分析时间：{_esc(meta.get("generated_at") or "")}</p>
     </div>
@@ -949,17 +951,18 @@ def _render_problem_diagnosis_docx(payload: dict[str, Any], docx_path: Path, doc
     affected = diagnosis.get("affected_objects", {}) if isinstance(diagnosis.get("affected_objects"), dict) else {}
     report_title = str(meta.get("report_title") or "VMware 日志分析报告")
     diagnosis_title = str(diagnosis.get("title") or diagnosis.get("diagnosis_title") or "客户问题驱动日志诊断报告")
-    customer = str(meta.get("customer_name") or "未指定客户")
+    customer = _display_customer(meta.get("customer_name"))
     generated_at = str(meta.get("generated_at") or "")
     bundle_name = str(meta.get("support_bundle_name") or "")
 
-    heading = doc.add_paragraph()
-    heading.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    run = heading.add_run(customer)
-    run.font.name = "Microsoft YaHei"
-    run._element.rPr.rFonts.set(qn("w:eastAsia"), "Microsoft YaHei")
-    run.font.size = Pt(18)
-    run.font.bold = True
+    if customer:
+        heading = doc.add_paragraph()
+        heading.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        run = heading.add_run(customer)
+        run.font.name = "Microsoft YaHei"
+        run._element.rPr.rFonts.set(qn("w:eastAsia"), "Microsoft YaHei")
+        run.font.size = Pt(18)
+        run.font.bold = True
 
     title_paragraph = doc.add_paragraph()
     title_paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
@@ -1102,7 +1105,7 @@ def _problem_html_document(payload: dict[str, Any]) -> str:
     <div class="hero">
       <h1>{_esc(report_title)}</h1>
       <p>诊断类型：{_esc(diagnosis_title)}</p>
-      <p>客户名称：{_esc(meta.get("customer_name") or "未指定客户")}</p>
+      {_customer_row(meta.get("customer_name"))}
       <p>日志包：{_esc(meta.get("support_bundle_name") or "未记录")}</p>
       <p>分析时间：{_esc(meta.get("generated_at") or "")}</p>
     </div>
@@ -1176,17 +1179,18 @@ def _render_snapshot_diagnosis_docx(payload: dict[str, Any], docx_path: Path, do
     diagnosis = _snapshot_diagnosis(payload) or {}
     affected = diagnosis.get("affected_objects", {}) if isinstance(diagnosis.get("affected_objects"), dict) else {}
     title = str(meta.get("report_title") or diagnosis.get("title") or MODEL_ASSISTED_DIAGNOSIS_TITLE)
-    customer = str(meta.get("customer_name") or "未指定客户")
+    customer = _display_customer(meta.get("customer_name"))
     generated_at = str(meta.get("generated_at") or "")
     bundle_name = str(meta.get("support_bundle_name") or "")
 
-    heading = doc.add_paragraph()
-    heading.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    run = heading.add_run(customer)
-    run.font.name = "Microsoft YaHei"
-    run._element.rPr.rFonts.set(qn("w:eastAsia"), "Microsoft YaHei")
-    run.font.size = Pt(18)
-    run.font.bold = True
+    if customer:
+        heading = doc.add_paragraph()
+        heading.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        run = heading.add_run(customer)
+        run.font.name = "Microsoft YaHei"
+        run._element.rPr.rFonts.set(qn("w:eastAsia"), "Microsoft YaHei")
+        run.font.size = Pt(18)
+        run.font.bold = True
 
     title_paragraph = doc.add_paragraph()
     title_paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
@@ -1352,7 +1356,7 @@ def _snapshot_html_document(payload: dict[str, Any]) -> str:
   <main class="page">
     <div class="hero">
       <h1>{_esc(title)}</h1>
-      <p>客户名称：{_esc(meta.get("customer_name") or "未指定客户")}</p>
+      {_customer_row(meta.get("customer_name"))}
       <p>日志包：{_esc(meta.get("support_bundle_name") or "未记录")}</p>
       <p>分析时间：{_esc(meta.get("generated_at") or "")}</p>
     </div>
@@ -1620,3 +1624,13 @@ def _esc(value: Any) -> str:
     if value is None:
         return ""
     return html.escape(str(value))
+
+
+def _display_customer(value):
+    value = str(value or '').strip()
+    return '' if value in {'未指定客户', '默认客户', 'Default Customer'} else value
+
+
+def _customer_row(value):
+    value = _display_customer(value)
+    return f'<p>客户名称：{_esc(value)}</p>' if value else ''

@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 from types import SimpleNamespace
+from datetime import datetime
 
 import pytest
 
@@ -37,10 +38,12 @@ def padded_directory(base: Path, length: int, *, chinese=False) -> Path:
 
 
 def sample(target, credential=None, **kwargs):
+    from vstacklens.products.management_scope import mark_management_scope
     result = new_module(target)
+    mark_management_scope(result)
     result["version"] = "4.2.3.0.0"
     result["verification_level"] = "offline_sample"
-    result["checks"] = [make_check("device.version", "离线版本样本", "normal", values={"version": "4.2.3.0.0"},
+    result["checks"] = [make_check("nsx.version", "离线版本样本", "normal", values={"version": "4.2.3.0.0"},
         sources=[make_source("/api/offline-sample", version_basis="离线合成样本")], verification="offline_sample")]
     return finish_module(result)
 
@@ -62,10 +65,12 @@ def center_formats(db):
     # Exercise the real report-center projection without constructing unrelated
     # pages or importing the full hardware compatibility catalog.
     from vstacklens.desktop.product_inspection import ProductInspectionMixin
+    from vstacklens.desktop.data_refresh import _product_data
     class Center(ProductInspectionMixin):
         def _db_path(self):
             return db
     center = Center()
+    center._product_data = _product_data(Path(db).resolve(), lambda: False)
     center._product_scope_target_id = None
     center._environment_id = None
     items = center._product_report_items()
@@ -78,7 +83,9 @@ def test_real_typst_publication_db_report_center_and_builtin_reader(prepared, tm
     from vstacklens.application import integrated_inspection
     import vstacklens.reports.pdf_report as pdf_module
     monkeypatch.setattr(integrated_inspection, "uuid4", lambda: SimpleNamespace(hex=RUN_HEX))
-    suffix = len("/" + RUN_ID + "/inspection-report.pdf")
+    from vstacklens.application.report_names import report_name
+    canonical = report_name(prepared[1].customer_name, prepared[1].name, products=['nsx'], now=datetime(2026, 1, 1))
+    suffix = len('/' + RUN_ID + '/' + canonical + '/' + canonical + '.pdf')
     base = tmp_path / ("客户 中文交付" if kind == "chinese" else "exports")
     output = padded_directory(base, total_length - suffix, chinese=kind == "chinese") if total_length else base
     commands = []

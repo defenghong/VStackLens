@@ -250,3 +250,98 @@ rules:
   report_visibility:
   - show_in_rule_catalog
   - show_in_executed_matrix
+- schema_version: 1.0
+  rule_id: VSL-DS-003
+  rule_name: Datastore latency high
+  category: datastore
+  object_type: Datastore
+  risk_level: P2
+  health_impact: attention
+  confidence_level: medium
+  enabled: true
+  rule_version: 1.2.0
+  applicable_versions:
+  - vSphere 6.7 legacy
+  - vSphere 7.x
+  - vSphere 8.x
+  - vSphere 9.x
+  implementation_status: implemented
+  execution_mode: default_enabled
+  capability_required:
+  - pyvmomi
+  report_visibility:
+  - show_in_rule_catalog
+  - show_in_executed_matrix
+  scoring_eligible: true
+  data_source:
+    type: pyvmomi
+    source_domain: performance
+    api_paths:
+    - latency_avg_ms
+    - latency_host_name
+    - latency_operation
+    object_path: inventory.datastores
+    sampling:
+      required: true
+      window_minutes: 60
+      statistic: average
+      minimum_samples: 45
+  condition:
+    type: safe_expression
+    not_applicable_when: latency_all_hosts_disconnected == True
+    unavailable_when: latency_avg_ms < 20 and latency_unread_host_count not in [null, 0]
+    fail_when: latency_avg_ms >= 20
+    pass_when: latency_avg_ms < 20
+  severity_policy:
+    type: threshold
+    default_level: P2
+    rules:
+    - when: latency_avg_ms >= 50
+      level: P1
+    - when: latency_avg_ms >= 20
+      level: P2
+  evidence_schema:
+    current_value_path: latency_avg_ms
+    expected_value: < 20
+    required_fields:
+    - run_id
+    - vcenter_id
+    - object_key
+    - object_name
+    - object_path
+    - collected_at
+    - collector_version
+    - rule_version
+    - data_quality
+    - confidence_reason
+  report_fields:
+    check_name_zh: 数据存储平均延迟
+    finding_title_zh: 数据存储平均延迟过高
+    plain_summary_zh: 检查挂载主机最近 60 分钟实时数据中最高的读写平均延迟。
+    failed_summary_zh: 发现数据存储平均延迟过高。
+    title_zh: 数据存储平均延迟过高
+    summary_zh: 数据存储的读写平均延迟超过阈值。
+    business_impact_zh: 数据库、文件服务和关键业务可能出现响应变慢。
+    technical_impact_zh: 至少一台挂载主机的读取或写入平均延迟超过建议范围。
+    consequence_zh: 可能导致应用超时、备份延迟或虚拟机性能下降。
+    remediation_zh: 核查延迟最高主机的存储路径、网络和阵列负载。
+  remediation:
+    owner_role: storage_admin
+    remediation_effort: high
+    maintenance_window_required: false
+    rollback_required: false
+    verification_method: rerun_rule
+    steps_zh:
+    - 定位延迟最高的挂载主机与读写操作
+    - 检查存储阵列性能和控制器状态
+    - 检查多路径、队列深度和存储网络
+  references:
+  - title: vSphere 数据存储性能计数器
+    url: https://developer.broadcom.com/xapis/vsphere-web-services-api/latest/datastore_counters.html
+  report:
+    section: Datastore
+    tags:
+    - performance
+  scoring:
+    dimension: performance
+    weight: 1.0

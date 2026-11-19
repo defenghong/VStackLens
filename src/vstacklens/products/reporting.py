@@ -17,6 +17,8 @@ from typing import Any
 from vstacklens.reports.report_model import (
     CustomerInfo, EnvironmentSummary, HealthScore, ReportData, ReportInfo, RiskSummary,
 )
+from vstacklens.products.cluster_merge import cluster_groups
+from vstacklens.products.native_alerts import alarm_identity, native_alert_display, saved_alarm_grades, group_native_alerts
 from vstacklens.products.management_scope import alarm_lifecycle_of, module_scope, scoped_checks
 
 
@@ -82,7 +84,9 @@ def build_product_evidence(report: ReportData) -> dict:
                               "check_id": item.get("check_id", ""),
                               "object_id": item.get("object_id") or item.get("uuid") or item.get("id") or "",
                               "collected_at": item.get("collected_at") or module.get("completed_at") or module.get("started_at")})
-    return {"schema_version": "vstacklens-product-evidence-1", "run_id": report.report_info.run_id,
+    for index_number, entry in enumerate(index, 1):
+        entry['display_ref'] = f'资料 {index_number}'
+    return {"schema_version": "vstacklens-product-evidence-1", "reference_scheme": "global-label/1", "run_id": report.report_info.run_id,
             "generated_at": report.report_info.generated_at, "customer": report.customer_info.model_dump(),
             "selected_products": list(report.selected_products), "modules": modules, "record_index": index}
 
@@ -112,6 +116,9 @@ def validate_product_coverage(report: ReportData, view: dict, evidence: dict) ->
             raise ValueError("证据索引无法准确定位原始记录。")
     referenced = set()
     check_buckets = set()
+    evidence_lookup = {(entry["target_id"], entry["kind"], entry["ordinal"]): entry["evidence_id"]
+                       for entry in by_id.values()}
+    modules, refs, represented = _cluster_projection(_section_modules(report), evidence_lookup)
     for section in view.get("sections") or []:
         body = section.get("body") or {}
         referenced.update(body.get("evidence_ids") or [])
@@ -119,21 +126,29 @@ def validate_product_coverage(report: ReportData, view: dict, evidence: dict) ->
         problem_refs = {ref for item in body.get("concerns") or [] for ref in item.get("evidence_ids") or []}
         problem_refs.update(ref for row in body.get("certificate_rows") or [] if "异常" in row[3] for ref in row[-1].split("、"))
         visible_rows = [row for table in body.get("tables") or [] for row in table.get("rows") or []]
-        for mi, module in enumerate(report.product_modules):
+        for module in modules:
             if module.get("target_id") != section.get("target_id"):
                 continue
             for ordinal, check in enumerate(module.get("checks") or []):
-                if check.get("status") == "abnormal" and _record_ref(str(module.get("target_id")), "check", ordinal, check) not in problem_refs:
+                if check.get("status") == "abnormal" and refs[(str(module.get("target_id")), "check", ordinal)] not in problem_refs:
                     raise ValueError("正文遗漏了异常检查或其具体对象，禁止发布。")
-            refs = {(entry["target_id"], entry["kind"], entry["ordinal"]): entry["evidence_id"] for entry in by_id.values()}
             for affected in _module_attention_objects(module, refs):
-                if not any(len(row) >= 4 and row[0] == affected["object"] and row[1] == affected["state"]
-                           and affected["evidence_id"] in row[-1].split("、") for row in visible_rows):
+                expected_object, expected_state, expected_ref = affected['object'], affected['state'], affected['evidence_id']
+                if body.get('display_refs'):
+                    from .customer_text import client_text
+                    expected_object = client_text(expected_object, identifier=True)
+                    expected_state = client_text(expected_state)
+                    expected_ref = body['display_refs'].get(expected_ref, expected_ref)
+                if not any(len(row) >= 3 and row[0] == expected_object and row[1] == expected_state
+                           and expected_ref in row[-1].split("、") for row in visible_rows):
                     raise ValueError("正文遗漏了聚合记录中已有原生异常状态的具体对象，禁止发布。")
     if not referenced <= set(by_id):
         raise ValueError("正文包含不存在的工程证据编号。")
+    section_ids = {section["target_id"] for section in view.get("sections") or []}
+    if section_ids != set(represented) or len(section_ids) != len(view.get("sections") or []):
+        raise ValueError("正文缺少产品检查章节。")
     applicable = {entry["evidence_id"] for entry in by_id.values() if entry["kind"] == "check"
-                  and any(s.get("target_id") == entry["target_id"] for s in view.get("sections") or [])}
+                  and any(entry["target_id"] in represented[key] for key in section_ids)}
     if applicable != check_buckets:
         raise ValueError("检查记录没有全部归入正文或集中证据目录。")
     return {"original_records": len(by_id), "indexed_records": len(by_id),
@@ -199,8 +214,9 @@ def _check_details(check: dict) -> list[dict]:
 def _valid_check(check: dict) -> bool:
     # A successful API reporting an empty object set is valid evidence of scope.
     # Unsupported/denied/failed records never contribute to healthy coverage.
-    return (check.get("status") in STATUS_NAMES and check.get("status") not in INVALID_STATUSES
-            and bool(check.get("sources")))
+    from .model import has_observed_result
+    return ((check.get("status") in STATUS_NAMES and check.get("status") not in INVALID_STATUSES
+             and bool(check.get("sources"))) or has_observed_result(check))
 
 
 def _legacy_valid(report: ReportData) -> bool:
@@ -275,26 +291,22 @@ def deduplicate_observations(modules: list[dict]) -> tuple[list[dict], list[dict
 
 def build_integrated_report(run_id, targets, modules, title, *, legacy_report=None) -> ReportData:
     """Compose immutable product sections around the existing vSphere report."""
-    from vstacklens.products.model import sanitize_public
-    original_modules = deepcopy(modules)
     from vstacklens.products.store import _public as validate_public
     try:
-        validated_modules = validate_public(original_modules)
-    except ValueError:
-        raise ValueError("产品结果含敏感或未投影字段，已阻止报告生成。") from None
-    public_modules = sanitize_public(deepcopy(modules))
-    if _canonical_bytes(original_modules) != _canonical_bytes(validated_modules):
-        raise ValueError("产品结果尚未完全脱敏，已阻止报告生成。")
-    if _canonical_bytes(original_modules) != _canonical_bytes(public_modules):
-        raise ValueError("输入模块包含未脱敏或非标准公开内容，禁止静默删改证据后发布报告。")
+        public_modules = validate_public(deepcopy(modules))
+    except ValueError as exc:
+        raise ValueError('产品结果未通过交付检查。' + str(exc)) from None
     target_by_id = {t.target_id: t for t in targets}
     for module in public_modules:
         target = target_by_id.get(module.get("target_id"))
+        if target is None or target.product != module.get('product'):
+            raise ValueError('结果不属于本次选择的产品目标，禁止混入报告。')
         if target:
             module["customer_id"] = target.customer_id
             module["site_id"] = target.site_id
     products = list(dict.fromkeys(str(t.product) for t in targets))
-    valid_count = sum(_valid_check(c) for m in public_modules for c in m.get("checks") or [])
+    projected = _cluster_projection(public_modules)[0]
+    valid_count = sum(_valid_check(c) for m in projected for c in m.get("checks") or [])
     legacy_reports = list(legacy_report) if isinstance(legacy_report, (list, tuple)) else [legacy_report] if legacy_report else []
     legacy_reports = [r for r in legacy_reports if _legacy_valid(r)]
     legacy_valid = bool(legacy_reports)
@@ -307,12 +319,12 @@ def build_integrated_report(run_id, targets, modules, title, *, legacy_report=No
         report.report_info.report_id = f"report-{run_id}"
         report.report_info.generated_at = generated
     else:
-        customers = list(dict.fromkeys(t.customer_name for t in targets if t.customer_name))
-        sites = list(dict.fromkeys(t.site_name for t in targets if t.site_name))
+        customers = list(dict.fromkeys(name for t in targets if (name := _display_customer(t.customer_name))))
+        sites = list(dict.fromkeys(site for t in targets if (site := _display_site(t.site_name))))
         report = ReportData(
             report_info=ReportInfo(report_id=f"report-{run_id}", run_id=run_id, generated_at=generated),
-            customer_info=CustomerInfo(customer_name="、".join(customers) or "未指定客户",
-                                       site_name="、".join(sites) or "未指定站点", vcenter="",
+            customer_info=CustomerInfo(customer_name="、".join(customers),
+                                       site_name="、".join(sites), vcenter="",
                                        project_name="NSX／AVI 巡检"),
             environment_summary=EnvironmentSummary(scope_statement="所选产品管理端及现有业务对象的只读检查",
                                                    checked_object_total=0),
@@ -320,10 +332,13 @@ def build_integrated_report(run_id, targets, modules, title, *, legacy_report=No
                                      explanation="按产品展示已采集状态和覆盖限制；不计算跨产品健康分数。"),
             risk_summary=RiskSummary(),
         )
+    if any(product in {"nsx", "avi"} for product in products):
+        report.customer_info.site_name = _display_site(report.customer_info.site_name)
+    report.customer_info.customer_name = _display_customer(report.customer_info.customer_name)
     report.report_info.report_title = str(title or "VStackLens 综合巡检报告")
     report.selected_products = products
     report.product_modules = public_modules
-    observations, conflicts = deduplicate_observations([m for m in public_modules if m.get("product") != "vcenter"])
+    observations, conflicts = deduplicate_observations([m for m in projected if m.get("product") != "vcenter"])
     counts = Counter(c.get("status", "insufficient_data") for c in observations)
     verified = sum(c.get("status") == "normal" and c.get("verification") in VERIFIED_LEVELS for c in observations)
     report.integration_summary = {
@@ -352,10 +367,10 @@ def build_integrated_report(run_id, targets, modules, title, *, legacy_report=No
                                                      "note": "各 vCenter 分别保留原始评分及结论，不计算跨目标或跨产品总分。"}
     elif assessments:
         report.integration_summary["score_scope"] = {"kind": "single_vcenter", "target_id": assessments[0]["target_id"],
-                                                     "note": "本数值仅为该 vCenter 的原始评分，不代表跨产品总分。"}
+                                                     "note": ""}
     else:
         report.integration_summary["score_scope"] = {"kind": "none", "note": "NSX／AVI 不计算健康分数。"}
-    observations, conflicts = deduplicate_observations(_section_modules(report))
+    observations, conflicts = deduplicate_observations(_cluster_projection(_section_modules(report))[0])
     report.integration_summary.update(
         observation_count=len(observations), conflicts=conflicts,
         status_counts=dict(Counter(c.get("status", "insufficient_data") for c in observations)),
@@ -365,8 +380,14 @@ def build_integrated_report(run_id, targets, modules, title, *, legacy_report=No
 
 
 def legacy_assessment_reports(report: ReportData) -> list[tuple[dict, ReportData]]:
-    return [(entry, ReportData.model_validate(entry["report"]))
-            for entry in report.integration_summary.get("legacy_assessments") or []]
+    assessments = []
+    for entry in report.integration_summary.get("legacy_assessments") or []:
+        original = ReportData.model_validate(entry["report"])
+        if any(product in {"nsx", "avi"} for product in report.selected_products):
+            original.customer_info.customer_name = _display_customer(original.customer_info.customer_name)
+            original.customer_info.site_name = _display_site(original.customer_info.site_name)
+        assessments.append((entry, original))
+    return assessments
 
 
 def has_legacy_sections(report: ReportData) -> bool:
@@ -379,6 +400,62 @@ def _section_modules(report: ReportData) -> list[dict]:
     successful_ids = {r["target_id"] for r in report.integration_summary.get("legacy_assessments") or []}
     return [m for m in report.product_modules or []
             if m.get("product") != "vcenter" or m.get("target_id") not in successful_ids]
+
+
+def _display_site(value: str) -> str:
+    value = (value or "").strip()
+    return "" if value.casefold() in {"未指定站点", "默认站点", "default site"} else value
+
+
+def _cluster_projection(modules, evidence_lookup=None):
+    """Return customer modules and map projected rows to unmodified evidence."""
+    projected, refs, represented = [], dict(evidence_lookup or {}), {}
+    for group in cluster_groups(modules):
+        primary = group[0]
+        target = str(primary["target_id"])
+        represented[target] = [str(module["target_id"]) for module in group]
+        if len(group) == 1:
+            projected.append(primary)
+            continue
+        merged = dict(primary)
+        merged["target_address"] = " / ".join(_unique([module["target_address"] for module in group]))
+        merged["limitations"] = _unique([text for module in group for text in module.get("limitations") or []])
+        merged["errors"] = _unique([error for module in group for error in module.get("errors") or []])
+        for key in ("collection_state", "analysis_state"):
+            if len({module.get(key) for module in group}) > 1:
+                merged[key] = "partial"
+        for kind, field in (("check", "checks"), ("inventory", "inventory"), ("native_alert", "native_alerts")):
+            if kind == "inventory" and any(not isinstance(module.get(field), list) for module in group):
+                raise ValueError("集群结果缺少可合并的对象清单。")
+            records, from_other_target = [], set()
+            for module in group:
+                source = str(module["target_id"])
+                signatures = set()
+                for ordinal, record in enumerate(module.get(field) or []):
+                    comparison = record
+                    if kind == "check":
+                        comparison = {key: record.get(key) for key in
+                                      ("check_id", "object_id", "status", "values", "completeness", "verification")}
+                        risk = record.get("risk_assessment") or {}
+                        comparison["risk"] = [risk.get("state"), [(
+                            finding.get("object_id") if finding.get("object_id") != source else None,
+                            finding.get("level"), finding.get("fact")
+                        ) for finding in risk.get("findings") or []]]
+                    elif kind == "native_alert":
+                        comparison = {key: value for key, value in record.items() if key != "collected_at"}
+                    signature = _canonical_bytes(comparison)
+                    signatures.add(signature)
+                    if signature in from_other_target:
+                        continue
+                    if evidence_lookup is not None:
+                        refs[(target, kind, len(records))] = evidence_lookup[(source, kind, ordinal)]
+                    records.append(record)
+                # Records repeated inside one endpoint may represent different
+                # observations. Suppress repeats only across separate aliases.
+                from_other_target.update(signatures)
+            merged[field] = records
+        projected.append(merged)
+    return projected, refs, represented
 
 
 def _table_view(title: str, columns: list[str], rows: list[list[str]], evidence_ids=(), weights=None) -> dict:
@@ -399,18 +476,27 @@ def _named(value: dict, default="未命名对象") -> str:
 
 
 def _status_text(value: Any) -> str:
-    known = {"UP": "运行中", "DOWN": "停止", "running": "运行中", "stopped": "已停止",
-             "STABLE": "稳定", "CLUSTER_ACTIVE": "已激活", "CLUSTER_UP_NO_HA": "集群可用（无高可用）",
-             "CONNECTED": "已连接", "DISCONNECTED": "已断开", "normal": "读取正常", "attention": "需复核"}
+    from .customer_text import NAMES
     if isinstance(value, (dict, list)):
-        return "详细状态见证据"
+        return '状态资料不足'
     if isinstance(value, bool):
         return _plain(value)
-    return f"{value}（{known[str(value)]}）" if str(value) in known else str(value) if value not in (None, "") else "未采集"
+    text = str(value or '').strip()
+    key = text.upper()
+    labels = {'NOT_RUNNING': '已停止', 'UNREACHABLE': '不可达', 'READ_ONLY': '只读',
+              'OPER_FAILED': '运行异常', 'INSTALL_FAILED': '安装失败', 'UPGRADE_FAILED': '升级失败',
+              'SE_STATE_DOWN': '服务引擎停止', 'SERVER_STATE_DOWN': '后端服务器停止',
+              'ALERT_HIGH': '高', 'ALERT_MEDIUM': '中', 'ALERT_LOW': '低', 'ALERT_CRITICAL': '严重'}
+    if key in labels or key in NAMES:
+        return labels.get(key) or NAMES[key]
+    if not text or re.fullmatch(r'[A-Za-z0-9_ -]+', text):
+        return '资料不足'
+    return text
 
 
 def _body_identifier(text: Any) -> str:
-    return re.sub(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b", "对象标识见证据", str(text))
+    from vstacklens.reports.customer_format import INTERNAL_UUID
+    return INTERNAL_UUID.sub("对象标识见证据", str(text))
 
 
 def _attention_objects(value: Any, default_name: str, ref: str) -> list[dict]:
@@ -429,6 +515,11 @@ def _attention_objects(value: Any, default_name: str, ref: str) -> list[dict]:
             "admin_status", "link_status", "registration_status", "compute_manager_status", "inventory_sync_status",
             "mgmt_connection_status", "high_availability_status", "vtep_state", "storage_state", "host_node_deployment_status",
             "mpa_connectivity_status", "lcp_connectivity_status", "mgmt_cluster_status", "control_cluster_status"}
+    labels = {'runtime_state': '服务生命周期', 'monitor_runtime_state': '监控生命周期', 'health': '原生健康',
+              'admin_status': '管理状态', 'link_status': '链路状态', 'state': '原生状态', 'status': '原生状态',
+              'connection_status': '连接状态', 'connection_state': '连接状态', 'registration_status': '登记状态',
+              'compute_manager_status': '计算管理器状态', 'inventory_sync_status': '清单同步状态',
+              'mgmt_connection_status': '管理连接状态', 'high_availability_status': '高可用状态'}
     result = []
     def walk(node, inherited, path):
         if isinstance(node, list):
@@ -438,6 +529,10 @@ def _attention_objects(value: Any, default_name: str, ref: str) -> list[dict]:
         if not isinstance(node, dict):
             return
         name = _named(node, "")
+        if not name and isinstance(node.get("neighbor_address"), str):
+            name = node["neighbor_address"]
+        if not name and isinstance(node.get("remote_ip"), str):
+            name = node["remote_ip"]
         ip = node.get("ip")
         if not name and isinstance(ip, dict) and ip.get("addr"):
             name = str(ip["addr"]) + (f":{node['port']}" if node.get("port") is not None else "")
@@ -449,10 +544,25 @@ def _attention_objects(value: Any, default_name: str, ref: str) -> list[dict]:
         for key, native in node.items():
             normalized = native.upper().replace(" ", "_") if isinstance(native, str) else ""
             bad_state = key in keys and isinstance(native, str) and (normalized in states or normalized.endswith("_FAILED"))
+            if "bgp_status" in path and key == "connection_status" and normalized in {
+                "IDLE", "CONNECT", "ACTIVE", "OPEN_SENT", "OPEN_CONFIRM", "NOT_ESTABLISHED"
+            }:
+                bad_state = True
+            if normalized in {'UNKNOWN', 'UNAVAILABLE'} and key not in labels.keys() - {'state', 'status'}:
+                bad_state = False  # No meaningful field is known; retain the raw record in engineering evidence.
             bad_health = key in {"is_healthy", "is_server_up", "is_up"} and native is False
             if bad_state or bad_health:
-                state = str(native) if bad_state else "原生健康标记为否"
-                note = "配置已停用；不据运行停止直接判断故障。" if node.get("enabled") is False or node.get("admin_state") is False else "已有原生状态需复核；角色适用性、关键性及实际业务影响不据此推断。"
+                state = str(native) if bad_state else "设备报告不健康"
+                if "bgp_status" in path and key == "connection_status" and normalized in {
+                    "IDLE", "CONNECT", "ACTIVE", "OPEN_SENT", "OPEN_CONFIRM", "NOT_ESTABLISHED"
+                }:
+                    state = "BGP 连接尚未建立"
+                note = '配置已停用' if node.get('enabled') is False or node.get('admin_state') is False else ''
+                if node.get('role_applicability') == 'requires_role_review':
+                    note = ('该服务已停止，请确认是否为有意停用。' if normalized in {'DOWN', 'STOPPED', 'NOT_RUNNING'}
+                            else '请核对该服务的启用配置。')
+                if not note and isinstance(node.get('description'), str):
+                    note = node['description']
                 result.append({"object": _body_identifier(name), "state": _body_identifier(_status_text(state)), "note": note,
                                "evidence_id": ref, "source_path": path + "/" + key})
             if isinstance(native, (dict, list)):
@@ -463,11 +573,9 @@ def _attention_objects(value: Any, default_name: str, ref: str) -> list[dict]:
         key = (item["evidence_id"], item["object"], item["source_path"].rsplit("/", 1)[0])
         grouped.setdefault(key, []).append(item)
     combined = []
-    labels = {"runtime_state": "服务生命周期", "monitor_runtime_state": "监控生命周期", "health": "原生健康",
-              "admin_status": "管理状态", "link_status": "链路状态", "state": "原生状态", "status": "原生状态"}
     for items in grouped.values():
         item = deepcopy(items[0])
-        if len(items) > 1:
+        if len(items) > 1 or any('资料不足' in record['state'] for record in items):
             item["state"] = "；".join(labels.get(record["source_path"].rsplit("/", 1)[-1], "读取状态") + "：" + record["state"] for record in items)
         item["source_paths"] = [record["source_path"] for record in items]
         combined.append(item)
@@ -475,35 +583,11 @@ def _attention_objects(value: Any, default_name: str, ref: str) -> list[dict]:
 
 
 def _module_collection_time(module: dict) -> str:
-    """Separate the original run finish from later, preserved source times."""
-    base = str(module.get("completed_at") or module.get("started_at") or "未采集")
-    def parse(value):
-        try:
-            parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-            return parsed if parsed.tzinfo else None
-        except (ValueError, TypeError):
-            return None
-    later = []
-    coverage = module.get("coverage") or {}
-    overlay = coverage.get("targeted_overlay") or {}
-    supplements = list(overlay.get("supplement_sources") or [])
-    for check in module.get("checks") or []:
-        for metric in (check.get("values") or {}).get("targeted_metric_evidence") or []:
-            if isinstance(metric, dict) and isinstance(metric.get("source"), dict):
-                supplements.append(metric["source"])
-    # The overlay marker establishes supplementation. Comparing timestamps
-    # cannot: original run finishes may be rounded to seconds, and clocks may
-    # differ. Ordinary original sources must never be relabelled as new reads.
-    for source in supplements:
-        value = source.get("collected_at") if isinstance(source, dict) else None
-        moment = parse(value)
-        if moment is not None:
-            later.append((moment, str(value)))
-    text = f"原始整体采集完成 {base}"
-    if later:
-        later.sort(key=lambda pair: pair[0])
-        text += f"；补充来源取数 {later[0][1]} 至 {later[-1][1]}"
-    return text
+    from zoneinfo import ZoneInfo
+    from vstacklens.reports.customer_format import local_time_text
+
+    captured = module.get('completed_at') or module.get('started_at')
+    return local_time_text(captured, timezone=ZoneInfo('Asia/Shanghai')) or '资料不足'
 
 
 def _module_attention_objects(module: dict, refs: dict) -> list[dict]:
@@ -546,16 +630,8 @@ def _brief_values(raw: dict) -> str:
 
 def _alert_lifecycle(product: str, alert: dict) -> tuple[str, str]:
     """Display the saved native lifecycle without regrading its severity."""
-    native = alert.get("status") if product == "nsx" else alert.get("state")
-    if native is None:
-        native = alert.get("native_state")
-    state = str(native or "").strip()
     lifecycle = alarm_lifecycle_of(product, alert)
-    if lifecycle == "cleared":
-        return "cleared", f"已清除（{state}）"
-    if lifecycle == "active":
-        return "active", f"活动（{state}）"
-    return "unknown", f"状态待确认（{state or '未采集'}）"
+    return lifecycle, {"cleared": "已清除", "active": "活动", "dismissed": "已关闭提醒，恢复待确认"}.get(lifecycle, "状态待确认")
 
 
 def _resource_samples(values: dict, owner: str, ref: str) -> list[list[str]]:
@@ -564,23 +640,25 @@ def _resource_samples(values: dict, owner: str, ref: str) -> list[list[str]]:
     for metric in values.get("metrics") or []:
         if not isinstance(metric, dict):
             continue
-        metric_id = str(metric.get("metric_id") or "指标名称未采集")
+        from .customer_text import METRIC_NAMES
+        metric_id = METRIC_NAMES.get(str(metric.get("metric_id")), "资源使用情况")
         unit = str(metric.get("unit") or "单位未采集")
-        display_unit = "%" if unit.upper() == "PERCENT" else unit
+        display_unit = {"PERCENT": "%", "BITS_PER_SECOND": "位/秒", "MILLISECONDS": "毫秒",
+                        "METRIC_COUNT": "个", "PER_SECOND": "次/秒"}.get(unit.upper(), "单位未取得")
         requested = metric.get("requested_window") or {}
         returned = metric.get("returned_window") or {}
-        window = f"请求：{requested.get('start', '未采集')} 至 {requested.get('stop', '未采集')}"
+        window = f"查询时段：{requested.get('start', '未采集')} 至 {requested.get('stop', '未采集')}"
         if requested.get("step") is not None:
             window += f"；间隔 {requested['step']} 秒"
         if returned:
-            window += f"；返回窗口：{_plain(returned)}"
+            window += f"；读数时段：{returned.get('start') or '未返回'} 至 {returned.get('stop') or '未返回'}"
         count = metric.get("returned_sample_count")
         missing = metric.get("missing_samples")
-        window += f"；返回 {count if count is not None else '未采集'} 个样本；缺样 {missing if missing is not None else '未采集'}"
+        window += f"；返回 {count if count is not None else '未采集'} 个读数；缺少 {missing if missing is not None else '未采集'} 个读数"
         if metric.get("rejected_samples"):
-            window += f"；拒收 {metric['rejected_samples']} 个样本"
+            window += f"；有 {metric['rejected_samples']} 个读数无效"
         if metric.get("complete") is not True:
-            window += "；窗口不完整，不能据此判断持续负载"
+            window += "，本时段读数不完整"
         samples = metric.get("samples") or []
         for sample in samples:
             if not isinstance(sample, dict):
@@ -590,7 +668,7 @@ def _resource_samples(values: dict, owner: str, ref: str) -> list[list[str]]:
             rows.append([f"{owner}\n{metric_id}", measured,
                          f"采样：{sample.get('timestamp') or '未采集'}\n{window}", ref])
         if not samples:
-            rows.append([f"{owner}\n{metric_id}", "未采集", window + "；没有可用样本，不能按零处理", ref])
+            rows.append([f"{owner}\n{metric_id}", "未采集", window + "；没有可用读数，请在节点资源页面核对", ref])
     return rows
 
 
@@ -620,15 +698,15 @@ def _customer_next_step(raw: dict) -> str:
     if saved not in generic:
         return saved
     if raw.get("status") == "permission_denied":
-        return "补齐本管理项的读取权限后重新核对。"
+        return "请核对巡检账号是否具有此项读取权限。"
     if raw.get("status") == "collection_failed":
-        return "按本条读取错误核对接口和连接，再复核该管理项。"
+        return "请核对设备连接和账号授权后重新巡检。"
     cid = str(raw.get("check_id") or "")
     if cid in {"AVI-A3", "nsx.resources"}:
-        return "结合本目标的窗口样本和分区记录核对资源；缺样先补齐。"
+        return "请在节点资源页面核对 CPU、内存和各磁盘分区用量。"
     if cid in {"AVI-A7", "nsx.backup"}:
         return "核对该目标的备份计划及已有成功、失败结果，补齐未确认部分。"
-    return "核对本条已指出的缺失字段或原生状态后复查。"
+    return "请在对应对象页面核对本条未取得的信息后重新巡检。"
 
 
 def _inventory_entries(module: dict) -> list[tuple[Any, dict]]:
@@ -639,23 +717,54 @@ def _inventory_entries(module: dict) -> list[tuple[Any, dict]]:
 
 
 def _configuration_usage(values: dict) -> str:
-    labels = {"management_portal": "管理门户（配置引用）", "management_portal_tls": "管理门户 TLS（配置引用）",
-              "management_secure_channel": "管理安全通道（配置引用）", "virtual_service_certificate": "虚拟服务（配置引用）",
-              "virtual_service_tls": "虚拟服务 TLS（配置引用）", "pool_tls": "后端池 TLS（配置引用）",
-              "pool_health_monitor": "后端池健康检查（配置引用）",
-              "portal_configuration": "管理门户（配置引用）", "secure_channel_configuration": "管理安全通道（配置引用）",
-              "api": "管理 API（配置引用）", "management_cluster_api": "管理集群 API（配置引用）"}
-    result = []
+    labels = {"management_portal": "管理门户", "management_portal_tls": "管理门户 TLS",
+              "management_secure_channel": "管理安全通道", "virtual_service_certificate": "虚拟服务",
+              "virtual_service_tls": "虚拟服务 TLS", "pool_tls": "后端池 TLS",
+              "pool_health_monitor": "后端池健康检查", "portal_configuration": "管理门户",
+              "secure_channel_configuration": "管理安全通道", "api": "管理 API",
+              "management_cluster_api": "管理集群 API"}
+    purposes = {}
     for usage in values.get("usages") or []:
         if isinstance(usage, dict):
+            label = labels.get(str(usage.get("usage")), "其他用途")
             name = str(usage.get("source_name") or "")
-            result.append(labels.get(str(usage.get("usage")), "已记录配置引用") + (f"：{name}" if name else ""))
+            names = purposes.setdefault(label, [])
+            if name and (label not in {"管理门户", "管理门户 TLS", "管理安全通道"} or name.casefold() != "default"):
+                names.append(name)
     for usage in values.get("management_bindings") or []:
-        result.append(labels.get(str(usage), "管理配置引用"))
+        purposes.setdefault(labels.get(str(usage), "管理接口"), [])
     for binding in values.get("bindings") or []:
         if isinstance(binding, dict):
-            result.append(labels.get(str(binding.get("usage")), "管理接口配置引用"))
-    return "；".join(_unique(result)) or "当前已采关系中未确认用途；不代表全局未使用。"
+            purposes.setdefault(labels.get(str(binding.get("usage")), "管理接口"), [])
+    return "；".join(f"{label}：{'、'.join(_unique(names))}" if names else label for label, names in purposes.items()) or "用途待核对"
+
+
+def _certificate_saved_status(check, value):
+    """Use this certificate's saved grade; an unexpired native flag is not a pass."""
+    saved = check.get('risk_assessment') or {}
+    original = STATUS_NAMES.get(check.get('status'), '数据不足')
+    if not saved:
+        return original
+    if saved.get('state') == 'insufficient':
+        return '资料不足'
+    identities = {str(value[key]).casefold() for key in ('id', 'uuid', 'certificate_id', 'certificate_sha256') if value.get(key)}
+    for field in ('identity', 'x509_validity'):
+        digest = (value.get(field) or {}).get('certificate_sha256')
+        if digest:
+            identities.add(str(digest).casefold())
+    if str(check.get('check_id') or '').startswith('AVI-A5:') and check.get('object_id'):
+        identities.add(str(check['object_id']).casefold())
+    levels = [finding['level'] for finding in saved.get('findings') or []
+              if str(finding.get('object_id') or '').casefold() in identities
+              and finding.get('level') in {'P1', 'P2', 'P3'}]
+    if levels:
+        return min(levels) + ' · 需处理'
+    if saved.get('state') == 'problem':
+        from .check_policy import stamp
+        expiry = ((value.get('x509_validity') or {}).get('expires_at') or value.get('expires_at')
+                  or (value.get('metadata') or {}).get('not_after'))
+        return '正常' if identities and stamp(expiry) else '资料不足'
+    return original
 
 
 def _certificate_rows(module: dict, refs: dict) -> tuple[list[list[str]], list[str]]:
@@ -686,20 +795,20 @@ def _certificate_rows(module: dict, refs: dict) -> tuple[list[list[str]], list[s
         record["names"].append(str(value.get("name") or check.get("object_name") or "管理证书"))
         record["uses"].append(_configuration_usage(value))
         metadata = value.get("metadata") or {}
-        starts = x509.get("valid_from") or value.get("valid_from") or metadata.get("not_before")
         expires = x509.get("expires_at") or value.get("expires_at") or metadata.get("not_after")
         def display_time(value):
             if not value: return "未采集"
             try:
                 parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
                 if parsed.tzinfo is not None:
-                    return parsed.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+                    parsed = parsed.astimezone(timezone.utc)
+                return parsed.strftime("%Y-%m-%d")
             except (ValueError, TypeError):
                 pass
-            return str(value)
-        record["validity"].append(f"{display_time(starts)} 至 {display_time(expires)}")
+            return "未采集"
+        record["validity"].append(display_time(expires))
         if check:
-            record["statuses"].append(STATUS_NAMES.get(check.get("status"), "数据不足"))
+            record["statuses"].append(_certificate_saved_status(check, value))
         record["refs"].extend(record_refs); all_refs.extend(record_refs)
     rows = []
     for record in registry.values():
@@ -715,6 +824,34 @@ def _empty_pool_scope(module: dict) -> bool:
     return bool(rows) and all(c.get("status") == "not_deployed" and c.get("completeness") == "complete"
                               and c.get("sources") and (c.get("values") or {}).get("count") == 0
                               and all(s.get("read_completeness", "complete") == "complete" for s in c["sources"]) for c in rows)
+
+
+def native_alert_table(module, refs):
+    """Summarize display rows while every underlying alert remains indexed."""
+    target = str(module.get("target_id"))
+    groups = group_native_alerts(module)
+    if not groups:
+        checks = [check for check in module.get("checks") or []
+                  if check.get("check_id") in {"nsx.alarms", "AVI-A4"}]
+        complete = bool(checks) and all(check.get("completeness") == "complete" and
+                    check.get("status") not in INVALID_STATUSES for check in checks)
+        text = "未发现待解决的设备告警。" if complete else "未取得完整告警记录，请在告警页面核对。"
+        return _table_view("设备自身告警", ["本次记录"], [[text]])
+    rows = []
+    evidence = []
+    for group in groups:
+        references = [refs[(target, "native_alert", ordinal)] for ordinal in group["ordinals"]]
+        evidence.extend(references)
+        state = {"active": "活动（待解决）", "cleared": "已清除",
+                 "dismissed": "已关闭提醒，恢复情况待确认"}.get(group["lifecycle"], "尚未确认")
+        rows.append([group["object"], group["type"], group["severity"], f"{group['count']} 条",
+                     group["description"] + "\n状态：" + state + "\n最近发生：" + group["last_time"],
+                     "、".join(references)])
+    return {**_table_view(f"设备自身告警（{sum(g['count'] for g in groups)} 条，合并为 {len(groups)} 类）",
+                         ["涉及对象", "告警类别", "设备级别", "数量", "说明与最近发生", "资料"],
+                         rows, evidence, [1.2, 1.6, .7, .8, 2.4, .7]),
+            "role": "native_alerts", "object_total": len(groups),
+            "record_total": sum(group["count"] for group in groups)}
 
 
 def _build_product_body(module: dict, engineering_rows: list[dict], refs: dict) -> dict:
@@ -747,14 +884,14 @@ def _build_product_body(module: dict, engineering_rows: list[dict], refs: dict) 
             item = inventory_by_id.get(str(raw.get("object_id") or ""), {})
             projected = item.get("values") or values
             state = projected.get("reference_state") or ("unreferenced_in_complete_selected_scope" if _empty_pool_scope(module) else "unknown_partial_scope")
-            labels = {"referenced": "已被当前所选业务配置引用", "unreferenced_in_complete_selected_scope": "当前完整所选范围未发现引用", "unknown_partial_scope": "引用范围未完整核实"}
+            labels = {"referenced": "已用于当前业务", "unreferenced_in_complete_selected_scope": "本次读取的配置中未发现使用", "unknown_partial_scope": "使用情况尚待核对"}
             group = catalog_groups.setdefault(("健康检查配置", state), {"count": 0, "refs": [], "label": labels.get(state, labels["unknown_partial_scope"])})
             group["count"] += 1; group["refs"].append(ref)
             if state == "referenced":
-                object_rows.append([obj, "健康检查配置", f"类型：{values.get('type', '未采集')}；目标端口：{values.get('monitor_port', '未采集')}。配置不等于已有探测结果。", ref])
+                object_rows.append([obj, "健康检查配置", f"类型：{values.get('type', '未采集')}；目标端口：{values.get('monitor_port', '未采集')}。实际健康情况需在健康检查页面核对。", ref])
             continue
         if status == "not_deployed":
-            if scope is not None:
+            if cid == "nsx.vcenter":
                 registration_rows.append([title, "未登记", _brief_values(raw), ref])
                 continue
             empty.append({"title": title, "evidence_ids": [ref]})
@@ -765,22 +902,22 @@ def _build_product_body(module: dict, engineering_rows: list[dict], refs: dict) 
             continue
         observation = _brief_values(raw)
         if cid == "AVI-A3" and isinstance(values, dict) and values.get("metrics") == []:
-            observation = "本对象所请求窗口未返回资源样本，原因未验证；不能按零处理或据此认定设备无此能力。"
+            observation = "未取得节点资源使用率，请在节点资源页面核对。"
             if values.get("partitions") is None:
-                observation += " 内部磁盘分区数据未采集，完整读取来源尚未核实。"
+                observation += " 各磁盘分区的使用情况待核对。"
         if cid == "AVI-A8":
             observation += " 本次远程日志来源只覆盖告警日志配置。"
         if cid == "AVI-A2:services" and isinstance(values, dict):
             states = values.get("native_state_counts") or {}
-            observation = (f"已读取 {values.get('reported_count',len(values.get('services') or []))} 项原生服务条目；"
-                           f"状态分布：{_plain(states)}。关键性和详细实例语义未确认，不能据此确认关键服务全部正常。")
+            observation = (f"已读取 {values.get('reported_count',len(values.get('services') or []))} 项管理服务；"
+                           f"状态分布：{_plain(states)}。哪些服务需要运行尚待在管理服务页面核对。")
         if cid == "AVI-A2" and isinstance(values, dict):
             cluster = values.get("cluster") or {}
             state = (cluster.get("state") if isinstance(cluster, dict) else None) or values.get("cluster_state") or values.get("state") or values.get("status")
-            observation = "原生集群状态：" + _status_text(state)
+            observation = "管理集群状态：" + _status_text(state)
             if values.get("nodes_count") is not None:
-                observation += f"；原生节点数：{values['nodes_count']}"
-            observation += "；逐服务读取单独列示，不将集群状态替代服务关键性判断。"
+                observation += f"；{values['nodes_count']} 个节点"
+            observation += "。各服务状态另列。"
         if status == "normal":
             normal.append([title, obj, observation, ref])
         else:
@@ -792,7 +929,7 @@ def _build_product_body(module: dict, engineering_rows: list[dict], refs: dict) 
             if cid == "AVI-A3" and values.get("metrics"):
                 metric_rows = _resource_samples(values, obj, ref)
                 if metric_rows:
-                    object_tables.append(_table_view("Controller 资源采样", ["Controller / 指标", "采样值与单位", "采样窗口与限制", "证据"],
+                    object_tables.append(_table_view("Controller 资源采样", ["Controller / 指标", "采样值与单位", "采样时段", "证据"],
                                                      metric_rows, [ref], [1.8, 1.0, 3.1, 1.3]))
             services = values.get("services")
             if isinstance(services, list) and services and cid != "AVI-A2:services":
@@ -802,7 +939,7 @@ def _build_product_body(module: dict, engineering_rows: list[dict], refs: dict) 
                         if _attention_objects(service, _named(service, "未命名服务"), ref):
                             continue
                         rows.append([_named(service, "服务名称未返回"), _status_text(service.get("runtime_state") or service.get("state") or service.get("status")),
-                                     "角色适用性需复核" if service.get("role_applicability") == "requires_role_review" else _status_text(service.get("assessment") or "已读取"), ref])
+                                     _status_text(service.get("assessment") or "已读取"), ref])
                 if rows:
                     object_tables.append(_table_view("管理服务读取摘要", ["服务", "读取状态", "说明", "证据"], rows, [ref], [1.5, 1, 1.5, 1]))
             for node in values.get("nodes") or []:
@@ -810,20 +947,20 @@ def _build_product_body(module: dict, engineering_rows: list[dict], refs: dict) 
                     continue
                 units = node.get("units") or {}
                 unit = str(units.get("memory_disk_filesystems") or "")
-                conversion = ("原接口 kilobytes 按 1000 B 换算；1 MiB=1048576 B，1 GiB=1073741824 B"
-                              if unit == "kilobytes" else f"原接口单位 {unit or '未返回'}；仅显式单位换算")
-                short_conversion = {"kilobytes": "1 kB=1000 B", "kB": "1 kB=1000 B", "KiB": "1 KiB=1024 B",
-                                    "bytes": "1 B", "B": "1 B", "MiB": "1 MiB=1048576 B", "GiB": "1 GiB=1073741824 B"}.get(unit, "单位未确认，不换算")
+                resources = [
+                    f"CPU 核数 {node['cpu_cores']}" if node.get('cpu_cores') is not None else '',
+                    '内存已用 / 总量 ' + _capacity_pair(node.get('mem_used'), node.get('mem_total'), unit),
+                ]
                 object_rows.append([str(module.get("target_name") or "管理设备"), "设备内部资源",
-                                    f"CPU核数：{node.get('cpu_cores','未采集')}；内存已用/总量：{_capacity_pair(node.get('mem_used'), node.get('mem_total'), unit)}。{conversion}。", ref])
+                                    '，'.join(filter(None, resources)), ref])
                 disks = []
                 for filesystem in node.get("file_systems") or []:
                     if isinstance(filesystem, dict):
                         disks.append([str(filesystem.get("mount") or filesystem.get("file_system") or "未命名分区"),
                                       _capacity_pair(filesystem.get('used'), filesystem.get('total', filesystem.get('size')), unit),
-                                      short_conversion, ref])
+                                      ref])
                 if disks:
-                    object_tables.append(_table_view("设备内部分区", ["分区", "已用 / 总量 / 使用率", "换算依据", "证据"], disks, [ref], [1.2, 2.3, 1.2, 1.3]))
+                    object_tables.append(_table_view("设备内部分区", ["分区", "已用 / 总量 / 使用率", "资料"], disks, [1.2, 3.5, 1.3]))
             if cid == "nsx.security":
                 known = {}
                 for item in [*(values.get("referenced_groups") or []), *(values.get("service_definitions") or [])]:
@@ -874,7 +1011,7 @@ def _build_product_body(module: dict, engineering_rows: list[dict], refs: dict) 
             continue
         if kind == "ssl_profile":
             state = values.get("reference_state") or "unknown_partial_scope"
-            labels = {"referenced": "已被当前所选配置引用", "unreferenced_in_complete_selected_scope": "当前完整所选范围未发现引用", "unknown_partial_scope": "引用范围未完整核实"}
+            labels = {"referenced": "已用于当前配置", "unreferenced_in_complete_selected_scope": "本次读取的配置中未发现使用", "unknown_partial_scope": "使用情况尚待核对"}
             group = catalog_groups.setdefault(("TLS 配置", state), {"count": 0, "refs": [], "label": labels.get(state, labels["unknown_partial_scope"])})
             group["count"] += 1; group["refs"].append(ref)
             if state == "referenced":
@@ -892,40 +1029,48 @@ def _build_product_body(module: dict, engineering_rows: list[dict], refs: dict) 
         config = values.get("configuration") or {}
         name = name if name != "未命名对象" else _named(config, "未命名对象")
         linked = [c for c in checks if c.get("object_id") and c.get("object_id") == item.get("object_id")]
-        detail = _status_text(state) if state else "配置/记录已取得；运行详情见证据。"
+        detail = _status_text(state) if state else '已读取'
         if scope is not None and kind == "cloud":
-            detail = "已读取 Cloud 登记配置；不据此判断运行连接状态。"
+            detail = "已登记 Cloud"
         if any(c.get("status") == "abnormal" for c in linked):
             detail = "异常；" + detail
         object_rows.append([name, labels.get(kind, "已读取对象"), detail, ref])
     for (kind, state), group in catalog_groups.items():
-        catalogs.append([kind, str(group["count"]), group["label"] + "；系统默认属性未确认，不按名称推断。", refs[(target, "module", 0)]])
+        catalogs.append([kind, str(group["count"]), group["label"] + "；是否为系统预置项尚待核对。", refs[(target, "module", 0)]])
     certificate_rows, certificate_refs = _certificate_rows(module, refs)
     used_refs.extend(certificate_refs)
     alert_owner = [refs[(target, "check", i)] for i, c in enumerate(checks) if c.get("check_id") in {"nsx.alarms", "AVI-A4"}]
     cleared_alerts = []
-    for index, alert in enumerate(module.get("native_alerts") or []):
-        ref = refs[(target, "native_alert", index)]; used_refs.append(ref)
-        lifecycle, lifecycle_text = _alert_lifecycle(str(module.get("product")), alert)
-        severity = str(alert.get("severity") or alert.get("level") or "原生等级未返回")
-        description = str(alert.get("description") or alert.get("summary") or alert.get("reason") or alert.get("message") or "原生说明未采集")
+    alarm_grades = saved_alarm_grades(module)
+    for group in group_native_alerts(module):
+        group_refs = [refs[(target, "native_alert", ordinal)] for ordinal in group["ordinals"]]
+        used_refs.extend(group_refs)
+        lifecycle = group["lifecycle"]
+        lifecycle_text = {"cleared": "已清除", "active": "活动",
+                          "dismissed": "已关闭提醒，恢复待确认"}.get(lifecycle, "状态待确认")
+        severity = group["severity"]
+        if alarm_grades is not None:
+            levels = [alarm_grades.get(alarm_identity(module["native_alerts"][ordinal])) for ordinal in group["ordinals"]]
+            severity = min((level for level in levels if level), default="未定级")
         if lifecycle == "cleared":
-            cleared_alerts.append([str(alert.get("object_name") or alert.get("obj_name") or module.get("target_name") or "设备对象"),
-                                   severity, lifecycle_text, description, ref])
+            cleared_alerts.append([group["object"], group["type"], severity, lifecycle_text,
+                                   group["description"], "、".join(group_refs)])
             continue
-        concerns.append({"title": "设备原生告警", "object": str(alert.get("object_name") or alert.get("obj_name") or alert.get("node_id") or module.get("target_name") or "设备对象"),
+        concerns.append({"title": "设备告警", "object": group["object"], "native_type": group["type"],
                          "status": severity + " · " + lifecycle_text,
-                         "observation": description,
-                         "recommendation": str(alert.get("recommendation") or alert.get("recommended_action_description") or alert.get("recommended_action") or
-                                               ("先在管理端确认本条告警的生命周期和缺失字段。" if lifecycle == "unknown" else "按本条原生告警建议核查具体对象，处理后复查活动状态。")),
-                         "evidence_ids": [ref, *alert_owner]})
+                         "observation": group["description"],
+                         "recommendation": "请在设备告警页面核对具体原因和涉及对象。",
+                         "evidence_ids": [*group_refs, *alert_owner]})
     if object_rows:
         object_tables.insert(0, _table_view("已读取设备与对象", ["对象", "类别", "读取情况", "证据"], object_rows,
                                             [ref for row in object_rows for ref in row[-1].split("、")], [1.5, 1, 2.5, 1]))
     if attention_objects:
-        object_tables.insert(0, _table_view("需复核状态的具体对象", ["对象", "原生读取状态", "适用性说明", "证据"],
-                                            [[item["object"], item["state"], item["note"], item["evidence_id"]] for item in attention_objects],
-                                            [item["evidence_id"] for item in attention_objects], [1.7, 1.1, 2.7, 1]))
+        notes_present = any(item['note'] for item in attention_objects)
+        headers = ['对象', '原生读取状态', *(['适用性说明'] if notes_present else []), '证据']
+        rows = [[item['object'], item['state'], *([item['note']] if notes_present else []), item['evidence_id']]
+                for item in attention_objects]
+        object_tables.insert(0, _table_view('需复核状态的具体对象', headers, rows,
+                            [item['evidence_id'] for item in attention_objects], [1.7, 1.1, 2.7, 1] if notes_present else [1.7, 1.1, 1]))
     tables = []
     if concerns:
         tables.append(_table_view("异常与需复核事项", ["事项与对象", "读取结果与结论", "下一步核查", "证据"],
@@ -935,15 +1080,17 @@ def _build_product_body(module: dict, engineering_rows: list[dict], refs: dict) 
         tables.append(_table_view("正常读取摘要", ["检查项", "对象", "读取值摘要", "证据"], normal,
                                   [row[-1] for row in normal], [1.4, 1.2, 3, 1]))
     if certificate_rows:
-        tables.append(_table_view("证书有效期与配置用途", ["证书", "配置用途", "采集时有效期", "状态", "证据"], certificate_rows,
+        tables.append(_table_view("证书有效期与用途", ["证书", "用途", "到期日", "状态", "证据"], certificate_rows,
                                   certificate_refs, [1.5, 1.7, 2.3, 0.7, 1.1]))
     tables.extend(object_tables)
     if registration_rows:
         tables.append(_table_view("管理登记与适用性", ["检查项", "原生状态", "已读记录", "证据"], registration_rows,
                                   [row[-1] for row in registration_rows], [1.5, 0.9, 3.2, 1.3]))
     if cleared_alerts:
-        tables.append(_table_view("已清除告警历史", ["对象", "原生级别", "生命周期", "原生说明", "证据"],
-                                  cleared_alerts, [row[-1] for row in cleared_alerts], [1.2, 0.8, 1.4, 2.5, 1.3]))
+        tables.append(_table_view("已清除告警历史", ["对象", "告警类型", "原生级别", "生命周期", "说明", "证据"],
+                                  cleared_alerts, [row[-1] for row in cleared_alerts], [1.2, 1.6, .7, .8, 2.4, .7]))
+    if module.get("native_alerts"):
+        tables.append(native_alert_table(module, refs))
     if catalogs:
         tables.append(_table_view("配置目录汇总", ["目录", "数量", "适用范围", "证据"], catalogs,
                                   [row[-1] for row in catalogs], [1.3, 0.6, 3.5, 1]))
@@ -952,8 +1099,7 @@ def _build_product_body(module: dict, engineering_rows: list[dict], refs: dict) 
                   f"本次取得 {len(checks)} 项原始检查记录；正文集中展示需复核事项、正常读取摘要及现有对象。原生等级不换算为P级。")
     body = {"conclusion": conclusion,
             "concerns": concerns, "normal_rows": normal, "empty_business": empty,
-            "empty_business_text": ("当前所选范围未部署或未登记：" + "、".join(re.sub(r"^[ABC]\d+\s*", "", item["title"]) for item in empty)
-                                    + f"。空对象不验证业务异常识别，完整来源见 {refs[(target, 'module', 0)]}。") if empty else "",
+            "empty_business_text": ("未部署：" + "、".join(dict.fromkeys(item["title"] for item in empty)) + "。") if empty else "",
             "tables": tables,
             "object_tables": object_tables, "configuration_catalogs": catalogs, "certificate_rows": certificate_rows,
             "limit_refs": [], "evidence_ids": _unique(used_refs), "check_evidence_ids": _unique(check_refs)}
@@ -968,25 +1114,12 @@ def _build_product_body(module: dict, engineering_rows: list[dict], refs: dict) 
     return body
 
 
-def _body_constraints(report: ReportData) -> list[dict]:
-    managed = list(report.product_modules)
-    if managed and all(module_scope(m) is not None for m in managed) and not has_legacy_sections(report):
-        return [{"id": "时点", "title": "判断限制", "text": "结果仅反映采集时点；缺失或读取失败的管理证据仍需补齐，资源样本不代表持续负载。"}]
-    return [
-        {"id": "范围", "title": "采集范围与缺失数据", "text": "仅覆盖所选目标、租户与实际取得的对象；缺字段、权限或接口问题均不视为正常，详细范围见工程证据。"},
-        {"id": "运行", "title": "配置与实际运行", "text": "读取配置和原生状态不能证明转发、拦截或业务访问已实际生效；没有额外发起流量、探测或切换。"},
-        {"id": "验收", "title": "功能验证层级", "text": "现场读取、离线样本及离线重放分别保留；现场读取不等于逐项真实业务验收，未验收能力不计入已验证通过。"},
-        {"id": "基线", "title": "业务基线", "text": "缺少客户业务基线时仅展示参数，不能统一判断资源阈值、超时、分配算法或冗余数量是否合理。"},
-        {"id": "证书", "title": "证书依据与用途", "text": "证书有效期沿用采集时证据；配置引用不等于实际 TLS 呈现，未独立验证证书链、签名或撤销状态。"},
-        {"id": "目录", "title": "配置目录与引用", "text": "未发现引用仅指本次采集完整的所选范围，不代表全局未使用；系统默认属性未确认时不按名称推断，配置参数不充当探测结果。"},
-    ]
-
-
 def product_report_view(report: ReportData) -> dict:
     """Build one display contract consumed unchanged by HTML, Word and PDF."""
+    from .customer_report import concrete_limits
     evidence = build_product_evidence(report)
     evidence_lookup = {(entry["target_id"], entry["kind"], entry["ordinal"]): entry["evidence_id"] for entry in evidence["record_index"]}
-    modules = _section_modules(report)
+    modules, projected_refs, represented = _cluster_projection(_section_modules(report), evidence_lookup)
     observations, conflicts = deduplicate_observations(modules)
     sections = []
     for module in modules:
@@ -1003,7 +1136,8 @@ def product_report_view(report: ReportData) -> dict:
             verification = str(check.get("verification") or "unverified")
             if check.get("status") == "normal" and verification not in VERIFIED_LEVELS:
                 limits.append("读取值为正常；该能力尚未完成逐项现场验收，不计入已验证通过。")
-            values = deepcopy(check.get("values"))
+            from vstacklens.products.customer_values import customer_product_values
+            values = customer_product_values(deepcopy(check.get("values")))
             if isinstance(values, dict) and values.get("native_alerts") == module.get("native_alerts"):
                 values.pop("native_alerts", None)
             rows.append({
@@ -1018,33 +1152,37 @@ def product_report_view(report: ReportData) -> dict:
                 "native_severity": str(check.get("native_severity") or ""),
                 "verification": VERIFY_NAMES.get(verification, verification),
                 "completeness": EXECUTION_NAMES.get(check.get("completeness"), str(check.get("completeness") or "未记录")),
-                "limits": "；".join(_unique(limits)) or "未提供额外限制",
+                "limits": "；".join(_unique(limits)),
                 "recommendation": str(check.get("recommendation") or "按采集来源与设备页面核对；数据不足时补充证据。"),
                 "impact": str(check.get("confirmed_impact") or check.get("impact") or "未确认业务影响"),
                 "evidence_count": len(check["evidence_records"]),
             })
             rows[-1]["details"] = _check_details(rows[-1])
         native = []
+        alarm_grades = saved_alarm_grades(module)
         alert_sources = _unique([s for c in module.get("checks") or []
                                  if c.get("check_id") in {"nsx.alarms", "AVI-A4"}
                                  for s in c.get("sources") or []])
         alert_origin = "；".join(f"{s.get('method', 'GET')} {s.get('path', '')}（采集 {s.get('collected_at', '未采集')}）" for s in alert_sources) or "来源未记录"
         for alert in module.get("native_alerts") or []:
+            if alarm_grades is None:
+                severity = str(alert.get("severity") or alert.get("level") or alert.get("native_severity") or "未采集")
+            else:
+                severity = (alarm_grades.get(alarm_identity(alert), "未定级")
+                            if alarm_lifecycle_of(module["product"], alert) == "active" else "未定级")
             native.append({"object": str(alert.get("object_name") or alert.get("obj_name") or alert.get("node") or alert.get("node_id") or alert.get("entity_name") or alert.get("id") or "未记录对象"),
-                           "severity": str(alert.get("severity") or alert.get("level") or alert.get("native_severity") or "未采集"),
+                           "severity": severity,
                            "status": str(alert.get("status") or alert.get("state") or "未采集"),
                            "time": "设备原始发生时间：" + str(alert.get("last_reported_time") or alert.get("last_occurrence_time") or alert.get("timestamp") or alert.get("time") or "未采集") + "\n" + alert_origin,
                            "description": str(alert.get("description") or alert.get("summary") or alert.get("message") or alert.get("reason") or "未采集"),
                            "recommendation": str(alert.get("recommendation") or alert.get("recommended_action_description") or alert.get("recommended_action") or "原生建议未采集")})
-        security = module.get("transport_security") or {}
-        if security.get("mode") == "explicit_lab_unverified" or security.get("allow_untrusted_lab"):
-            security_text = "本次未验证对端身份（明确授权的实验自签名连接）"
-        elif security.get("peer_identity_verified") is True or security.get("identity_verified") is True:
-            security_text = "TLS 证书及主机身份已验证"
-        else:
-            security_text = "未完成连接身份验证；不能确认对端身份。"
-        body = _build_product_body(module, rows, evidence_lookup)
-        body["limit_refs"] = [item["id"] for item in _body_constraints(report)]
+        body = _build_product_body(module, rows, projected_refs)
+        aliases = represented[str(module["target_id"])]
+        if len(aliases) > 1:
+            originals = [entry for entry in evidence["record_index"] if entry["target_id"] in aliases]
+            body["check_evidence_ids"] = [entry["evidence_id"] for entry in originals if entry["kind"] == "check"]
+            body["evidence_ids"] = _unique([*body["evidence_ids"], *(entry["evidence_id"] for entry in originals)])
+        body["limit_refs"] = []
         sections.append({"product": str(module.get("product")), "product_name": PRODUCT_NAMES.get(module.get("product"), str(module.get("product"))),
                          "target_id": str(module.get("target_id") or ""), "name": str(module.get("target_name") or "未命名目标"),
                          "address": str(module.get("target_address") or "未记录"), "version": str(module.get("version") or "未采集"),
@@ -1052,43 +1190,48 @@ def product_report_view(report: ReportData) -> dict:
                          "collection": EXECUTION_NAMES.get(module.get("collection_state"), str(module.get("collection_state") or "未记录")),
                          "analysis": EXECUTION_NAMES.get(module.get("analysis_state"), str(module.get("analysis_state") or "未记录")),
                          "delivery": ("报告编排时纳入本报告；最终格式交付状态见报告中心" if module.get("delivery_state") == "pending"
-                                      else EXECUTION_NAMES.get(module.get("delivery_state"), str(module.get("delivery_state") or "未记录"))), "security": security_text,
-                         "limits": [*[str(x) for x in module.get("limitations") or []],
-                                    *(["本目标与其他目标的相同事实已在首次出现位置展示，原记录及来源保留。"] if elsewhere else [])],
+                                      else EXECUTION_NAMES.get(module.get("delivery_state"), str(module.get("delivery_state") or "未记录"))),
+                         "limits": [*concrete_limits(module.get("limitations")),
+                                    *(["同一设备重复登记时，检查结果集中显示，详细资料保留各次记录。"] if elsewhere else [])],
                          "checks": rows, "native_alerts": native,
                          "body": body,
                          "inventory": _inventory_rows(module.get("inventory")),
                          "errors": [_plain(x) for x in module.get("errors") or []]})
     summary = report.integration_summary or {}
+    all_targets = _cluster_projection(report.product_modules)[0]
     targets = [{"product": m.get("product", ""), "product_name": PRODUCT_NAMES.get(m.get("product"), str(m.get("product"))),
                 "target_id": str(m.get("target_id") or ""), "name": str(m.get("target_name") or "未命名目标"),
                 "address": str(m.get("target_address") or "未记录"),
                 "collection": EXECUTION_NAMES.get(m.get("collection_state"), str(m.get("collection_state") or "未记录")),
                 "analysis": EXECUTION_NAMES.get(m.get("analysis_state"), str(m.get("analysis_state") or "未记录")),
-                "delivery": "格式交付以报告中心最终记录为准",
-                "limits": "检查范围以本节适用性说明及工程证据为准。"}
-               for m in report.product_modules or []]
+                "delivery": "", "limits": ""}
+               for m in all_targets]
+    from .customer_report import target_presentation
+    for target, module in zip(targets, all_targets):
+        target['execution'], target['limits'] = target_presentation(module)
+    site = _display_site(report.customer_info.site_name)
     result = {"title": report.report_info.report_title, "run_id": report.report_info.run_id,
-            "customer": report.customer_info.customer_name, "site": report.customer_info.site_name,
+            "customer": _display_customer(report.customer_info.customer_name), "site": site,
             "generated_at": report.report_info.generated_at,
             "has_vcenter": has_legacy_sections(report),
             "scope": "、".join(PRODUCT_NAMES.get(x, x) for x in report.selected_products),
             "targets": targets, "navigation": [f"{t['product_name']} 专项 {t['name']}" for t in targets],
             "sections": sections, "conflicts": conflicts,
-            "summary": f"产品检查记录 {len(observations)} 条；已验证通过 {summary.get('verified_pass', 0)} 条。原生告警保留原等级。",
-            "constraints": _body_constraints(report),
+            "summary": f"产品检查记录 {len(observations)} 条；已验证通过 {summary.get('verified_pass', 0)} 条。",
+            "constraints": [],
             "evidence_filename": f"{PRODUCT_EVIDENCE_BASENAME}-{hashlib.sha256(_canonical_bytes(evidence)).hexdigest()[:12]}.json",
             "evidence_index": deepcopy(evidence["record_index"]),
-            "limitations": ["完整配置、内部标识、原始状态、取数来源与精确采集时间保存在工程附件；正文 E 编号可逐条回查。",
-                            *([str(summary["score_scope"]["note"])] if summary.get("score_scope", {}).get("note") else [])],
-            "deduplication": "只合并具有明确对象身份、相同事实、采集时间和口径的重复展示；原记录保留，差异不合并。"}
+            "limitations": [], "deduplication": ""}
     management = [module_scope(m) for m in modules]
     if management and all(management) and not has_legacy_sections(report):
         result["scope"] = "、".join(_unique([s.label for s in management]))
-        result["summary"] = f"管理检查 {len(observations)} 项；需复核事项与具体对象见下表。"
+        result["summary"] = f"检查记录 {len(observations)} 条，详情见各产品专项。"
         result["deduplication"] = ""
         result["limitations"] = []
     result["coverage"] = validate_product_coverage(report, result, evidence)
+    from .customer_report import enrich_product_view, target_table
+    result = enrich_product_view(report, result, projected_refs, modules=modules)
+    result['target_table'] = target_table(result['targets'])
     return result
 
 
@@ -1108,3 +1251,8 @@ def ensure_report_has_valid_data(report: ReportData) -> None:
     integrated = bool(report.product_modules or report.integration_summary or report.selected_products != ["vcenter"])
     if integrated and not report.integration_summary.get("valid_observations") and not report.integration_summary.get("legacy_present"):
         raise NoValidInspectionData("所选模块均未取得有效检查数据，禁止生成健康报告。")
+
+
+def _display_customer(value):
+    value = str(value or '').strip()
+    return '' if value in {'未指定客户', '默认客户', 'Default Customer'} else value

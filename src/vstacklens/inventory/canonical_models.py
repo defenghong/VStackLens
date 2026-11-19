@@ -19,3 +19,4 @@ class CanonicalInventory(BaseModel):
 
     def by_type(self, object_type: str) -> list[CanonicalObject]:
         return [obj for obj in self.objects if obj.object_type == object_type]
+

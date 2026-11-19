@@ -27,6 +27,10 @@ class DeepDatasetWriter:
         self._write_json(root / "manifest.json", dataset.manifest.model_dump(mode="json"))
         self._write_json(root / "capability.json", dataset.capability.model_dump(mode="json"))
         self._write_ndjson(root / "collection_log.ndjson", dataset.collection_log)
+        if dataset.raw_events:
+            self._write_ndjson(root / "events" / "raw_event.ndjson", dataset.raw_events)
+        if dataset.event_analysis_inputs:
+            self._write_ndjson(root / "events" / "analysis_input.ndjson", dataset.event_analysis_inputs)
 
         grouped: dict[str, list[dict[str, Any]]] = {}
         for record in dataset.records:
@@ -46,12 +50,18 @@ class DeepDatasetWriter:
             self._write_ndjson(root / folder / f"{kind}.ndjson", records)
 
         historical_metrics: dict[str, list[dict[str, Any]]] = {}
+        normalized_records: dict[str, list[dict[str, Any]]] = {}
         for record in supplemental_records or []:
+            if record.metadata.get("analysis_normalized"):
+                normalized_records.setdefault(record.kind, []).append(record.model_dump(mode="json"))
+                continue
             metric_id = str(record.metadata.get("metric_id") or record.selector.get("counter") or "unknown")
             historical_metrics.setdefault(metric_id, []).append(record.model_dump(mode="json"))
         for metric_id, records in historical_metrics.items():
             safe_metric_id = "".join(char if char.isalnum() or char in "._-" else "_" for char in metric_id)
             self._write_ndjson(root / "history" / "metrics" / f"{safe_metric_id}.ndjson", records)
+        for kind, rows in normalized_records.items():
+            self._write_ndjson(root / "derived" / f"{kind}.ndjson", rows)
 
         files = {}
         for path in sorted(root.rglob("*")):
@@ -70,7 +80,9 @@ class DeepDatasetWriter:
     @staticmethod
     def _write_ndjson(path: Path, rows: list[dict[str, Any]]) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows), encoding="utf-8")
+        with path.open("w", encoding="utf-8") as handle:
+            for row in rows:
+                handle.write(json.dumps(row, ensure_ascii=False) + "\n")
 
     @staticmethod
     def _sha256(path: Path) -> str:

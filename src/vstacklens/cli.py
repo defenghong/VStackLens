@@ -4,6 +4,7 @@ import argparse
 import getpass
 import json
 from pathlib import Path
+from vstacklens.collection import tls_policy
 
 from vstacklens.application.inspection_runner import InspectionRunner, MockRunRequest, VCenterRunRequest
 from vstacklens.collection.capability_probe import PyVmomiCapabilityProbe, write_probe_html, write_probe_json
@@ -71,9 +72,9 @@ def cmd_run_mock(args: argparse.Namespace) -> None:
         print(f"Word report: {result.docx_path}")
     elif result.docx_error:
         print(result.docx_error)
-    if result.pdf_path:
+    if getattr(result, 'pdf_path', None):
         print(f"PDF report: {result.pdf_path}")
-    elif result.pdf_error:
+    elif getattr(result, 'pdf_error', None):
         print(result.pdf_error)
 
 
@@ -111,9 +112,12 @@ def cmd_run_vcenter(args: argparse.Namespace) -> None:
             username=args.username,
             password=password,
             port=args.port,
-            ssl_no_verify=args.ssl_no_verify,
+            ssl_no_verify=not tls_policy.verify_peer_certificate(),
         )
     )
+    if result.connection_failed:
+        print(f"Connection failed. Diagnostic report: {result.report_path}")
+        raise SystemExit(1)
     print(f"Run completed. Report package: {result.report_path}")
     if result.docx_path:
         print(f"Word report: {result.docx_path}")
@@ -132,7 +136,7 @@ def cmd_probe_vcenter_capabilities(args: argparse.Namespace) -> None:
     json_out = Path(getattr(args, "json_out", None) or "data/probe-capabilities.json")
     html_out_arg = getattr(args, "html_out", None)
     html_out = Path(html_out_arg) if html_out_arg else None
-    probe = PyVmomiCapabilityProbe(args.vcenter, args.username, password, args.port, not args.ssl_no_verify)
+    probe = PyVmomiCapabilityProbe(args.vcenter, args.username, password, args.port, tls_policy.verify_peer_certificate())
     report = probe.run()
     write_probe_json(report, json_out)
     if html_out:
@@ -218,7 +222,7 @@ def cmd_run_upgrade_compat(args: argparse.Namespace) -> None:
     cfg = UpgradeCompatConfig(
         collection_mode=mode, target_release=args.target_release, vsan_check_mode=args.vsan_check,
         customer_name=args.customer_name or "", report_title=args.report_title or "", report_dir=Path(args.report_dir), db_path=Path(args.db),
-        vcenter_host=args.vcenter or "", username=args.username or "", password=password, ssl_verify=not args.ssl_no_verify,
+        vcenter_host=args.vcenter or "", username=args.username or "", password=password, ssl_verify=tls_policy.verify_peer_certificate(),
         bundle_path=Path(args.support_bundle) if args.support_bundle else "",
     )
     service = UpgradeCompatService()
@@ -231,6 +235,17 @@ def cmd_run_upgrade_compat(args: argparse.Namespace) -> None:
         return
     print(f"兼容性检查完成：{result.run_id}")
     print(f"HTML 报告：{result.html_path}")
+    if result.pdf_path:
+        print(f'PDF 报告：{result.pdf_path}')
+    elif result.pdf_error:
+        print('PDF 未生成：' + result.pdf_error)
+
+
+def _print_deep_pdf(result) -> None:
+    if getattr(result, 'pdf_path', None):
+        print(f'PDF 报告：{result.pdf_path}')
+    elif getattr(result, 'pdf_error', None):
+        print('PDF 未生成：' + result.pdf_error)
 
 
 def cmd_run_deep_dataset(args: argparse.Namespace) -> None:
@@ -243,20 +258,18 @@ def cmd_run_deep_dataset(args: argparse.Namespace) -> None:
     result = DeepInspectionService().analyze_dataset(
         Path(args.dataset),
         Path(args.report_dir),
-        docx_out=Path(args.docx_out) if args.docx_out else None,
         model_config=model_config,
         model_enabled=bool(getattr(args, "enable_model_assist", False)),
         model_unavailable_reason=model_state,
     )
     print(f"Deep analysis completed. HTML report: {result.html_path}")
+    _print_deep_pdf(result)
     print(f"Deep diagnostic record: {result.diagnostic_path}")
     print(f"Model analysis: {getattr(result, 'model_analysis_status', 'unavailable')}")
     if getattr(result, "offline_evidence_zip", None):
         print(f"Local evidence ZIP: {result.offline_evidence_zip}")
     elif getattr(result, "offline_evidence_package_status", "") == "failed":
         print("Local evidence ZIP: failed; see Deep diagnostic record for the sanitized failure type.")
-    if result.docx_path:
-        print(f"Word report: {result.docx_path}")
 
 
 def cmd_run_deep_replay(args: argparse.Namespace) -> None:
@@ -267,7 +280,6 @@ def cmd_run_deep_replay(args: argparse.Namespace) -> None:
     results = DeepInspectionService().replay_datasets(
         [Path(item) for item in args.dataset],
         Path(args.report_dir),
-        docx_out=Path(args.docx_out) if args.docx_out else None,
         model_config=model_config,
         model_enabled=bool(getattr(args, "enable_model_assist", False)),
         model_unavailable_reason=model_state,
@@ -276,12 +288,11 @@ def cmd_run_deep_replay(args: argparse.Namespace) -> None:
         raise SystemExit("至少需要一个 Dataset")
     print(f"Deep replay completed: {len(results)} datasets")
     print(f"Latest HTML report: {results[-1].html_path}")
+    _print_deep_pdf(results[-1])
     print(f"History database: {Path(args.report_dir) / 'deep-history.db'}")
     trend_log = next((item for item in results[-1].analysis.diagnostic.collection_log if item.get("action") == "history.trend"), None)
     if trend_log:
         print(f"Trend readiness: {json.dumps(trend_log.get('windows', {}), ensure_ascii=False)}")
-    if results[-1].docx_path:
-        print(f"Latest Word report: {results[-1].docx_path}")
     print(f"Model analysis: {getattr(results[-1], 'model_analysis_status', 'unavailable')}")
     if getattr(results[-1], "offline_evidence_zip", None):
         print(f"Local evidence ZIP: {results[-1].offline_evidence_zip}")
@@ -299,7 +310,6 @@ def cmd_run_deep_vcenter(args: argparse.Namespace) -> None:
     result = DeepInspectionService().collect_and_analyze_vcenter(
         Path(args.connection_workbook),
         Path(args.report_dir),
-        docx_out=Path(args.docx_out) if args.docx_out else None,
         policy=DeepCollectionPolicy(budget_seconds=args.resource_budget_seconds, resource_memory_limit_mb=args.resource_memory_limit_mb, resource_cpu_limit_percent=args.resource_cpu_limit_percent, correlation_window_seconds=args.correlation_window_seconds, event_history_days=args.event_history_days, max_log_total_bytes=args.max_log_total_mib * 1024 * 1024, max_log_primary_bytes=args.max_log_primary_mib * 1024 * 1024, max_log_fallback_bytes=args.max_log_fallback_mib * 1024 * 1024, log_collection_days=getattr(args, "log_days", None)),
         model_config=model_config,
         model_enabled=bool(getattr(args, "enable_model_assist", False)),
@@ -320,9 +330,8 @@ def cmd_run_deep_vcenter(args: argparse.Namespace) -> None:
     else:
         print(f"Deep vCenter read-only session completed. HTML report: {result.html_path}")
     print(f"Deep Dataset JSON: {result.report_dir.parent / (result.report_dir.name + '.dataset.json')}")
+    _print_deep_pdf(result)
     print(f"Deep diagnostic record: {result.diagnostic_path}")
-    if result.docx_path:
-        print(f"Word report: {result.docx_path}")
     print(f"Model analysis: {getattr(result, 'model_analysis_status', 'unavailable')}")
     if getattr(result, "offline_evidence_zip", None):
         print(f"Local evidence ZIP: {result.offline_evidence_zip}")
@@ -355,9 +364,9 @@ def build_parser() -> argparse.ArgumentParser:
     run_mock.add_argument("--site-name")
     run_mock.add_argument("--previous-run-id")
     run_mock.add_argument("--out")
-    run_mock.add_argument("--html-out")
-    run_mock.add_argument("--docx-out")
-    run_mock.add_argument("--pdf-out")
+    run_mock.add_argument("--html-out", help="兼容旧导出开关；新巡检按规范名写入 --report-dir，回显实际路径")
+    run_mock.add_argument("--docx-out", help="启用Word导出；新巡检按规范名写入 --report-dir，回显实际路径")
+    run_mock.add_argument("--pdf-out", help="启用PDF导出；新巡检按规范名写入 --report-dir，回显实际路径")
     run_mock.set_defaults(func=cmd_run_mock)
 
     run_vcenter = sub.add_parser("run-vcenter")
@@ -367,7 +376,7 @@ def build_parser() -> argparse.ArgumentParser:
     run_vcenter.add_argument("--password")
     run_vcenter.add_argument("--password-prompt", action="store_true")
     run_vcenter.add_argument("--port", type=int, default=443)
-    run_vcenter.add_argument("--ssl-no-verify", action="store_true")
+    run_vcenter.add_argument("--ssl-no-verify", action="store_true", help="已默认不校验证书（兼容旧命令）")
     run_vcenter.add_argument("--rulepack")
     run_vcenter.add_argument("--report-dir", default="out\\report-package")
     run_vcenter.add_argument("--zip-report", action="store_true")
@@ -377,9 +386,9 @@ def build_parser() -> argparse.ArgumentParser:
     run_vcenter.add_argument("--compare-latest", action="store_true")
     run_vcenter.add_argument("--previous-run-id")
     run_vcenter.add_argument("--out")
-    run_vcenter.add_argument("--html-out")
-    run_vcenter.add_argument("--docx-out")
-    run_vcenter.add_argument("--pdf-out")
+    run_vcenter.add_argument("--html-out", help="兼容旧导出开关；新巡检按规范名写入 --report-dir，回显实际路径")
+    run_vcenter.add_argument("--docx-out", help="启用Word导出；新巡检按规范名写入 --report-dir，回显实际路径")
+    run_vcenter.add_argument("--pdf-out", help="启用PDF导出；新巡检按规范名写入 --report-dir，回显实际路径")
     run_vcenter.add_argument("--probe-only", action="store_true")
     run_vcenter.add_argument("--json-out")
     run_vcenter.set_defaults(func=cmd_run_vcenter)
@@ -416,7 +425,7 @@ def build_parser() -> argparse.ArgumentParser:
     probe_vcenter.add_argument("--password")
     probe_vcenter.add_argument("--password-prompt", action="store_true")
     probe_vcenter.add_argument("--port", type=int, default=443)
-    probe_vcenter.add_argument("--ssl-no-verify", action="store_true")
+    probe_vcenter.add_argument("--ssl-no-verify", action="store_true", help="已默认不校验证书（兼容旧命令）")
     probe_vcenter.add_argument("--json-out", default="data/probe-capabilities.json")
     probe_vcenter.add_argument("--html-out")
     probe_vcenter.set_defaults(func=cmd_probe_vcenter_capabilities)
@@ -444,27 +453,24 @@ def build_parser() -> argparse.ArgumentParser:
     source_group.add_argument("--support-bundle", help="VMware support bundle，适用于离线采集")
     upgrade.add_argument("--username", help="直连 vCenter 时的用户名")
     upgrade.add_argument("--password-prompt", action="store_true", help="交互提示 vCenter 密码，不接收命令行明文密码")
-    upgrade.add_argument("--ssl-no-verify", action="store_true", help="直连时忽略自签名证书")
+    upgrade.add_argument("--ssl-no-verify", action="store_true", help="已默认不校验证书（兼容旧命令）")
     upgrade.set_defaults(func=cmd_run_upgrade_compat)
 
     deep = sub.add_parser("run-deep-dataset", help="对 Deep Dataset 或 fixture 执行只读分析并生成客户报告。")
     deep.add_argument("--dataset", required=True, help="Deep Dataset JSON 或 fixture 文件")
     deep.add_argument("--report-dir", default="out\\deep-report")
-    deep.add_argument("--docx-out")
     _add_deep_model_options(deep)
     deep.set_defaults(func=cmd_run_deep_dataset)
 
     deep_replay = sub.add_parser("run-deep-replay", help="按 Dataset manifest 时间顺序重放多个 Deep Dataset 并更新历史趋势。")
     deep_replay.add_argument("--dataset", action="append", required=True, help="Dataset JSON；可重复传入多个文件")
     deep_replay.add_argument("--report-dir", default="out\\deep-replay")
-    deep_replay.add_argument("--docx-out")
     _add_deep_model_options(deep_replay)
     deep_replay.set_defaults(func=cmd_run_deep_replay)
 
     deep_vcenter = sub.add_parser("run-deep-vcenter", help="对真实 vCenter 执行只读 Deep Core 采集并生成报告。")
     deep_vcenter.add_argument("--connection-workbook", required=True, help="包含主 vCenter 连接行及主机日志凭据的工作簿")
     deep_vcenter.add_argument("--report-dir", default="out\\deep-vcenter-report")
-    deep_vcenter.add_argument("--docx-out")
     deep_vcenter.add_argument("--resource-budget-seconds", type=int, default=1800)
     deep_vcenter.add_argument("--resource-memory-limit-mb", type=int, default=512)
     deep_vcenter.add_argument("--resource-cpu-limit-percent", type=float, default=90.0, help="当本机进程 CPU 占整机逻辑 CPU 百分比达到该值时暂停可选采集")

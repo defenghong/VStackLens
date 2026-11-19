@@ -1,11 +1,14 @@
 from __future__ import annotations
+from vstacklens.desktop.field_scope import database_view
 
 import hashlib
 import json
 import sys
+from copy import copy
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+from vstacklens.collection import tls_policy
 
 from vstacklens.application import (
     AuthService,
@@ -58,10 +61,12 @@ from vstacklens.desktop.layout3a2 import Layout3a2Mixin
 from vstacklens.desktop.layout3a2b import Layout3a2bMixin, material_date
 from vstacklens.desktop.environment_archive import EnvironmentArchiveMixin
 from vstacklens.desktop.product_inspection import ProductInspectionMixin
+from vstacklens.desktop.inspection_progress_view import progress_view
 from vstacklens.desktop.batch_inspection import BatchInspectionMixin
 from vstacklens.desktop.scheduled_inspection import ScheduledInspectionMixin
 from vstacklens.desktop.tray_runtime import TrayRuntimeMixin
 from vstacklens.desktop.presentation import local_time, ui_text
+from vstacklens.reports.customer_names import hide_rule_ids
 from vstacklens.desktop.modules import ModuleDescriptor, inspection_capabilities, primary_modules
 from vstacklens.desktop.theme import COLORS, apply_application_theme, current_stylesheet, TYPOGRAPHY, SIZES
 from vstacklens.desktop.topology import ProductLogo
@@ -103,6 +108,10 @@ try:
         QVBoxLayout,
         QWidget,
     )
+    from vstacklens.desktop.data_refresh import (
+        DesktopRefreshRequest, DesktopRefreshResult, DesktopRefreshWorker, DesktopReportScanWorker,
+        DesktopCaliberCacheWorker, database_signature,
+    )
 except ImportError as exc:  # pragma: no cover - exercised only when launching the desktop UI.
     raise SystemExit("PySide6 未安装。请先安装 PySide6 后再启动桌面客户端。") from exc
 
@@ -120,7 +129,7 @@ def friendly_error_message(error: str) -> str:
     lower = (error or "").lower()
     if "database is locked" in lower or "database table is locked" in lower or "database schema is locked" in lower:
         return FRIENDLY_DB_LOCK_ERROR
-    return error
+    return hide_rule_ids(error)
 
 
 def password_visibility_icon(*, visible: bool) -> QIcon:
@@ -160,7 +169,7 @@ def configure_chinese_font(app: QApplication) -> str | None:
             continue
         families = QFontDatabase.applicationFontFamilies(font_id)
         if families:
-            family = families[0]
+            family = "Microsoft YaHei UI" if "Microsoft YaHei UI" in families else families[0]
             bold_path = font_path.with_name("msyhbd.ttc")
             if font_path.name.lower() == "msyh.ttc" and bold_path.exists():
                 bold_id = QFontDatabase.addApplicationFont(str(bold_path))
@@ -180,6 +189,7 @@ class LoginWindow(QDialog):
         self.auth_service = auth_service or AuthService()
         self.authenticated = False
         self.logged_in_username = ""
+        self._startup_callback = None
         self.setWindowTitle("VStackLens · 虚拟化巡检工作台")
         self.setWindowIcon(QIcon(str(app_icon_path())))
         self.resize(480, 560)
@@ -319,7 +329,26 @@ class LoginWindow(QDialog):
         self.auth_service.save_saved_username(username if self.remember_username.isChecked() else "")
         self.logged_in_username = username.strip()
         self.authenticated = True
+        if self._startup_callback is not None:
+            self.password_input.clear()
+            self.login_button.setText("正在进入…")
+            for control in (self.login_button, self.username_input, self.password_input, self.remember_username):
+                control.setEnabled(False)
+            QTimer.singleShot(0, self._startup_callback)
+            return
         self.accept()
+
+    def set_startup_callback(self, callback) -> None:
+        """Leave the login visible until the actual main window is shown."""
+        self._startup_callback = callback
+
+    def startup_failed(self) -> None:
+        self.authenticated = False
+        self.login_button.setText("登录")
+        for control in (self.login_button, self.username_input, self.password_input, self.remember_username):
+            control.setEnabled(True)
+        self.error_label.setText("主窗口启动失败，请查看运行日志后重试。")
+        self.error_label.show()
 
 
 class DefaultPasswordWarningDialog(QDialog):
@@ -395,18 +424,41 @@ class LogAnalysisWorker(QThread):
     progress = Signal(object)
     completed = Signal(object)
     failed = Signal(str)
+    cancelled = Signal()
 
-    def __init__(self, service: InspectionService, config: LogAnalysisConfig) -> None:
+    def __init__(self, service, config):
         super().__init__()
-        self.service = service
-        self.config = config
+        self.service, self.config = service, config
 
-    def run(self) -> None:
+    def request_cancel(self):
+        self.requestInterruption()
+
+    def run(self):
+        import inspect
+        from copy import copy
         try:
-            self.completed.emit(self.service.run_log_analysis(self.config, progress_callback=self.progress.emit))
-        except Exception as exc:  # noqa: BLE001 - surface all service errors to desktop users.
-            LOGGER.exception("Desktop log analysis worker failed")
-            self.failed.emit(str(exc))
+            service = self.service
+            options = dict(progress_callback=self.progress.emit)
+            if 'cancel_requested' in inspect.signature(service.run_log_analysis).parameters:
+                options['cancel_requested'] = self.isInterruptionRequested
+            elif hasattr(service, 'log_analysis_service'):
+                engine = service.log_analysis_service
+                if 'cancel_requested' in inspect.signature(engine.run).parameters:
+                    # Keep the existing facade, without changing the shared service.
+                    service = copy(service)
+                    service.log_analysis_service = copy(engine)
+                    service.log_analysis_service.run = lambda config, progress_callback=None: engine.run(
+                        config, progress_callback=progress_callback,
+                        cancel_requested=self.isInterruptionRequested)
+            self.completed.emit(service.run_log_analysis(self.config, **options))
+        except Exception as exc:
+            from vstacklens.application import log_analysis_service as module
+            cancelled_type = getattr(module, 'LogAnalysisCancelled', None)
+            if cancelled_type is not None and isinstance(exc, cancelled_type):
+                self.cancelled.emit()
+            else:
+                LOGGER.exception("Desktop log analysis worker failed")
+                self.failed.emit(str(exc))
 
 
 class UpgradeCompatWorker(QThread):
@@ -488,16 +540,135 @@ class CloudConnectionTestWorker(QThread):
             self.completed.emit(type("CloudTestFailure", (), {"ok": False, "fallback_reason": sanitize_cloud_error(exc, self.config.api_key), "elapsed_ms": 0})())
 
 
-class MainWindow(ProductInspectionMixin, TrayRuntimeMixin, ScheduledInspectionMixin, BatchInspectionMixin, EnvironmentArchiveMixin, Layout3a2bMixin, Layout3a2Mixin, Layout3aMixin, QMainWindow):
-    def __init__(self, service: InspectionService | None = None, auth_service: AuthService | None = None, current_username: str | None = None) -> None:
+class ConnectionTestWorker(QThread):
+    """Connect and authenticate once, without creating a run or saving config."""
+    completed = Signal(object)
+
+    def __init__(self, host: str, port: int, username: str, password: str, parent=None):
+        super().__init__(parent)
+        self.host, self.port = host, port
+        self._username, self._password = username, password
+
+    def request_cancel(self) -> None:
+        # An SDK call already in progress must finish or time out safely.
+        self.requestInterruption()
+
+    def run(self) -> None:
+        from vstacklens.application.connection_probe import (classify_connection_failure,
+            log_connection_failure, redact_diagnostic_credentials, socket_probe)
+        from vstacklens.collection.pyvmomi_collector import PyVmomiCollector
+        password = self._password
+        try:
+            collector = PyVmomiCollector(self.host, self._username, password, self.port,
+                                        ssl_verify=tls_policy.verify_peer_certificate())
+            collector.precheck()
+            result = {'ok': True, 'message': '连接和登录成功。'}
+        except Exception as exc:  # noqa: BLE001 - show sanitized connection diagnosis.
+            diagnostic = classify_connection_failure(exc, self.host, self.port, secrets=(password,))
+            port = socket_probe(self.host, self.port)
+            diagnostic['port_probe'] = {key: redact_diagnostic_credentials(value, password)
+                                        for key, value in port.as_dict().items()}
+            log_connection_failure(diagnostic)
+            result = {'ok': False, 'diagnostic': diagnostic}
+        finally:
+            self._username = ''
+            self._password = ''
+            password = ''
+        if not self.isInterruptionRequested():
+            self.completed.emit(result)
+
+
+class UpgradeDataStatusWorker(QThread):
+    """Check the local compatibility database without blocking the GUI."""
+
+    completed = Signal(object, object)
+    failed = Signal(str)
+
+    def __init__(self, service: InspectionService, primary: Path, compat: Path, parent=None):
+        super().__init__(parent)
+        self.service = service
+        self.primary = primary
+        self.compat = compat
+
+    def run(self) -> None:
+        try:
+            state = self.service.upgrade_compat_data_status(self.compat, seed_database_path=self.primary)
+            releases = self.service.supported_upgrade_releases(self.compat)
+            self.completed.emit(state, releases)
+        except Exception as exc:  # Local HCL errors must not take down the shell.
+            self.failed.emit(str(exc))
+
+
+from vstacklens.desktop.workbench import WorkbenchMixin
+
+from vstacklens.desktop.november_lists import NovemberListMixin
+
+from vstacklens.desktop.november_special import NovemberSpecialMixin
+
+from vstacklens.desktop.november_inspection import NovemberInspectionMixin
+
+from vstacklens.desktop.november_history import NovemberHistoryMixin
+
+from vstacklens.desktop.november_deep import NovemberDeepMixin
+
+# Only these controls belonged to the previous home. Direct consumers can still
+# request one of them. Normal layout and refresh use the visible HomePage.
+_LEGACY_HOME_CONTROLS = frozenset({
+    "asset_captions", "asset_groups", "asset_values", "certificate_fold", "certificate_summary_card",
+    "conclusion_card", "conclusion_strip", "dashboard_all_risks", "dashboard_assets",
+    "dashboard_certificate_detail", "dashboard_certificate_list", "dashboard_certificate_summary",
+    "dashboard_certificate_toggle", "dashboard_empty_task_status", "dashboard_health_badge",
+    "dashboard_health_value", "dashboard_issues", "dashboard_issues_card", "dashboard_issues_empty",
+    "dashboard_metric_row", "dashboard_non_reported", "dashboard_problem_total", "dashboard_recent_card",
+    "dashboard_reports_empty", "dashboard_reports_table", "dashboard_scope_label", "dashboard_stack",
+    "dashboard_standard_report", "dashboard_summary_divider", "dashboard_task_hint", "dashboard_task_row",
+    "dashboard_task_state", "risk_metric_labels", "standard_task_icon", "trend_card", "trend_chart",
+    "trend_fold", "trend_text",
+})
+
+
+class MainWindow(NovemberDeepMixin, NovemberHistoryMixin, NovemberInspectionMixin, NovemberSpecialMixin, NovemberListMixin, WorkbenchMixin, ProductInspectionMixin, TrayRuntimeMixin, ScheduledInspectionMixin, BatchInspectionMixin, EnvironmentArchiveMixin, Layout3a2bMixin, Layout3a2Mixin, Layout3aMixin, QMainWindow):
+    def __getattr__(self, name):
+        # Some integrations and older tests access page controls directly.
+        # Resolve those accesses through the same page-construction entry point.
+        state = object.__getattribute__(self, '__dict__')
+        if not state.get('_building_initial_pages', True):
+            if name in _LEGACY_HOME_CONTROLS and not state.get("_building_legacy_home", False):
+                self._ensure_legacy_dashboard()
+                return super().__getattribute__(name)
+            module = ('log_analysis' if name.startswith('log_') or name.startswith('open_log_') else
+                      'upgrade_compat' if name.startswith('upgrade_') else
+                      'license' if name.startswith('about_') else None)
+            if module and module in state.get('_lazy_page_factories', {}):
+                self._ensure_page(module)
+                return super().__getattribute__(name)
+        raise AttributeError(name)
+
+    def __init__(
+        self,
+        service: InspectionService | None = None,
+        auth_service: AuthService | None = None,
+        current_username: str | None = None,
+    ) -> None:
         super().__init__()
+        self._building_initial_pages = True
+        self._resize_layout_timer = QTimer(self)
+        self._resize_layout_timer.setSingleShot(True)
+        self._resize_layout_timer.timeout.connect(self._apply_resize_layout)
         self.service = service or InspectionService()
         self.auth_service = auth_service or AuthService()
         self.current_username = current_username or AuthService.DEFAULT_USERNAME
         self.worker: InspectionWorker | None = None
+        self._connection_test_worker: ConnectionTestWorker | None = None
+        self._connection_test_received = False
+        self._last_connection_diagnostic = ''
         self.log_worker: LogAnalysisWorker | None = None
         self.upgrade_worker: UpgradeCompatWorker | None = None
         self.upgrade_hcl_import_worker: UpgradeHclImportWorker | None = None
+        self._upgrade_status_worker: UpgradeDataStatusWorker | None = None
+        self._upgrade_status_pending = False
+        self._upgrade_status_started = False
+        self._upgrade_status_scope = None
         self.cloud_test_worker: CloudConnectionTestWorker | None = None
         self._cloud_connection_test_ok = False
         self._cloud_connection_test_fingerprint = ""
@@ -517,13 +688,44 @@ class MainWindow(ProductInspectionMixin, TrayRuntimeMixin, ScheduledInspectionMi
         self._report_items: list[ReportCenterItem] = []
         self._environment_id = None
         self._inspection_environment_id = None
+        self._environment_archives = []
+        self._archive_history_cache = {}
+        self._asset_records = []
+        self._desktop_report_formats = {}
+        self._report_metadata = {}
+        self._report_targets = {}
+        self._environment_has_runs = False
+        self._product_data = {'loading': True, 'ready': False, 'targets': [], 'rows': [], 'runs': {}, 'target_runs': {}}
+        self._overview = None
+        self._scope_overview = None
+        self._caliber_run_id = None
+        self._task_numbers = {}
+        self._all_risk_items: list[PlatformFindingItem] = []
+        # One isolated service/cache is used by one refresh worker at a time.
+        # The foreground inspection service is not shared with that worker.
+        self._data_refresh_service = copy(self.service)
+        self._data_refresh_service._customer_caliber_cache = {}
+        self._data_refresh_service._customer_caliber_summary_cache = {}
+        self._data_refresh_service._customer_caliber_sources = {}
+        self._data_refresh_worker: DesktopRefreshWorker | None = None
+        self._report_scan_worker: DesktopReportScanWorker | None = None
+        self._caliber_write_worker: DesktopCaliberCacheWorker | None = None
+        self._caliber_write_pending: dict[tuple, tuple] = {}
+        self._report_scan_pending: DesktopRefreshRequest | None = None
+        self._data_refresh_pending: DesktopRefreshRequest | None = None
+        self._data_refresh_last: DesktopRefreshRequest | None = None
+        self._data_refresh_scope = None
+        self._data_refresh_scheduled = False
+        self._archive_refresh_pending = True
+        self._refresh_history_selection = None
+        self._refresh_history_scope = None
         self.batch_worker = None
         self._batch_closing = False
 
         self.setWindowTitle("VStackLens · 虚拟化巡检工作台")
         self.setWindowIcon(QIcon(str(app_icon_path())))
-        self.resize(1360, 696)
-        self.setMinimumSize(840, 500)
+        self.resize(1707, 960)
+        self.setMinimumSize(800, 500)
         apply_application_theme(QApplication.instance(), self.service.load_config().ui_theme)
         enable_windows_dark_title_bar(self)
 
@@ -536,18 +738,34 @@ class MainWindow(ProductInspectionMixin, TrayRuntimeMixin, ScheduledInspectionMi
         self.nav.setProperty("navigation", True)
         self.nav.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.nav_rows = {}
-        groups = (("主要工作", self.module_descriptors[:3]), ("结果查看", self.module_descriptors[3:7]), ("专项工具", self.module_descriptors[7:9]))
+        groups = (
+            ("主要工作", self.module_descriptors[:3]),
+            ("结果查看", self.module_descriptors[3:7]),
+            ("专项工具", self.module_descriptors[7:9]),
+        )
         for title, modules in groups:
-            heading = QListWidgetItem(ui_text(title)); heading.setFlags(Qt.NoItemFlags); heading.setSizeHint(QSize(180, SIZES["navigation_group"]))
-            group_font = QFont(self.font()); group_font.setPixelSize(TYPOGRAPHY["navigation_group"]); heading.setFont(group_font)
+            heading = QListWidgetItem(ui_text(title))
+            heading.setFlags(Qt.NoItemFlags)
+            heading.setSizeHint(QSize(180, SIZES["navigation_group"]))
+            group_font = QFont(self.font())
+            group_font.setPixelSize(TYPOGRAPHY["navigation_group"])
+            heading.setFont(group_font)
             self.nav.addItem(heading)
             for module in modules:
-                item = QListWidgetItem(ui_text(module.module_name)); item.setData(Qt.UserRole, module.module_id); item.setSizeHint(QSize(180, SIZES["navigation_row"]))
-                self.nav_rows[module.module_id] = self.nav.count(); self.nav.addItem(item)
-        self.nav_spacer = QListWidgetItem(); self.nav_spacer.setFlags(Qt.NoItemFlags); self.nav.addItem(self.nav_spacer)
+                item = QListWidgetItem(ui_text(module.module_name))
+                item.setData(Qt.UserRole, module.module_id)
+                item.setSizeHint(QSize(180, SIZES["navigation_row"]))
+                self.nav_rows[module.module_id] = self.nav.count()
+                self.nav.addItem(item)
+        self.nav_spacer = QListWidgetItem()
+        self.nav_spacer.setFlags(Qt.NoItemFlags)
+        self.nav.addItem(self.nav_spacer)
         for module in self.module_descriptors[9:]:
-            item = QListWidgetItem(ui_text(module.module_name)); item.setData(Qt.UserRole, module.module_id); item.setSizeHint(QSize(180, SIZES["navigation_row"]))
-            self.nav_rows[module.module_id] = self.nav.count(); self.nav.addItem(item)
+            item = QListWidgetItem(ui_text(module.module_name))
+            item.setData(Qt.UserRole, module.module_id)
+            item.setSizeHint(QSize(180, SIZES["navigation_row"]))
+            self.nav_rows[module.module_id] = self.nav.count()
+            self.nav.addItem(item)
         self.nav.currentRowChanged.connect(self._switch_page)
         self.nav.currentRowChanged.connect(self._refresh_theme_icons)
         self._refresh_theme_icons()
@@ -560,7 +778,11 @@ class MainWindow(ProductInspectionMixin, TrayRuntimeMixin, ScheduledInspectionMi
             "report_center": self._report_center_page, "log_analysis": self._log_analysis_page,
             "upgrade_compat": self._upgrade_compat_page, "settings": self._settings_page, "license": self._license_page,
         }
-        for module in self.module_descriptors: self.pages.addWidget(factories[module.module_id]())
+        self._lazy_page_factories = {name: factories[name] for name in ('log_analysis', 'upgrade_compat', 'license')}
+        for module in self.module_descriptors:
+            page = QWidget() if module.module_id in self._lazy_page_factories else factories[module.module_id]()
+            self.pages.addWidget(page)
+        self._dashboard_loading_label = self.home_page.loading
         self._arrange_page_actions()
 
         root = QWidget()
@@ -572,40 +794,75 @@ class MainWindow(ProductInspectionMixin, TrayRuntimeMixin, ScheduledInspectionMi
         body.setContentsMargins(0, 0, 0, 0)
         body.setSpacing(0)
         body.addWidget(self._sidebar())
-        workspace = QWidget(); workspace_layout = QVBoxLayout(workspace)
-        workspace_layout.setContentsMargins(0, 0, 0, 0); workspace_layout.setSpacing(0)
-        self.context_bar = QFrame(); self.context_bar.setObjectName("contextBar"); self.context_bar.setFixedHeight(SIZES["context_height"])
-        context_layout = QHBoxLayout(self.context_bar); context_layout.setContentsMargins(SIZES["page_margin"], 0, SIZES["page_margin"], 0)
-        self.current_object_label = ElidingLabel("尚无巡检记录"); self.current_object_label.setObjectName("contextObject"); self.current_object_label.setWordWrap(False); context_layout.addWidget(self.current_object_label, 1)
-        self.clear_environment_button = QPushButton("取消环境限定"); self.clear_environment_button.clicked.connect(self._clear_environment_scope); self.clear_environment_button.hide(); context_layout.addWidget(self.clear_environment_button)
-        workspace_layout.addWidget(self.context_bar); workspace_layout.addWidget(self.pages, 1)
+        workspace = QWidget()
+        workspace_layout = QVBoxLayout(workspace)
+        workspace_layout.setContentsMargins(0, 0, 0, 0)
+        workspace_layout.setSpacing(0)
+        self.context_bar = QFrame(workspace)
+        self.context_bar.setObjectName("contextBar")
+        self.context_bar.setFixedHeight(SIZES["context_height"])
+        context_layout = QHBoxLayout(self.context_bar)
+        context_layout.setContentsMargins(SIZES["page_margin"], 0, SIZES["page_margin"], 0)
+        self.current_object_label = ElidingLabel("尚无巡检记录")
+        self.current_object_label.setObjectName("contextObject")
+        self.current_object_label.setWordWrap(False)
+        context_layout.addWidget(self.current_object_label, 1)
+        self.clear_environment_button = QPushButton("取消环境限定")
+        self.clear_environment_button.clicked.connect(self._clear_environment_scope)
+        self.clear_environment_button.hide()
+        context_layout.addWidget(self.clear_environment_button)
+        self.context_bar.hide()
+        workspace_layout.addWidget(self.pages, 1)
         body.addWidget(workspace, 1)
         root_layout.addLayout(body, 1)
         self.setCentralWidget(root)
 
+        self._init_workbench()
         self._load_saved_config()
+        self._building_initial_pages = False
         self.go_to_module("dashboard")
-        self._refresh_all_data()
         self._start_plan_runtime()
         self._initialize_tray()
-        self.close_choice_combo.setCurrentIndex(self.close_choice_combo.findData(self._read_close_choice()))
+        self._close_choice_edited = False
+        self._nov_enable_autosave()
+        self.close_choice_combo.activated.connect(lambda *_: setattr(self, '_close_choice_edited', True))
+        QApplication.instance().aboutToQuit.connect(self._shutdown_data_refresh)
+
+    def _ensure_page(self, module_id: str) -> None:
+        factory = self._lazy_page_factories.pop(module_id, None)
+        if factory is None:
+            return
+        index = self.module_index[module_id]
+        placeholder = self.pages.widget(index)
+        try:
+            page = factory()
+            self._arrange_page_actions(page)
+            cfg = self.service.load_config()
+            if module_id == 'log_analysis':
+                self.log_customer_input.clear()
+                self.log_report_title_input.setText(DEFAULT_LOG_ANALYSIS_TITLE)
+                self.log_report_dir_input.set_path_value(str(cfg.report_output_dir))
+                self.log_cloud_enabled_input.setChecked(False)
+                self._reload_log_analysis_profiles()
+                self._batch2_log_privacy()
+            elif module_id == 'upgrade_compat':
+                self.upgrade_customer_input.clear()
+                self.upgrade_report_title_input.setText(DEFAULT_UPGRADE_COMPAT_TITLE)
+                self.upgrade_report_dir_input.set_path_value(str(cfg.report_output_dir))
+                self.upgrade_hcl_status_label.setText('正在检查本地兼容性数据')
+                self.upgrade_start_button.setEnabled(False)
+            self.pages.insertWidget(index, page)
+            self.pages.removeWidget(placeholder)
+            placeholder.deleteLater()
+        except Exception:
+            # A failed build must remain retryable and must not masquerade as
+            # an initialized page.
+            if self.pages.indexOf(placeholder) >= 0:
+                self._lazy_page_factories[module_id] = factory
+            raise
 
     def _top_bar(self) -> QFrame:
-        frame = QFrame()
-        frame.setObjectName("topBar")
-        frame.setFixedHeight(SIZES["top_bar"])
-        layout = QHBoxLayout(frame)
-        layout.setContentsMargins(20, 0, 24, 0)
-        title = QLabel("VStackLens")
-        title.setObjectName("brandTitle")
-        subtitle = QLabel("虚拟化巡检工作台")
-        subtitle.setObjectName("topSubtitle")
-        layout.addWidget(title)
-        divider=QFrame(); divider.setObjectName("conclusionDivider"); divider.setFixedSize(1,SIZES["title_strip_height"]); layout.addWidget(divider)
-        layout.addWidget(subtitle)
-        layout.addWidget(status_badge("available", "本地运行"))
-        layout.addStretch(1)
-        return frame
+        return self._build_workbench_bar()
 
     def _sidebar(self) -> QFrame:
         frame = QFrame()
@@ -627,13 +884,51 @@ class MainWindow(ProductInspectionMixin, TrayRuntimeMixin, ScheduledInspectionMi
         return scroll
 
     def _dashboard_page(self) -> QWidget:
-        return Layout3aMixin._dashboard_page(self)
+        from vstacklens.desktop.home_page import HomePage
+
+        self.home_page = HomePage(self)
+        self._legacy_dashboard_page = None
+        self._legacy_home_preview = False
+        return self.home_page
+
+    def _ensure_legacy_dashboard(self):
+        if self._legacy_dashboard_page is not None:
+            return self._legacy_dashboard_page
+        self._building_legacy_home = True
+        try:
+            page = Layout3aMixin._dashboard_page(self)
+            page.setParent(self.home_page)
+            page.hide()
+            self._legacy_dashboard_page = page
+            loading = QWidget()
+            layout = QVBoxLayout(loading)
+            self._legacy_home_loading_label = muted_label(self.home_page.loading.text())
+            layout.addWidget(self._legacy_home_loading_label)
+            layout.addStretch()
+            self.dashboard_stack.addWidget(loading)
+            if self._overview is None:
+                self.dashboard_stack.setCurrentWidget(loading)
+            else:
+                Layout3aMixin._populate_dashboard(self, self._overview)
+                if self._legacy_home_preview:
+                    self._mark_legacy_trend_pending()
+            self._populate_check_evidence()
+        finally:
+            self._building_legacy_home = False
+        return self._legacy_dashboard_page
+
+    def _mark_legacy_trend_pending(self):
+        self.trend_fold.show()
+        self.trend_fold.toggle.show()
+        self.trend_fold.toggle.setText("▸ 风险趋势 · 正在计算…")
+        self.trend_chart.hide()
+        self.trend_text.setText("正在计算风险趋势…")
 
     def _vcenter_management_page(self) -> QWidget:
-        return self._environment_archive_page()
+        return self._new_environment_page(self._environment_archive_page())
 
     def _inspection_center_page(self) -> QWidget:
-        return Layout3aMixin._inspection_center_page(self)
+        return self._new_inspection_page(Layout3aMixin._inspection_center_page(self))
 
     def _inspection_tree_panel(self) -> QWidget:
         card = SectionCard("客户 / vCenter")
@@ -652,7 +947,7 @@ class MainWindow(ProductInspectionMixin, TrayRuntimeMixin, ScheduledInspectionMi
         return Layout3aMixin._inspection_log_panel(self)
 
     def _log_analysis_page(self) -> QWidget:
-        return self._batch2_log_page()
+        return self._new_log_page(self._batch2_log_page())
 
     def _legacy_log_analysis_page(self) -> QWidget:
         page = QWidget()
@@ -775,7 +1070,7 @@ class MainWindow(ProductInspectionMixin, TrayRuntimeMixin, ScheduledInspectionMi
         return card
 
     def _upgrade_compat_page(self) -> QWidget:
-        return self._batch2_upgrade_page()
+        return self._new_upgrade_page(self._batch2_upgrade_page())
 
     def _legacy_upgrade_compat_page(self) -> QWidget:
         page = QWidget()
@@ -828,6 +1123,7 @@ class MainWindow(ProductInspectionMixin, TrayRuntimeMixin, ScheduledInspectionMi
         self.upgrade_vsan_combo.addItem("强制跳过", "skip")
         self.upgrade_vsan_combo.setToolTip("自动适用于已有 vSAN 集群；强制包含用于评估未来组建 vSAN；强制跳过只检查基础升级兼容性。")
         self.upgrade_vcenter_input = QLineEdit()
+        self.upgrade_vcenter_input.textChanged.connect(lambda: self._sync_upgrade_customer())
         self.upgrade_vcenter_input.setPlaceholderText("vCenter 地址或主机名")
         self.upgrade_username_input = QLineEdit()
         self.upgrade_username_input.setPlaceholderText("只读账号即可")
@@ -993,16 +1289,16 @@ class MainWindow(ProductInspectionMixin, TrayRuntimeMixin, ScheduledInspectionMi
         return scroll
 
     def _risk_center_page(self) -> QWidget:
-        return Layout3aMixin._risk_center_page(self)
+        return self._new_risk_page(Layout3aMixin._risk_center_page(self))
 
     def _asset_center_page(self) -> QWidget:
-        return Layout3a2Mixin._asset_center_page(self)
+        return self._new_asset_page(Layout3a2Mixin._asset_center_page(self))
 
     def _history_compare_page(self) -> QWidget:
-        return Layout3a2Mixin._history_compare_page(self)
+        return self._new_history_page(Layout3a2Mixin._history_compare_page(self))
 
     def _report_center_page(self) -> QWidget:
-        return Layout3a2Mixin._report_center_page(self)
+        return self._new_report_page(Layout3a2Mixin._report_center_page(self))
 
     def _planned_page(self, title: str, message: str) -> QWidget:
         page = QWidget()
@@ -1065,7 +1361,7 @@ class MainWindow(ProductInspectionMixin, TrayRuntimeMixin, ScheduledInspectionMi
         return self._scroll_page(page)
 
     def _settings_page(self) -> QWidget:
-        return self._batch2_settings_page()
+        return self._new_settings_page(self._batch2_settings_page())
 
     def _legacy_settings_page(self) -> QWidget:
         page = QWidget()
@@ -1240,7 +1536,7 @@ class MainWindow(ProductInspectionMixin, TrayRuntimeMixin, ScheduledInspectionMi
         return self._scroll_page(page)
 
     def _license_page(self) -> QWidget:
-        return self._batch2_about_page()
+        return self._new_about_page(self._legacy_license_page())
 
     def _legacy_license_page(self) -> QWidget:
         page = QWidget()
@@ -1331,37 +1627,102 @@ class MainWindow(ProductInspectionMixin, TrayRuntimeMixin, ScheduledInspectionMi
 
     def _switch_page(self, index: int) -> None:
         item = self.nav.item(index)
-        if item is None or not item.data(Qt.UserRole): return
-        module = item.data(Qt.UserRole); self._active_module = module
+        if item is None or not item.data(Qt.UserRole):
+            return
+        previous_module = getattr(self, "_active_module", None)
+        module = item.data(Qt.UserRole)
+        self._active_module = module
         if module == "dashboard":
-            self._environment_id = None  # Homepage remains the overview, not a second archive.
             self._product_scope_target_id = None
-        elif module == "inspection_center":
-            self._environment_id = None if self._has_product_scope() else self._inspection_environment_id
+        self._ensure_page(module)
         self.pages.setCurrentIndex(self.module_index[module])
-        self._refresh_all_data(); self._resize_standard_columns()
+        if (module == "upgrade_compat" and self._upgrade_status_worker is None
+                and (not self._upgrade_status_started or self._upgrade_status_scope != self._db_path().resolve())):
+            self._refresh_upgrade_hcl_status()
+        request = self._desktop_refresh_request()
+        worker = self._data_refresh_worker
+        pending = self._data_refresh_pending
+        if worker or pending:
+            needs_refresh = not (pending == request or (
+                pending is None and worker and worker.request == request and not worker.isInterruptionRequested()
+            ))
+        else:
+            needs_refresh = request != self._data_refresh_last
+        # A live inspection writes repeatedly.  A page switch must not turn
+        # each intermediate DB version into a full historical reconstruction.
+        active_inspection = self._inspection_is_running()
+        last = self._data_refresh_last
+        if active_inspection and last is not None and request.scope == last.scope:
+            from dataclasses import replace
+            if replace(request, db_signature=last.db_signature) == last:
+                needs_refresh = False
+        # Files can be added to the report directory without a DB change.
+        # Rescan asynchronously on entry, while keeping the page responsive.
+        if (not needs_refresh and not active_inspection and module == "report_center" and previous_module != module
+                and worker is None and pending is None and self._data_refresh_last is not None):
+            self._request_report_scan(request)
+        if needs_refresh:
+            self._refresh_all_data()
+        elif self._overview is None:
+            self.current_object_label.setText("正在加载当前环境的本地数据…")
+        else:
+            self._update_current_object_bar()
+        self._localize_visible_text()
+        self._queue_resize_layout()
+        self._update_global_run_chip()
 
     def go_to_module(self, module_id: str) -> None:
         self.nav.setCurrentRow(self.nav_rows[module_id])
 
+    def _inspection_is_running(self) -> bool:
+        if self._running or self.__dict__.get('_deep_worker') is not None:
+            return True
+        return any(worker is not None and worker.isRunning()
+                   for worker in (self.batch_worker, getattr(self, 'plan_worker', None)))
+
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
+        self._queue_resize_layout()
+
+    def _queue_resize_layout(self) -> None:
+        timer = self.__dict__.get('_resize_layout_timer')
+        if timer is not None:
+            timer.start(0)
+
+    def _apply_resize_layout(self) -> None:
         if hasattr(self, "pages"):
             self._resize_standard_columns()
-        if hasattr(self, "plan_list"):
+        if (getattr(self, '_active_module', '') == 'inspection_center'
+                and hasattr(self, 'inspection_pages') and self.inspection_pages.currentIndex() == 3
+                and hasattr(self, 'plan_list')):
             self._resize_plan_columns()
         if hasattr(self, "nav_spacer"):
             self._resize_navigation()
 
     def _refresh_theme_icons(self, *args) -> None:
         from vstacklens.desktop.navigation_icons import navigation_icon
-        if not hasattr(self, "nav"): return
+
+        if not hasattr(self, "nav"):
+            return
         for index in range(self.nav.count()):
-            item = self.nav.item(index); module = item.data(Qt.UserRole)
-            if module: item.setIcon(navigation_icon(module, index == self.nav.currentRow()))
-        if hasattr(self, "current_object_label"): self._update_current_object_bar()
-        if hasattr(self,"standard_task_icon"):
-            self.standard_task_icon.setPixmap(navigation_icon("vcenter_management",size=SIZES["task_icon"]).pixmap(SIZES["task_icon"],SIZES["task_icon"]))
+            item = self.nav.item(index)
+            module = item.data(Qt.UserRole)
+            if module:
+                item.setIcon(navigation_icon(module, index == self.nav.currentRow()))
+        if hasattr(self, "current_object_label"):
+            self._update_current_object_bar()
+        task_icon = self.__dict__.get("standard_task_icon")
+        if task_icon is not None:
+            size = SIZES["task_icon"]
+            task_icon.setPixmap(navigation_icon("vcenter_management", size=size).pixmap(size, size))
+        self._refresh_certificate_colors()
+
+    def _refresh_certificate_colors(self):
+        widget=self.__dict__.get('dashboard_certificate_list')
+        if widget is None:return
+        for index,row in enumerate(getattr(self,'_certificate_detail_rows',[])[:widget.count()]):
+            item=widget.item(index)
+            if item is not None:item.setForeground(QColor(COLORS['subtext'] if row.get('status')=='资料不足' else COLORS.get(row['risk_level'],COLORS['text'])))
 
     def _resize_navigation(self):
         from vstacklens.desktop.navigation_icons import group_geometry
@@ -1382,7 +1743,7 @@ class MainWindow(ProductInspectionMixin, TrayRuntimeMixin, ScheduledInspectionMi
     def eventFilter(self, watched, event):
         from PySide6.QtCore import QEvent,QTimer
         if hasattr(self,"nav") and watched is self.nav.viewport() and event.type()==QEvent.Resize:
-            QTimer.singleShot(0,self._resize_navigation)
+            self._queue_resize_layout()
         return super().eventFilter(watched,event)
 
     def _open_risk_center(self, risk_level: str | None = None) -> None:
@@ -1396,8 +1757,8 @@ class MainWindow(ProductInspectionMixin, TrayRuntimeMixin, ScheduledInspectionMi
         self.risk_non_reported.setChecked(True)
 
     def _refresh_risk_items(self) -> None:
-        run_id = getattr(self, "_caliber_run_id", None)
-        self._risk_items = self.service.list_platform_findings(self._db_path(), run_id, include_non_reported=self.risk_non_reported.isChecked()) if run_id else []
+        self._risk_items = [item for item in self._all_risk_items
+                            if self.risk_non_reported.isChecked() or not item.non_report_reason]
         self._populate_risk_table()
 
     @staticmethod
@@ -1430,17 +1791,11 @@ class MainWindow(ProductInspectionMixin, TrayRuntimeMixin, ScheduledInspectionMi
         apply_application_theme(QApplication.instance(), cfg.ui_theme)
         self.vcenter_input.setText(cfg.vcenter)
         self.username_input.setText(cfg.username)
-        self.customer_input.setText(cfg.customer_name or DEFAULT_CUSTOMER_NAME)
-        self.report_title_input.setText(cfg.report_title or DEFAULT_REPORT_TITLE)
+        self._customer_draft = ""
+        self.customer_input.setText(self._customer_draft)
+        self._update_report_name_preview()
         self.site_input.setText(cfg.site_name or DEFAULT_SITE_NAME)
         self.report_dir_input.set_path_value(str(cfg.report_output_dir))
-        self.log_customer_input.setText(cfg.customer_name or DEFAULT_CUSTOMER_NAME)
-        self.log_report_title_input.setText(DEFAULT_LOG_ANALYSIS_TITLE)
-        self.log_report_dir_input.set_path_value(str(cfg.report_output_dir))
-        self.upgrade_customer_input.setText(cfg.customer_name or DEFAULT_CUSTOMER_NAME)
-        self.upgrade_report_title_input.setText(DEFAULT_UPGRADE_COMPAT_TITLE)
-        self.upgrade_report_dir_input.set_path_value(str(cfg.report_output_dir))
-        self.log_cloud_enabled_input.setChecked(False)
         self._model_profiles = [item.normalized() for item in cfg.model_config_profiles]
         self._cloud_connection_test_ok = False
         self._cloud_connection_test_fingerprint = ""
@@ -1449,10 +1804,8 @@ class MainWindow(ProductInspectionMixin, TrayRuntimeMixin, ScheduledInspectionMi
         self.rulepack_path_input.set_path_value(str(cfg.rulepack_path))
         self.privacy_level_combo.setCurrentIndex(max(0, self.privacy_level_combo.findData(cfg.security_privacy_level)))
         self._reload_settings_profiles()
-        self._reload_log_analysis_profiles()
         self._refresh_security_summary()
         self._load_security_settings()
-        self._refresh_upgrade_hcl_status()
 
     def _ui_theme_changed(self, *_args: object) -> None:
         theme = str(self.ui_theme_combo.currentData() or "light")
@@ -1470,7 +1823,7 @@ class MainWindow(ProductInspectionMixin, TrayRuntimeMixin, ScheduledInspectionMi
             username=self.username_input.text(),
             password=self.password_input.text(),
             port=443,
-            ssl_no_verify=False,
+            ssl_no_verify=not tls_policy.verify_peer_certificate(),
             customer_name=self.customer_input.text(),
             site_name=self.site_input.text() or DEFAULT_SITE_NAME,
             environment_id=self._inspection_environment_id,
@@ -1489,7 +1842,7 @@ class MainWindow(ProductInspectionMixin, TrayRuntimeMixin, ScheduledInspectionMi
             username=cfg.username,
             password=cfg.password,
             port=443,
-            ssl_no_verify=False,
+            ssl_no_verify=not tls_policy.verify_peer_certificate(),
             customer_name=cfg.customer_name,
             site_name=cfg.site_name,
             report_title=cfg.report_title,
@@ -1524,17 +1877,36 @@ class MainWindow(ProductInspectionMixin, TrayRuntimeMixin, ScheduledInspectionMi
             cloud_timeout_seconds=selected_profile.timeout_seconds if selected_profile else 60,
         )
 
+    def _sync_upgrade_customer(self):
+        if hasattr(self, 'upgrade_customer_input'):
+            from vstacklens.desktop.field_scope import sync_upgrade_customer
+            sync_upgrade_customer(self)
+
     def _current_upgrade_compat_config(self) -> UpgradeCompatConfig:
+        from vstacklens.application.upgrade_compat_service import upgrade_catalog_environment
+
         report_dir = self.upgrade_report_dir_input.path_value() or self.default_report_dir_input.path_value() or "out"
         mode = str(self.upgrade_collection_combo.currentData() or "vcenter")
+        address = self.upgrade_vcenter_input.text()
+        selected = next(
+            (env for env in self._environment_archives if env.environment_id == self._environment_id), None
+        )
         return UpgradeCompatConfig(
             collection_mode=mode,
-            target_release=str(self.upgrade_release_combo.currentData() or self.upgrade_release_combo.currentText() or ""),
+            target_release=str(
+                self.upgrade_release_combo.currentData() or self.upgrade_release_combo.currentText() or ""
+            ),
             vsan_check_mode=str(self.upgrade_vsan_combo.currentData() or "auto"),
-            customer_name=self.upgrade_customer_input.text(), report_title=self.upgrade_report_title_input.text(),
-            report_dir=Path(report_dir), db_path=self._compat_db_path(), vcenter_host=self.upgrade_vcenter_input.text(),
-            username=self.upgrade_username_input.text(), password=self.upgrade_password_input.text(), ssl_verify=False,
+            customer_name=self.upgrade_customer_input.text(),
+            report_title=self.upgrade_report_title_input.text(),
+            report_dir=Path(report_dir),
+            db_path=self._compat_db_path(),
+            vcenter_host=address,
+            username=self.upgrade_username_input.text(),
+            password=self.upgrade_password_input.text(),
+            ssl_verify=tls_policy.verify_peer_certificate(),
             bundle_path=Path(self.upgrade_bundle_input.path_value() or ""),
+            catalog_environment=upgrade_catalog_environment(mode, address, selected),
         )
 
     def _upgrade_collection_changed(self, _index: int) -> None:
@@ -1625,14 +1997,58 @@ class MainWindow(ProductInspectionMixin, TrayRuntimeMixin, ScheduledInspectionMi
     def _refresh_upgrade_hcl_status(self) -> None:
         if not hasattr(self, "upgrade_release_combo"):
             return
-        try:
-            state = self.service.upgrade_compat_data_status(
-                self._compat_db_path(),
-                seed_database_path=self._db_path(),
-            )
-        except Exception as exc:  # local DB state must not prevent the desktop shell from loading.
-            self.upgrade_hcl_status_label.setText(f"无法读取 HCL 数据状态：{exc}")
+        if self._batch_closing:
             return
+        self._upgrade_status_started = True
+        self.upgrade_hcl_status_label.setText("正在检查本地兼容性数据")
+        self.upgrade_start_button.setEnabled(False)
+        if self._upgrade_status_worker is not None:
+            self._upgrade_status_pending = True
+            return
+        primary, compat = self._db_path().resolve(), self._compat_db_path().resolve()
+        worker = UpgradeDataStatusWorker(copy(self.service), primary, compat, self)
+        self._upgrade_status_worker = worker
+        worker.completed.connect(self._upgrade_status_completed)
+        worker.failed.connect(self._upgrade_status_failed)
+        worker.finished.connect(self._upgrade_status_finished)
+        worker.start()
+
+    def _upgrade_status_completed(self, state, releases) -> None:
+        worker = self.sender()
+        if worker is not self._upgrade_status_worker or self._batch_closing:
+            return
+        if worker.primary != self._db_path().resolve():
+            self._upgrade_status_pending = True
+            return
+        self._upgrade_status_scope = worker.primary
+        self._apply_upgrade_hcl_status(state, releases)
+
+    def _upgrade_status_failed(self, error: str) -> None:
+        worker = self.sender()
+        if worker is self._upgrade_status_worker and not self._batch_closing:
+            if worker.primary != self._db_path().resolve():
+                self._upgrade_status_pending = True
+                return
+            self._upgrade_status_started = False
+            self.upgrade_hcl_status_label.setText(hide_rule_ids(f"无法读取 HCL 数据状态：{error}"))
+
+    def _upgrade_status_finished(self, worker=None) -> None:
+        from shiboken6 import isValid
+        worker = worker or self.sender()
+        if worker is None or not isValid(worker):
+            return
+        if not worker.wait(0):
+            QTimer.singleShot(10, self, lambda source=worker: self._upgrade_status_finished(source))
+            return
+        if worker is self._upgrade_status_worker:
+            self._upgrade_status_worker = None
+            pending = self._upgrade_status_pending
+            self._upgrade_status_pending = False
+            if pending and not self._batch_closing:
+                self._refresh_upgrade_hcl_status()
+        worker.deleteLater()
+
+    def _apply_upgrade_hcl_status(self, state, releases) -> None:
         sources = state["sources"]
         self._set_upgrade_status_badge(self.upgrade_vcg_badge, "VCG", sources["vcg"])
         self._set_upgrade_status_badge(self.upgrade_vsan_badge, "vSAN HCL", sources["vsan_hcl"])
@@ -1648,7 +2064,6 @@ class MainWindow(ProductInspectionMixin, TrayRuntimeMixin, ScheduledInspectionMi
             f"{state['message']} 兼容性库已与巡检库隔离；内置基线 {baseline_version} 完整性已校验。"
         )
         current = self.upgrade_release_combo.currentData() or self.upgrade_release_combo.currentText()
-        releases = self.service.supported_upgrade_releases(self._compat_db_path())
         self.upgrade_release_combo.blockSignals(True)
         self.upgrade_release_combo.clear()
         for release in releases:
@@ -1763,7 +2178,7 @@ class MainWindow(ProductInspectionMixin, TrayRuntimeMixin, ScheduledInspectionMi
         profile.connection_checked_at = timestamp
         reason = sanitize_cloud_error(getattr(result, "fallback_reason", "连接失败"), profile.api_key)
         self.settings_profile_status_label.setText(self._format_profile_status(profile))
-        self.settings_profile_status_label.setToolTip(reason)
+        self.settings_profile_status_label.setToolTip(hide_rule_ids(reason))
         self._refresh_settings_model_summary()
         self._reload_log_analysis_profiles()
         self._persist_settings_config()
@@ -1932,6 +2347,8 @@ class MainWindow(ProductInspectionMixin, TrayRuntimeMixin, ScheduledInspectionMi
         self._refresh_settings_model_summary()
 
     def _reload_log_analysis_profiles(self) -> None:
+        if 'log_analysis' in self._lazy_page_factories:
+            return
         self._ensure_model_profiles()
         selected_id = str(self.log_model_profile_combo.currentData() or "") if hasattr(self, "log_model_profile_combo") else ""
         self.log_model_profile_combo.blockSignals(True)
@@ -2011,6 +2428,7 @@ class MainWindow(ProductInspectionMixin, TrayRuntimeMixin, ScheduledInspectionMi
         self._reload_log_analysis_profiles()
 
     def _persist_settings_config(self) -> None:
+        if hasattr(self,"_nov_settings_page"):return self._nov_persist_model_metadata()
         cfg = self._settings_config()
         self.service.save_config(cfg)
         self.report_dir_input.set_path_value(str(cfg.report_output_dir))
@@ -2067,7 +2485,7 @@ class MainWindow(ProductInspectionMixin, TrayRuntimeMixin, ScheduledInspectionMi
         self._reload_log_analysis_profiles()
         self._persist_settings_config()
         if reason:
-            self.settings_profile_status_label.setToolTip(reason)
+            self.settings_profile_status_label.setToolTip(hide_rule_ids(reason))
         if ok:
             self.settings_profile_status_label.setText(self._format_profile_status(profile))
 
@@ -2080,7 +2498,7 @@ class MainWindow(ProductInspectionMixin, TrayRuntimeMixin, ScheduledInspectionMi
         self._reload_log_analysis_profiles()
         self._persist_settings_config()
         if reason:
-            self.log_cloud_status_label.setToolTip(reason)
+            self.log_cloud_status_label.setToolTip(hide_rule_ids(reason))
         elif ok:
             self.log_cloud_status_label.setToolTip("")
 
@@ -2097,7 +2515,7 @@ class MainWindow(ProductInspectionMixin, TrayRuntimeMixin, ScheduledInspectionMi
                 "配置已保存。登录密码不会写入本地配置文件；模型 API Key 将保存到本机配置档案中用于后续复用。",
             )
         except Exception as exc:
-            QMessageBox.warning(self, "保存失败", str(exc))
+            QMessageBox.warning(self, "保存失败", hide_rule_ids(str(exc)))
 
     def _load_security_settings(self) -> None:
         if not hasattr(self, "password_min_length_input"):
@@ -2128,12 +2546,12 @@ class MainWindow(ProductInspectionMixin, TrayRuntimeMixin, ScheduledInspectionMi
             self.confirm_password_input.text(),
         )
         if not ok:
-            QMessageBox.warning(self, "修改失败", message)
+            QMessageBox.warning(self, "修改失败", hide_rule_ids(message))
             return False
         self.current_password_input.clear()
         self.new_password_input.clear()
         self.confirm_password_input.clear()
-        QMessageBox.information(self, "修改成功", message)
+        QMessageBox.information(self, "修改成功", hide_rule_ids(message))
         return True
 
     def show_default_password_warning_if_needed(self) -> None:
@@ -2146,8 +2564,14 @@ class MainWindow(ProductInspectionMixin, TrayRuntimeMixin, ScheduledInspectionMi
             self.current_password_input.setFocus()
 
     def _start_inspection(self) -> None:
-        if self.worker is not None or self._running or self._batch_closing:
+        if self.__dict__.get('_deep_worker') is not None:return
+        if self.worker is not None or self._running or self._batch_closing or self._connection_test_worker is not None:
             return
+        if self._archive_refresh_pending and (self._inspection_environment_id or self._has_product_scope()):
+            self.status_label.setText("环境资料正在更新，请稍候再开始巡检。")
+            return
+        self._nov_steps.reset()
+        self._nov_progress_clock_ready = True
         if self._has_product_scope():
             self._start_product_inspection()
             return
@@ -2157,11 +2581,14 @@ class MainWindow(ProductInspectionMixin, TrayRuntimeMixin, ScheduledInspectionMi
         cfg = self._current_config()
         errors = self.service.validate_config(cfg)
         if errors:
-            QMessageBox.warning(self, "配置校验失败", "\n".join(errors))
+            QMessageBox.warning(self, "配置校验失败", hide_rule_ids("\n".join(errors)))
             return
         self.current_result = None
+        self._last_connection_diagnostic = ''
+        self.copy_diagnostic_button.setEnabled(False)
         self._standard_presentation()
         self.start_button.setEnabled(False)
+        self.connection_test_button.setEnabled(False)
         self.cancel_inspection_button.setEnabled(True)
         self.cancel_inspection_button.show()
         self.open_report_button.setEnabled(False)
@@ -2179,6 +2606,7 @@ class MainWindow(ProductInspectionMixin, TrayRuntimeMixin, ScheduledInspectionMi
         self.worker.failed.connect(self._inspection_failed)
         self.worker.finished.connect(self._worker_finished)
         self._running = True
+        self._inspection_progress_product='vcenter'
         self.inspection_environment_combo.setEnabled(False)
         self.worker.start()
 
@@ -2191,18 +2619,38 @@ class MainWindow(ProductInspectionMixin, TrayRuntimeMixin, ScheduledInspectionMi
         self.result_summary.append("已请求取消当前健康评估。底层采集若正在执行，将在下一个可中断点结束。")
         self.worker.request_cancel()
 
+    @progress_view()
     def _inspection_completed(self, result: InspectionRunResult) -> None:
+        from vstacklens.desktop.field_scope import worker_matches_database
+        if not worker_matches_database(self):
+            self.cancel_inspection_button.hide()
+            self.cancel_inspection_button.setEnabled(False)
+            return
         self._running = False
         self.inspection_environment_combo.setEnabled(True)
         self.current_result = result
         self.start_button.setEnabled(True)
         self.cancel_inspection_button.setEnabled(False)
         self.cancel_inspection_button.hide()
+        self.connection_test_button.setEnabled(not self._batch_closing)
         available = self._available_standard_reports(result)
         self.open_report_button.setEnabled("HTML" in available)
         self.open_word_button.setEnabled("Word" in available)
         self.open_pdf_button.setEnabled("PDF" in available)
         self.open_dir_button.setEnabled(result.report_dir.is_dir())
+        if result.stage == 'connection_failed':
+            self._display_connection_failure(result.connection_diagnostic or {
+                'message': result.error or '连接 vCenter 未成功。', 'suggested_actions': ['请查看详细运行记录。']})
+            if result.html_error:
+                self._last_connection_diagnostic += '\n诊断报告未能交付：' + hide_rule_ids(result.html_error)
+                self.result_summary.setPlainText(self._last_connection_diagnostic)
+            self.open_word_button.setEnabled(False)
+            self.open_pdf_button.setEnabled(False)
+            self.view_standard_report_button.setEnabled('HTML' in available)
+            self._standard_presentation(result)
+            self._refresh_all_data()
+            self._nov_standard_completed(result, self.stage_label.text(), self.status_label.text())
+            return
         missing = [name for name in ("HTML", "Word", "PDF") if name not in available]
         errors = [message for message in (result.html_error, result.docx_error, result.pdf_error,
                                           result.delivery_error, result.error) if message]
@@ -2259,13 +2707,12 @@ class MainWindow(ProductInspectionMixin, TrayRuntimeMixin, ScheduledInspectionMi
             else:
                 summary_lines.append(f"{name} 不可用：{error or '报告未登记成功或文件不存在。'}")
         summary_lines.extend(dict.fromkeys(message for message in (result.delivery_error, result.error) if message))
-        self.result_summary.append(
-            "\n".join(summary_lines)
-        )
+        self.result_summary.append(hide_rule_ids("\n".join(summary_lines)))
         self._refresh_all_data()
         self.inspection_result_label.clear()
         self.view_standard_report_button.setEnabled(any((self.open_report_button.isEnabled(), self.open_word_button.isEnabled(), self.open_pdf_button.isEnabled())))
         self._standard_presentation(result)
+        self._nov_standard_completed(result, self.stage_label.text(), self.status_label.text())
 
     @staticmethod
     def _available_standard_reports(result: InspectionRunResult) -> dict[str, Path]:
@@ -2277,11 +2724,14 @@ class MainWindow(ProductInspectionMixin, TrayRuntimeMixin, ScheduledInspectionMi
             ("PDF", result.pdf_path, result.pdf_error),
         ) if not error and path is not None and path.is_file()}
 
+    @progress_view()
+    @database_view
     def _inspection_failed(self, error: str) -> None:
         message = friendly_error_message(error)
         self._running = False
         self.inspection_environment_combo.setEnabled(True)
         self.start_button.setEnabled(True)
+        self.connection_test_button.setEnabled(not self._batch_closing)
         self.cancel_inspection_button.setEnabled(False)
         self.cancel_inspection_button.hide()
         self.open_report_button.setEnabled(False)
@@ -2300,17 +2750,21 @@ class MainWindow(ProductInspectionMixin, TrayRuntimeMixin, ScheduledInspectionMi
         if "取消" not in message:
             QMessageBox.warning(self, "健康评估失败", message)
         self._refresh_all_data()
+        self._nov_standard_failed(self.stage_label.text(), self.status_label.text())
 
+    @progress_view()
     def _inspection_progress(self, progress: InspectionProgress) -> None:
         self.progress_bar.setValue(progress.percent)
         self.stage_label.setText(ui_text(progress.message))
         self.status_label.setText(ui_text(f"当前阶段：{progress.message}，进度 {progress.percent}%"))
         if progress.state in {InspectionState.CANCELLED, InspectionState.CANCELLING}:
             self.cancel_inspection_button.setEnabled(False)
+        self._update_global_run_chip()
         self._append_progress_log(progress)
         self._localize_visible_text()
         if progress.error:
             self.result_summary.append(friendly_error_message(progress.error))
+        self._nov_standard_progress(progress)
 
     def _worker_finished(self) -> None:
         if self.worker is not None:
@@ -2320,13 +2774,125 @@ class MainWindow(ProductInspectionMixin, TrayRuntimeMixin, ScheduledInspectionMi
         self._clear_product_credentials()
         self._set_product_controls_running(False)
         self.inspection_environment_combo.setEnabled(not self._batch_closing)
+        self._update_global_run_chip()
         self.start_button.setEnabled(not self._batch_closing)
+        self.connection_test_button.setEnabled(not self._batch_closing and self._connection_test_worker is None)
+        self._nov_standard_settled()
+
+    @progress_view('vcenter')
+    def _start_connection_test(self) -> None:
+        if self._connection_test_worker is not None or self._running or self._batch_closing:
+            return
+        self._nov_connection_input_changed()
+        from vstacklens.application.connection_probe import normalize_vcenter_address
+        try:
+            from urllib.parse import urlparse
+            address = self.vcenter_input.text().strip()
+            parsed = urlparse(address if '://' in address else 'https://' + address)
+            if (parsed.scheme.casefold() != 'https' or parsed.username or parsed.password
+                    or parsed.query or parsed.fragment or parsed.path not in ('', '/')):
+                raise ValueError('地址只能填写 IP、主机名或 HTTPS 地址，不得包含账号、密码或其他参数。')
+            endpoint = normalize_vcenter_address(address)
+        except ValueError as exc:
+            self.stage_label.setText('无法连接 vCenter')
+            self.status_label.setText(hide_rule_ids(str(exc)))
+            return
+        if not self.username_input.text().strip() or not self.password_input.text():
+            self.stage_label.setText('无法连接 vCenter')
+            self.status_label.setText('请填写 vCenter 用户名和密码后测试连接。')
+            return
+        self.connection_test_button.setEnabled(False)
+        self.connection_test_button.setText('正在测试…')
+        self.start_button.setEnabled(False)
+        self.result_summary.clear()
+        self._last_connection_diagnostic = ''
+        self.copy_diagnostic_button.setEnabled(False)
+        self.stage_label.setText('正在测试连接')
+        self.status_label.setText('正在检查 vCenter 连接和登录，请稍候。')
+        self.progress_bar.setRange(0, 0)
+        self._connection_test_received = False
+        self._connection_test_revision = self.__dict__.get("_connection_input_revision", 0)
+        worker = ConnectionTestWorker(endpoint.host, endpoint.port, self.username_input.text(),
+                                      self.password_input.text(), self)
+        self._connection_test_worker = worker
+        worker.completed.connect(self._connection_test_completed)
+        worker.finished.connect(self._connection_test_finished)
+        worker.start()
+
+    @progress_view('vcenter')
+    def _connection_test_completed(self, result: dict) -> None:
+        if self.sender() is not self._connection_test_worker or self._batch_closing:
+            return
+        self._connection_test_received = True
+        if self._connection_test_revision != self.__dict__.get("_connection_input_revision", 0):
+            return
+        self.progress_bar.setRange(0, 100)
+        self.progress_bar.setValue(100)
+        if result.get('ok'):
+            self.stage_label.setText('连接测试成功')
+            self.status_label.setText(hide_rule_ids(result.get('message') or '连接和登录成功。'))
+            self.result_summary.append('连接和登录成功。')
+            self._last_connection_diagnostic = ''
+            self.copy_diagnostic_button.setEnabled(False)
+        else:
+            self._display_connection_failure(result.get('diagnostic') or {})
+        self._nov_connection_feedback(result)
+
+    @progress_view('vcenter')
+    def _display_connection_failure(self, diagnostic: dict) -> None:
+        from vstacklens.application.connection_probe import display_connection_diagnostic, format_connection_diagnostic
+        diagnostic = display_connection_diagnostic(diagnostic)
+        self.progress_bar.setValue(100)
+        self.stage_label.setText('无法连接 vCenter')
+        message = diagnostic.get('message') or '连接 vCenter 未成功。'
+        actions = diagnostic.get('suggested_actions') or []
+        self.status_label.setText(hide_rule_ids('\n'.join([message, *(f'建议：{action}' for action in actions)])))
+        self._last_connection_diagnostic = format_connection_diagnostic(diagnostic)
+        previous = self.result_summary.toPlainText()
+        self.result_summary.setPlainText((previous + '\n' if previous else '') + self._last_connection_diagnostic)
+        self.copy_diagnostic_button.setEnabled(True)
+        # Reveal the reason when the user is still on this task; never switch
+        # their page after they have moved elsewhere.
+        def reveal():
+            if (getattr(self, '_active_module', '') == 'inspection_center'
+                    and self.inspection_pages.currentIndex() == 1
+                    and self._current_connection_product()=='vcenter'):
+                area = self.inspection_pages.widget(1)
+                if isinstance(area, QScrollArea):
+                    area.ensureWidgetVisible(self.stage_label, 0, 20)
+        QTimer.singleShot(0, self, reveal)
+
+    def _copy_connection_diagnostic(self) -> None:
+        if self._last_connection_diagnostic:
+            QApplication.clipboard().setText(self._last_connection_diagnostic)
+
+    @progress_view('vcenter')
+    def _connection_test_finished(self, worker=None) -> None:
+        from shiboken6 import isValid
+        worker = worker or self.sender()
+        if worker is None or not isValid(worker):
+            return
+        if not worker.wait(0):
+            QTimer.singleShot(10, self, lambda source=worker: self._connection_test_finished(source))
+            return
+        if worker is self._connection_test_worker:
+            self._connection_test_worker = None
+            current_inputs = self._connection_test_revision == self.__dict__.get("_connection_input_revision", 0)
+            if not self._connection_test_received and current_inputs and not self._batch_closing:
+                self.stage_label.setText('连接测试未完成')
+                self.status_label.setText('测试未能完成，请查看运行日志后重试。')
+                self.progress_bar.setRange(0, 100)
+                self.progress_bar.setValue(0)
+            self.connection_test_button.setText('测试连接')
+            self.connection_test_button.setEnabled(not self._batch_closing and not self._running)
+            self.start_button.setEnabled(not self._batch_closing and not self._running)
+        worker.deleteLater()
 
     def _start_log_analysis(self) -> None:
         cfg = self._current_log_analysis_config()
         errors = self.service.validate_log_analysis_config(cfg)
         if errors:
-            QMessageBox.warning(self, "日志分析校验失败", "\n".join(errors))
+            QMessageBox.warning(self, "日志分析校验失败", hide_rule_ids("\n".join(errors)))
             return
         if self.log_cloud_enabled_input.isChecked() and not cfg.cloud_assist_enabled:
             if self._current_privacy_level() == "local-only":
@@ -2335,6 +2901,8 @@ class MainWindow(ProductInspectionMixin, TrayRuntimeMixin, ScheduledInspectionMi
                 self.log_result_summary.setText(ui_text("当前模型配置档案未配置完整或尚未保存，已自动切换为本地规则分析。"))
         self.current_log_result = None
         self.log_start_button.setEnabled(False)
+        self.log_cancel_button.show()
+        self.log_cancel_button.setEnabled(True)
         self._log_step_index=0;self._batch2_log_state("started","进行中")
         self.open_log_html_button.setEnabled(False)
         self.open_log_word_button.setEnabled(False)
@@ -2348,6 +2916,7 @@ class MainWindow(ProductInspectionMixin, TrayRuntimeMixin, ScheduledInspectionMi
         self.log_worker.progress.connect(self._log_analysis_progress)
         self.log_worker.completed.connect(self._log_analysis_completed)
         self.log_worker.failed.connect(self._log_analysis_failed)
+        self.log_worker.cancelled.connect(self._log_analysis_cancelled)
         self.log_worker.finished.connect(self._log_worker_finished)
         self.log_worker.start()
 
@@ -2355,7 +2924,7 @@ class MainWindow(ProductInspectionMixin, TrayRuntimeMixin, ScheduledInspectionMi
         cfg = self._current_upgrade_compat_config()
         errors = self.service.validate_upgrade_compat_config(cfg)
         if errors:
-            QMessageBox.warning(self, "升级兼容性校验失败", "\n".join(errors))
+            QMessageBox.warning(self, "升级兼容性校验失败", hide_rule_ids("\n".join(errors)))
             return
         self.current_upgrade_result = None
         self.upgrade_workspace.set_phase("running")
@@ -2391,6 +2960,9 @@ class MainWindow(ProductInspectionMixin, TrayRuntimeMixin, ScheduledInspectionMi
         if progress.error: self.upgrade_result_summary.setText(ui_text(friendly_error_message(progress.error)))
 
     def _upgrade_compat_completed(self, result: UpgradeCompatResult) -> None:
+        from vstacklens.desktop.field_scope import worker_matches_database
+        if not worker_matches_database(self):
+            return
         self._batch2_upgrade_results(result)
         self.upgrade_workspace.set_phase("cancelled" if result.cancelled else "failed" if result.connection_diagnostic else "completed")
         self.upgrade_tree_height.queue()
@@ -2403,7 +2975,13 @@ class MainWindow(ProductInspectionMixin, TrayRuntimeMixin, ScheduledInspectionMi
         self.upgrade_open_html_button.setEnabled(bool(result.html_path and result.html_path.exists()))
         self.upgrade_progress_bar.setValue(100)
         self.upgrade_stage_label.setText("已取消" if result.cancelled else "完成" if not result.connection_diagnostic else "连接诊断完成")
-        self.upgrade_status_label.setText(ui_text("已取消，未生成报告。" if result.cancelled else (result.connection_diagnostic or "独立 HTML 升级兼容性报告已生成。")))
+        pdf_error = getattr(result, 'pdf_error', None)
+        pdf_available = getattr(result, 'pdf_path', None) and result.pdf_path.is_file()
+        delivery = ('HTML 已生成；PDF 未生成：' + pdf_error) if pdf_error else (
+            'HTML 与 PDF 已生成。' if pdf_available else 'HTML 已生成；PDF 文件未生成。')
+        notices = '；'.join(getattr(result, 'report_warnings', []))
+        self.upgrade_status_label.setText(ui_text('已取消，未生成报告。' if result.cancelled else
+                                                 (result.connection_diagnostic or delivery) + ('；' + notices if notices else '')))
         if result.connection_diagnostic:
             for metric_card in (self.upgrade_metric_total, self.upgrade_metric_pass, self.upgrade_metric_fail, self.upgrade_metric_unknown):
                 self._set_upgrade_metric_value(metric_card, "—")
@@ -2413,7 +2991,7 @@ class MainWindow(ProductInspectionMixin, TrayRuntimeMixin, ScheduledInspectionMi
             self._set_upgrade_metric_value(self.upgrade_metric_pass, result.summary.get("passed", 0))
             self._set_upgrade_metric_value(self.upgrade_metric_fail, result.summary.get("failed", 0))
             self._set_upgrade_metric_value(self.upgrade_metric_unknown, result.summary.get("unknown", 0))
-            self.upgrade_server_summary.setText("\n".join(f"{item.get('model') or '未采集'}：{item.get('status')} · {item.get('detail')}" for item in result.server_results) or "未采集到主机 SMBiosModel。")
+            self.upgrade_server_summary.setText("\n".join(f"{item.get('model') or '资料不足'}：{item.get('status')} · {item.get('detail')}" for item in result.server_results) or "主机 SMBiosModel 资料不足。")
         self.upgrade_device_table.setRowCount(0)
         for item in result.device_results:
             row = self.upgrade_device_table.rowCount()
@@ -2428,11 +3006,14 @@ class MainWindow(ProductInspectionMixin, TrayRuntimeMixin, ScheduledInspectionMi
         else:
             lines.append(f"设备：{result.summary.get('total', 0)} · 通过：{result.summary.get('passed', 0)} · 不通过：{result.summary.get('failed', 0)} · 无法确定：{result.summary.get('unknown', 0)}")
         if result.html_path: lines.append(f"HTML 报告：{result.html_path}")
+        if getattr(result, 'pdf_path', None): lines.append(f'PDF 报告：{result.pdf_path}')
+        if pdf_error: lines.append('PDF 未生成：' + pdf_error)
         if result.collection_warnings: lines.append(f"采集警告：{len(result.collection_warnings)} 项")
         self.upgrade_result_summary.setText(ui_text("\n".join(lines)))
         self._refresh_upgrade_hcl_status()
         self._upgrade_task_phase_changed(self.upgrade_workspace.phase)
 
+    @database_view
     def _upgrade_compat_failed(self, error: str) -> None:
         self.upgrade_workspace.set_phase("failed")
         self.upgrade_start_button.setEnabled(True)
@@ -2455,6 +3036,9 @@ class MainWindow(ProductInspectionMixin, TrayRuntimeMixin, ScheduledInspectionMi
         self._batch2_metric_status(card,value)
 
     def _log_analysis_completed(self, result: LogAnalysisResult) -> None:
+        from vstacklens.desktop.field_scope import worker_matches_database
+        if not worker_matches_database(self):
+            return
         self._batch2_log_state("completed","完成")
         self.current_log_result = result
         self.log_start_button.setEnabled(True)
@@ -2518,6 +3102,26 @@ class MainWindow(ProductInspectionMixin, TrayRuntimeMixin, ScheduledInspectionMi
         self.log_result_summary.setText(ui_text("\n".join(lines)))
         self._refresh_all_data()
 
+    def _cancel_log_analysis(self):
+        worker = self.log_worker
+        if worker is not None and worker.isRunning():
+            worker.request_cancel()
+            self.log_cancel_button.setEnabled(False)
+            self.log_status_label.setText("已请求取消，等待当前步骤安全结束。")
+
+    @database_view
+    def _log_analysis_cancelled(self):
+        self.current_log_result = None
+        self._batch2_log_state("cancelled", "已取消")
+        self.log_workspace.set_phase("cancelled")
+        self.log_stage_label.setText("已取消")
+        self.log_status_label.setText("日志分析已取消，未生成本次报告。")
+        self.log_result_summary.setText("已取消")
+        for button in (self.open_log_html_button, self.open_log_word_button, self.open_log_dir_button):
+            button.setEnabled(False)
+        self._refresh_all_data()
+
+    @database_view
     def _log_analysis_failed(self, error: str) -> None:
         self._batch2_log_state("failed","失败")
         message = friendly_error_message(error)
@@ -2548,6 +3152,8 @@ class MainWindow(ProductInspectionMixin, TrayRuntimeMixin, ScheduledInspectionMi
             self.log_result_summary.setText(ui_text(friendly_error_message(progress.error)))
 
     def _log_worker_finished(self) -> None:
+        self.log_start_button.setEnabled(True)
+        self.log_cancel_button.hide()
         if self.log_worker is not None:
             self.log_worker.deleteLater()
             self.log_worker = None
@@ -2568,50 +3174,542 @@ class MainWindow(ProductInspectionMixin, TrayRuntimeMixin, ScheduledInspectionMi
     def _compat_db_path(self) -> Path:
         return self.service.isolated_upgrade_compat_database_path(self._db_path())
 
+    def _desktop_refresh_request(self) -> DesktopRefreshRequest:
+        db = self._db_path().expanduser().resolve()
+        compat = self._compat_db_path().expanduser().resolve()
+        root = Path(self.default_report_dir_input.path_value() or self.report_dir_input.path_value()
+                    or DesktopInspectionConfig().report_output_dir).expanduser().resolve()
+        scope = self._workbench_request_scope(db)
+        selection = self._refresh_history_selection if self._refresh_history_scope == scope else None
+        baseline, comparison = selection if selection else (None, None)
+        return DesktopRefreshRequest(
+            db, root, compat, scope[1], scope[2], baseline, comparison,
+            database_signature(db), database_signature(compat), group_key=scope[3] if len(scope) > 3 else None,
+            browse_run_id=self.__dict__.get("_browse_run_id") if self.__dict__.get("_browse_scope") == scope else None,
+        )
+
     def _refresh_all_data(self) -> None:
-        if getattr(self, "_refreshing_data", False):
+        if getattr(self, "_refreshing_data", False) or self._batch_closing:
+            return
+        from vstacklens.desktop.field_scope import reset_database_views
+        reset_database_views(self)
+        request = self._desktop_refresh_request()
+        if self._waiting_for_group_choice(request):
+            return
+        if request.scope != self._data_refresh_scope:
+            self._show_data_loading()
+            self._data_refresh_scope = request.scope
+        worker = self._data_refresh_worker
+        if worker and worker.request == request and not worker.isInterruptionRequested():
+            self._data_refresh_pending = None
+            return
+        if self._data_refresh_pending == request:
+            return
+        self._data_refresh_pending = request
+        last = self._data_refresh_last
+        if last is None or last.db_path != request.db_path or last.db_signature != request.db_signature:
+            self._archive_refresh_pending = True
+            # A save can change which archive row is selected. Do not allow an
+            # edit/toggle on an old row while the refreshed list is pending.
+            self.environment_table.setEnabled(False)
+            for control in (self.environment_edit_button, self.environment_toggle_button,
+                            self.environment_history_button, *self.environment_links.values()):
+                control.setEnabled(False)
+        if worker:
+            worker.request_cancel()
+        else:
+            self._schedule_data_refresh()
+
+    def _schedule_data_refresh(self) -> None:
+        if self._data_refresh_scheduled or self._batch_closing:
+            return
+        self._data_refresh_scheduled = True
+        QTimer.singleShot(0, self._start_data_refresh)
+
+    def _start_data_refresh(self) -> None:
+        self._data_refresh_scheduled = False
+        if self._batch_closing or self._data_refresh_worker or not self._data_refresh_pending:
+            return
+        request = self._data_refresh_pending
+        self._data_refresh_pending = None
+        if self._report_scan_worker is not None:
+            self._report_scan_pending = None
+            self._report_scan_worker.request_cancel()
+        import inspect
+
+        options = {"include_preview": self._overview is None}
+        if "base_result" in inspect.signature(DesktopRefreshWorker).parameters:
+            options["base_result"] = self.__dict__.get("_last_desktop_display_result")
+        worker = DesktopRefreshWorker(self._data_refresh_service, request, self, **options)
+        self._data_refresh_worker = worker
+        worker.preview_ready.connect(self._data_refresh_preview)
+        worker.completed.connect(self._data_refresh_completed)
+        worker.failed.connect(self._data_refresh_failed)
+        worker.source_changed.connect(self._data_refresh_source_changed)
+        worker.group_retired.connect(self._workbench_group_retired)
+        worker.finished.connect(self._data_refresh_finished)
+        worker.start()
+
+    def _request_report_scan(self, request: DesktopRefreshRequest) -> None:
+        if self._batch_closing or self._waiting_for_group_choice(request):
+            return
+        if self._report_scan_worker is not None:
+            self._report_scan_pending = request
+            self._report_scan_worker.request_cancel()
+            return
+        # Each worker gets its own cache dictionaries; already reconstructed
+        # immutable results can be reused without sharing mutable cache state.
+        service = copy(self._data_refresh_service)
+        service._customer_caliber_cache = dict(self._data_refresh_service._customer_caliber_cache)
+        service._customer_caliber_summary_cache = dict(self._data_refresh_service._customer_caliber_summary_cache)
+        service._customer_caliber_sources = dict(self._data_refresh_service._customer_caliber_sources)
+        service._fingerprint_guard = None
+        worker = DesktopReportScanWorker(service, request, self)
+        self._report_scan_worker = worker
+        worker.completed.connect(self._report_scan_completed)
+        worker.failed.connect(self._report_scan_failed)
+        worker.source_changed.connect(self._report_scan_source_changed)
+        worker.group_retired.connect(self._workbench_group_retired)
+        worker.finished.connect(self._report_scan_finished)
+        worker.start()
+
+    def _report_scan_completed(self, request, result) -> None:
+        if (self.sender() is self._report_scan_worker and not self._batch_closing
+                and self._data_refresh_worker is None and self._data_refresh_pending is None
+                and request == self._desktop_refresh_request()):
+            rows, formats, metadata, targets, cache_writes = result
+            self._desktop_report_formats.update(formats)
+            self._report_metadata.update(metadata)
+            self._report_targets.update(targets)
+            self._populate_reports(self._merge_product_report_items(rows))
+            self._queue_caliber_cache_writes(cache_writes)
+
+    def _report_scan_failed(self, message: str) -> None:
+        if self.sender() is self._report_scan_worker and not self._batch_closing:
+            self.report_center_empty.setText(message)
+
+    def _report_scan_source_changed(self, request) -> None:
+        if self.sender() is self._report_scan_worker and not self._batch_closing:
+            self._report_scan_pending = self._desktop_refresh_request()
+
+    def _report_scan_finished(self, worker=None) -> None:
+        from shiboken6 import isValid
+        worker = worker or self.sender()
+        if worker is None or not isValid(worker):
+            return
+        if not worker.wait(0):
+            QTimer.singleShot(10, self, lambda source=worker: self._report_scan_finished(source))
+            return
+        if worker is self._report_scan_worker:
+            self._report_scan_worker = None
+            request = self._report_scan_pending
+            self._report_scan_pending = None
+            if (request is not None and not self._batch_closing and self._data_refresh_worker is None
+                    and request == self._desktop_refresh_request()):
+                self._request_report_scan(request)
+        worker.deleteLater()
+
+    def _data_refresh_preview(self, request: DesktopRefreshRequest, dashboard: DashboardData, preview_data) -> None:
+        worker = self.sender()
+        if (worker is not self._data_refresh_worker or self._batch_closing
+                or self._data_refresh_pending or request != self._desktop_refresh_request()):
+            return
+        if (self._data_refresh_last is not None and self._overview is not None
+                and self._data_refresh_last.scope == request.scope):
+            return  # Keep the complete current view until the new snapshot is ready.
+        try:
+            self._task_numbers, self._desktop_report_formats = preview_data
+            self._populate_dashboard(dashboard)
+            if getattr(self, '_active_module', '') == 'dashboard':
+                self._update_current_object_bar()
+                # The preview can arrive while the first native frame is still
+                # being painted; schedule a complete navigation repaint too.
+                self.nav.viewport().update()
+                self.update()
+            self._legacy_home_preview = bool(dashboard.has_data)
+            if self._legacy_home_preview and self._legacy_dashboard_page is not None:
+                self._mark_legacy_trend_pending()
+        except Exception:  # The full refresh may still succeed independently.
+            LOGGER.exception('Desktop dashboard preview could not be displayed')
+            self._overview = None
+            self._show_data_error()
+
+    def _data_refresh_completed(self, result: DesktopRefreshResult) -> None:
+        worker = self.sender()
+        if worker is not self._data_refresh_worker or self._batch_closing:
+            return
+        current = self._desktop_refresh_request()
+        if self._data_refresh_pending or result.request != current:
+            if current.scope != self._data_refresh_scope:
+                self._show_data_loading()
+                self._data_refresh_scope = current.scope
+            self._data_refresh_pending = current
             return
         self._refreshing_data = True
         try:
-            self._refresh_all_data_impl()
+            if result.browse_rejected or result.request.browse_run_id is None:
+                self._browse_run_id = None
+                self._browse_scope = None
+            if result.browse_rejected:
+                from dataclasses import replace
+
+                result = replace(result, request=replace(result.request, browse_run_id=None))
+            result = self._adopt_result_group(result)
+            self._refresh_all_data_impl(result)
+            self._data_refresh_last = result.request
+            self._queue_caliber_cache_writes(result.cache_writes)
+        except Exception:  # noqa: BLE001 - do not replace a failed load with a healthy view.
+            LOGGER.exception("Desktop local data could not be displayed")
+            self._show_data_error()
         finally:
             self._refreshing_data = False
 
-    def _refresh_all_data_impl(self) -> None:
-        db_path = self._db_path()
-        dashboard = self.service.get_latest_valid_desktop_data(db_path)
+    def _data_refresh_failed(self, message: str) -> None:
+        if self.sender() is not self._data_refresh_worker or self._data_refresh_pending or self._batch_closing:
+            return
+        if self.__dict__.get("_browse_pending") and self.__dict__.get("_browse_run_id"):
+            self._return_to_latest()
+            self.risk_empty.setText("历史记录读取失败，正在返回最新")
+            self.asset_empty.setText(self.risk_empty.text())
+            return
+        self._show_data_error(message)
+
+    def _data_refresh_source_changed(self, request) -> None:
+        if self.sender() is self._data_refresh_worker and not self._batch_closing:
+            self._data_refresh_pending = self._desktop_refresh_request()
+
+    def _data_refresh_finished(self, worker=None) -> None:
+        from shiboken6 import isValid
+        worker = worker or self.sender()
+        if worker is None or not isValid(worker):
+            return
+        if not worker.wait(0):
+            QTimer.singleShot(10, self, lambda source=worker: self._data_refresh_finished(source))
+            return
+        if worker is not self._data_refresh_worker:
+            return
+        self._data_refresh_worker = None
+        worker.deleteLater()
+        if self._batch_closing:
+            self._finish_safe_close()
+        elif self._data_refresh_pending:
+            self._schedule_data_refresh()
+
+    def _queue_caliber_cache_writes(self, writes) -> None:
+        if self._batch_closing:
+            return
+        for entry in writes:
+            db, run_id, version, fingerprint = entry[:4]
+            self._caliber_write_pending[(str(db), run_id, version, fingerprint)] = entry
+        if self._caliber_write_pending and self._caliber_write_worker is None:
+            QTimer.singleShot(0, self._start_caliber_cache_writer)
+
+    def _start_caliber_cache_writer(self) -> None:
+        if self._batch_closing or self._caliber_write_worker is not None or not self._caliber_write_pending:
+            return
+        writes = list(self._caliber_write_pending.values())
+        self._caliber_write_pending.clear()
+        worker = DesktopCaliberCacheWorker(writes, self)
+        self._caliber_write_worker = worker
+        worker.finished.connect(self._caliber_cache_writer_finished)
+        worker.start()
+
+    def _caliber_cache_writer_finished(self, worker=None) -> None:
+        from shiboken6 import isValid
+        worker = worker or self.sender()
+        if worker is None or not isValid(worker):
+            return
+        if not worker.wait(0):
+            QTimer.singleShot(10, self, lambda source=worker: self._caliber_cache_writer_finished(source))
+            return
+        if worker is not self._caliber_write_worker:
+            return
+        self._caliber_write_worker = None
+        worker.deleteLater()
+        if self._batch_closing:
+            self._caliber_write_pending.clear()
+            self._finish_safe_close()
+        elif self._caliber_write_pending:
+            QTimer.singleShot(0, self._start_caliber_cache_writer)
+
+    def _shutdown_data_refresh(self) -> None:
+        self._data_refresh_pending = None
+        self._caliber_write_pending.clear()
+        worker = self._data_refresh_worker
+        if worker is not None:
+            if worker.isRunning():
+                worker.request_cancel()
+            worker.wait()
+        if self._upgrade_status_worker is not None:
+            self._upgrade_status_worker.wait()
+        if self._report_scan_worker is not None:
+            self._report_scan_worker.request_cancel()
+            self._report_scan_worker.wait()
+        if self._connection_test_worker is not None:
+            self._connection_test_worker.request_cancel()
+            self._connection_test_worker.wait()
+        if self._caliber_write_worker is not None:
+            self._caliber_write_worker.request_cancel()
+            self._caliber_write_worker.wait()
+
+    def _active_workers(self):
+        workers = super()._active_workers()
+        workers.extend(w for w in self.__dict__.get('_nov_read_workers',[]) if w not in workers)
+        deep=self.__dict__.get('_deep_worker')
+        if deep is not None and deep not in workers:workers.append(deep)
+        export = self.__dict__.get('_history_export_worker')
+        if export is not None and export not in workers:workers.append(export)
+        manual = self.__dict__.get('_nov_manual_worker')
+        if manual is not None and manual not in workers:workers.append(manual)
+        # Keep the native worker owned until its queued finished callback runs.
+        worker = self._data_refresh_worker
+        if worker is not None and worker not in workers:
+            workers.append(worker)
+        worker = self._upgrade_status_worker
+        if worker is not None and worker not in workers:
+            workers.append(worker)
+        worker = self._report_scan_worker
+        if worker is not None and worker not in workers:
+            workers.append(worker)
+        worker = self._connection_test_worker
+        if worker is not None and worker not in workers:
+            workers.append(worker)
+        worker = self._caliber_write_worker
+        if worker is not None and worker not in workers:
+            workers.append(worker)
+        return workers
+
+    def _show_data_loading(self) -> None:
+        request = self._desktop_refresh_request()
+        previous = self.__dict__.get("_last_desktop_display_result")
+        self._historical_view = None
+        self._browse_pending = bool(request.browse_run_id)
+        if previous and previous.request.environment_scope == request.environment_scope:
+            if previous.request.browse_run_id != request.browse_run_id:
+                self._browse_pending = True
+                self._nov_asset_selected = None
+                self.risk_splitter.hide()
+                self.asset_splitter.hide()
+                self.risk_empty.setText("正在加载")
+                self.asset_empty.setText("正在加载")
+                self.risk_empty.show()
+                self.asset_empty.show()
+                self._sync_history_banners()
+                return
+        self._sync_history_banners()
+        self._restore_home_cache()
+        self._home_data = {}
+        self._nov_history_rows = []
+        self._nov_asset_selected = None
+        self._nov_tasks.setRowCount(0)
+        self._nov_history_export.setEnabled(False)
+        self._nov_history_stack.hide()
+        self._nov_history_message.setText("正在加载")
+        self._nov_history_message.show()
+        # Clear the previous scope before it can be mistaken for the new one.
+        self._overview = None
+        self._archive_history_cache = {}
+        self._asset_records = []
+        self._desktop_report_formats = {}
+        self._report_metadata = {}
+        self._report_targets = {}
+        self._environment_has_runs = False
+        self._product_data = {'loading': True, 'ready': False, 'targets': [], 'rows': [], 'runs': {}, 'target_runs': {}}
+        self._task_numbers = {}
+        self._scope_overview = None
+        self._caliber_run_id = None
+        self._all_risk_items = []
+        self._risk_items = []
+        self._asset_items = []
+        self._check_evidence_items = []
+        self._history_comparison = None
+        self._sync_history_report_actions()
+        if self._legacy_dashboard_page is not None:
+            self._legacy_home_loading_label.setText("正在加载本地巡检记录…")
+            self.dashboard_stack.setCurrentIndex(2)
+        if not getattr(self, "_product_targets", []):
+            # Before target identities load, do not let an unbound product
+            # credential draft be overwritten by the first target selection.
+            for index in (1, 2):
+                self.product_connection_tabs.widget(index).setEnabled(False)
+        self._populate_risk_table()
+        self.risk_empty.setText("正在加载当前环境的风险记录…")
+        self._populate_asset_table()
+        self.asset_empty.setText("正在加载当前环境的资产记录…")
+        for button in self.asset_category_buttons.values():
+            button.setText(button.text().rsplit(" ", 1)[0] + " —")
+        self.asset_detail_dialog.hide()
+        if self._legacy_dashboard_page is not None:
+            self._populate_check_evidence()
+            self.dashboard_certificate_summary.setText("正在加载证书和授权核验记录…")
+        self._report_items = []
+        blocked = self.report_list.blockSignals(True)
+        self.report_list.setRowCount(0)
+        self.report_list.blockSignals(blocked)
+        self.report_splitter.hide()
+        self.report_delivery.hide()
+        for control in (self.open_selected_report_button, self.open_selected_dir_button,
+                        self.report_copy_path_button, self.report_word_button,
+                        self.report_pdf_button, self.delete_report_button):
+            control.setEnabled(False)
+        self.report_center_empty.setText("正在加载报告记录…")
+        self.report_center_empty.show()
+        self.report_empty_action.hide()
+        if hasattr(self, "product_result_table"):
+            blocked = self.product_result_table.blockSignals(True)
+            self.product_result_table.setRowCount(0)
+            self.product_result_table.blockSignals(blocked)
+            self._product_result_checks = []
+            self._product_result_displayed_run_id = None
+            self.product_result_detail.clear()
+            self.product_result_summary.setText("正在加载当前范围的产品结果…")
+        self.history_content.hide()
+        self.history_empty.show()
+        self.history_empty_text.setText("正在加载历史对比…")
+        self.history_compare_button.setEnabled(False)
+        for combo in (self.baseline_run_combo, self.comparison_run_combo):
+            blocked = combo.blockSignals(True)
+            combo.clear()
+            combo.blockSignals(blocked)
+        self._populate_desktop_tasks(self.inspection_tasks_table, [])
+        self.inspection_latest_task.setText("正在加载巡检记录…")
+        self.inspection_latest_state.setText("加载中")
+        self.current_object_label.setText("正在加载当前环境的本地数据…")
+
+    def _show_data_error(self, message: str = "本地数据加载失败，请稍后重试。") -> None:
+        self.home_page.show_error(message)
+        self._nov_history_message.setText(message)
+        self._nov_history_message.show()
+        self._data_refresh_last = None
+        self._asset_records = []
+        self._desktop_report_formats = {}
+        self._report_metadata = {}
+        self._report_targets = {}
+        self._environment_has_runs = False
+        self._product_data = {'ready': False, 'targets': [], 'rows': [], 'runs': {}, 'target_runs': {}}
+        self._overview = None
+        self._scope_overview = None
+        self._caliber_run_id = None
+        self._all_risk_items = []
+        self._risk_items = []
+        self._asset_items = []
+        self._report_items = []
+        if self._legacy_dashboard_page is not None:
+            self._legacy_home_loading_label.setText(message)
+            self.dashboard_stack.setCurrentIndex(2)
+        self.risk_splitter.hide()
+        self.risk_empty.setText(message)
+        self.risk_empty.show()
+        self.asset_splitter.hide()
+        self.asset_empty.setText(message)
+        self.asset_empty.show()
+        self.report_splitter.hide()
+        self.report_delivery.hide()
+        for control in (self.open_selected_report_button, self.open_selected_dir_button,
+                        self.report_copy_path_button, self.report_word_button,
+                        self.report_pdf_button, self.delete_report_button):
+            control.setEnabled(False)
+        self.report_center_empty.setText(message)
+        self.report_center_empty.show()
+        self.history_content.hide()
+        self.history_empty_text.setText(message)
+        self.history_empty.show()
+        self.current_object_label.setText(message)
+        self.environment_table.setEnabled(False)
+        for control in (self.environment_edit_button, self.environment_toggle_button,
+                        self.environment_history_button, *self.environment_links.values()):
+            control.setEnabled(False)
+
+    def _refresh_all_data_impl(self, result: DesktopRefreshResult) -> None:
+        from dataclasses import fields, replace
+        previous = getattr(self, '_last_desktop_display_result', None)
+        self._browse_pending = False
+        if previous is not None and result.home_view is previous.home_view and result.dashboard is previous.dashboard:
+            self._bind_result_view(result)
+            self._last_desktop_display_result = replace(result, cache_writes=[])
+            return
+        if (previous is not None and self._overview is not None and previous.request.scope == result.request.scope
+                and previous.request.baseline_run_id == result.request.baseline_run_id
+                and previous.request.comparison_run_id == result.request.comparison_run_id
+                and all(getattr(previous,field.name)==getattr(result,field.name)
+                        for field in fields(result) if field.name not in {'request','cache_writes'})):
+            self.environment_table.setEnabled(True)
+            self._environment_selected()
+            self._archive_refresh_pending = False
+            self._last_desktop_display_result = replace(result, cache_writes=[])
+            return
+        self._desktop_report_formats = result.report_formats
+        self._report_metadata = result.report_metadata
+        self._report_targets = result.report_targets
+        self._environment_has_runs = result.environment_has_runs
+        self._product_data = result.products
+        self._sync_current_product_delivery_buttons()
+        self._task_numbers = result.task_numbers
+        if not self._close_choice_edited:
+            self.close_choice_combo.setCurrentIndex(self.close_choice_combo.findData(result.close_choice))
+        if result.close_choice_error:
+            self.status_label.setText("关闭设置读取失败，本次仍需明确选择；不会自动隐藏窗口。")
+        self._home_data = result.home_view
+        self._nov_archive_versions = {k:v.get("version") for k,v in result.home_view.get("archive_metadata",{}).items()}
+        self._nov_customers = result.home_view.get("customers",[])
+        dashboard = result.scoped_dashboard
         self._populate_dashboard(dashboard)
-        scope = {"environment_id": self._environment_id} if self._environment_id else {}
-        self._scope_overview = self.service.get_latest_valid_desktop_data(db_path, **scope) if scope else dashboard
-        scoped_data = self._scope_overview
-        history_rows = self.service.list_report_history(db_path, **scope)
+        self._scope_overview = result.scoped_dashboard
+        history_rows = result.history_rows
         self._populate_desktop_tasks(self.inspection_tasks_table, history_rows)
         latest = history_rows[0] if history_rows else None
-        self.inspection_latest_task.setText(f"{self._short_task(latest.run_id)} · {local_time(latest.finished_at or latest.updated_at)}" if latest else "尚无巡检记录")
+        latest_text = "尚无巡检记录"
+        if latest:
+            latest_text = f"{self._short_task(latest.run_id)} · {local_time(latest.finished_at or latest.updated_at)}"
+        self.inspection_latest_task.setText(latest_text)
         self.inspection_latest_task.setToolTip(latest.run_id if latest else "")
-        self.inspection_latest_state.setText(ui_text(latest.run_status) if latest else "等待开始")
+        latest_status = ui_text(latest.run_status) if latest else "等待开始"
+        if latest and getattr(latest, "connection_failed", False):
+            latest_status = "连接失败"
+        self.inspection_latest_state.setText(latest_status)
         self.inspection_latest_state.setProperty("status", latest.run_status if latest else "unknown")
-        report_root = Path(self.default_report_dir_input.path_value() or self.report_dir_input.path_value() or DesktopInspectionConfig().report_output_dir)
-        self._populate_reports(
-            self._merge_product_report_items(self.service.list_report_packages(
-                db_path,
-                report_root=report_root,
-                compat_db_path=self._compat_db_path(),
-                **scope,
-            ))
-        )
-        self._caliber_run_id = scoped_data.run_id
-        self._risk_items = self.service.list_platform_findings(db_path, scoped_data.run_id, include_non_reported=self.risk_non_reported.isChecked()) if scoped_data.run_id else []
-        self._asset_items = self.service.list_platform_assets(db_path, scoped_data.run_id) if scoped_data.run_id else []
-        self._check_evidence_items = self.service.list_certificate_license_evidence(db_path, scoped_data.run_id) if scoped_data.run_id else []
-        self._populate_risk_table()
-        self._populate_asset_table()
-        self._populate_check_evidence()
-        self._populate_vcenter_center()
+        self.report_center_empty.setText("尚无实际生成的报告")
+        self._populate_reports(self._merge_product_report_items(result.report_items))
+        self._check_evidence_items = result.evidence_items
+        self._bind_result_view(result)
+        if self._legacy_dashboard_page is not None:
+            self._populate_check_evidence()
+        self.environment_table.setEnabled(True)
+        self._populate_vcenter_center(result.archives, result.archive_histories)
+        self._modern_environment_table()
+        if getattr(self, '_field_bank_rebind', False):
+            self._nov_populate_batch_targets()
+            self._nov_new_plan()
+            self._field_bank_rebind = False
+        if 'upgrade_compat' in getattr(self, '_loaded_modules', set()) or hasattr(self, 'upgrade_vcenter_input'):
+            from vstacklens.desktop.field_scope import sync_upgrade_customer
+            sync_upgrade_customer(self)
         self._populate_product_targets()
-        self._populate_history_compare()
+        for index in (1, 2):
+            self.product_connection_tabs.widget(index).setEnabled(True)
+        # The new history tabs share the selectors, while rendering their own saved projection.
+        self._history_comparison = result.history_comparison
+        self._populate_history_options(result.history_comparison)
         self._update_current_object_bar()
         self._localize_visible_text()
+        self._archive_refresh_pending = False
+        self._last_desktop_display_result = replace(result, cache_writes=[])
+        self._workbench_data_ready(result)
+
+    def _bind_result_view(self, result):
+        self._customer_risk_view = getattr(result, "customer_risk_view", {})
+        self._historical_view = result.historical_view
+        source = result.historical_view or result
+        self._caliber_run_id = source.run_id if result.historical_view else result.scoped_dashboard.run_id
+        self._asset_records = source.asset_records
+        self._asset_items = source.asset_items
+        self._all_risk_items = source.risk_items
+        self._risk_items = [
+            item for item in source.risk_items if self.risk_non_reported.isChecked() or not item.non_report_reason
+        ]
+        self._sync_history_banners()
+        self._populate_risk_table()
+        self._populate_asset_table()
 
     def _update_current_object_bar(self):
         from html import escape
@@ -2632,7 +3730,9 @@ class MainWindow(ProductInspectionMixin, TrayRuntimeMixin, ScheduledInspectionMi
         elif self._environment_id:
             env = next((e for e in self._environment_archives if e.environment_id == self._environment_id), None)
             text = escape(f"限定环境：{env.customer_name} / {env.name} · {env.address}" if env else "所选环境不存在，请取消环境限定")
-        elif not data or not data.has_data: text = "尚无巡检记录"
+        elif data is None:
+            text = "正在加载当前环境的本地数据…" if self._data_refresh_last is None else "尚无巡检记录"
+        elif not data.has_data: text = "尚无巡检记录"
         else:
             label_style = f'color:{COLORS["subtext"]};font-size:{TYPOGRAPHY["secondary"]}px;'
             value_style = f'font-size:{TYPOGRAPHY["context_value"]}px;font-weight:700;'
@@ -2644,7 +3744,10 @@ class MainWindow(ProductInspectionMixin, TrayRuntimeMixin, ScheduledInspectionMi
         self.clear_environment_button.setVisible(bool(self._environment_id or getattr(self, "_product_scope_target_id", None)))
 
     def _populate_dashboard(self, data: DashboardData) -> None:
-        return Layout3aMixin._populate_dashboard(self, data)
+        self._overview = data
+        self._legacy_home_preview = False
+        if self._legacy_dashboard_page is not None:
+            Layout3aMixin._populate_dashboard(self, data)
 
     @staticmethod
     def _dashboard_health_reason(status: str, health_impact: dict[str, int]) -> str:
@@ -2663,12 +3766,12 @@ class MainWindow(ProductInspectionMixin, TrayRuntimeMixin, ScheduledInspectionMi
     def _populate_reports(self, rows: list[ReportCenterItem]) -> None:
         Layout3a2Mixin._populate_reports(self, rows)
         if self._environment_id and not rows:
-            ids = self.service.environment_run_ids(self._db_path(), self._environment_id)
-            self.report_center_empty.setText("该环境尚无巡检记录，完成巡检后可查看报告。" if not ids else "该环境没有可用报告：生成未成功或文件缺失。历史巡检记录仍保留。")
+            self.report_center_empty.setText("该环境尚无巡检记录，完成巡检后可查看报告。" if not self._environment_has_runs else "该环境没有可用报告：生成未成功或文件缺失。历史巡检记录仍保留。")
         else:
             self.report_center_empty.setText("尚无实际生成的报告")
 
     def _populate_report_list(self, rows=None) -> None:
+        if hasattr(self,"_nov_report_page"):return self._modern_report_populate(rows)
         return Layout3a2Mixin._populate_report_list(self ,rows)
 
     def _populate_history_table(self, table: QTableWidget, rows: list[ReportHistoryItem]) -> None:
@@ -2696,16 +3799,18 @@ class MainWindow(ProductInspectionMixin, TrayRuntimeMixin, ScheduledInspectionMi
             table.horizontalHeader().setSectionResizeMode(2, QHeaderView.Stretch)
 
     def _populate_risk_table(self) -> None:
+        if hasattr(self,"_nov_risk_page"):return self._modern_risk_populate()
         return Layout3aMixin._populate_risk_table(self)
 
     def _risk_selection_changed(self, *_args) -> None:
+        if hasattr(self,"_nov_risk_page"):return self._modern_risk_selected()
         return Layout3aMixin._risk_selection_changed(self)
 
     def _engineer_risk_detail(self, item: PlatformFindingItem) -> None:
         affected = "、".join(item.affected_components) if item.affected_components else "无"
         source = self._business_source_label(item.object_type, item.source_path)
         self.risk_detail.setPlainText(
-            "\n".join(
+            ui_text("\n".join(
                 [
                     f"风险名称：{item.title}",
                     f"风险等级：{item.risk_level}",
@@ -2722,7 +3827,7 @@ class MainWindow(ProductInspectionMixin, TrayRuntimeMixin, ScheduledInspectionMi
                     f"参考说明：{item.explanation or item.evidence_summary or '已根据采集到的环境状态完成判断。'}",
                     f"受影响组件：{affected}",
                 ]
-            )
+            ))
         )
 
     def _format_raw_evidence(self, raw: dict[str, Any]) -> str:
@@ -2758,10 +3863,30 @@ class MainWindow(ProductInspectionMixin, TrayRuntimeMixin, ScheduledInspectionMi
             "reopened": "重新出现",
         }.get(status, "待跟进")
 
+    def _desktop_certificate_details(self):
+        from vstacklens.reports.certificate_details import certificate_details
+        assets={}
+        for asset in self._asset_records:
+            assets.setdefault(asset['object_type'],[]).append(asset)
+        return certificate_details(self._check_evidence_items,assets=assets,
+            collected_at=getattr(self._scope_overview,'finished_at',''))
+
+    def _desktop_license_details(self):
+        from vstacklens.reports.license_evidence import license_details
+        assets={}
+        for asset in self._asset_records:
+            assets.setdefault(asset['object_type'],[]).append(asset)
+        rows=license_details(self._check_evidence_items,assets=assets,
+            collected_at=getattr(self._scope_overview,'finished_at',''))
+        identities={(item.object_type,item.object_key or item.object_name) for item in self._check_evidence_items
+                    if item.rule_id in {'VSL-VC-006','VSL-HOST-023'}}
+        return [row for row in rows if (row['object_type'],row['object_key'] or row['name']) in identities]
+
     def _populate_check_evidence(self) -> None:
         if not hasattr(self, "dashboard_certificate_summary"):
             return
         if not self._check_evidence_items:
+            self._certificate_detail_rows=[]
             self.dashboard_certificate_summary.setText("本次评估未形成证书或授权核验记录；该区域保持评估受限，不按正常处理。")
             self.dashboard_certificate_list.clear()
             self.dashboard_certificate_list.hide()
@@ -2770,20 +3895,30 @@ class MainWindow(ProductInspectionMixin, TrayRuntimeMixin, ScheduledInspectionMi
             self.dashboard_certificate_toggle.setEnabled(False)
             self.dashboard_certificate_toggle.setText("查看核验明细")
             return
-        counts = {"success": 0, "warning": 0, "danger": 0}
+        counts = {"success": 0, "warning": 0, "danger": 0, "unknown": 0}
         details: list[str] = []
+        license_items = self._desktop_license_details()
+        license_by_key = {(row['object_type'],row['object_key']):row for row in license_items}
         ordered_items = sorted(
             self._check_evidence_items,
             key=lambda item: {"danger": 0, "warning": 1, "success": 2}.get(self._check_status_key(item.result_status), 3),
         )
         for item in self._check_evidence_items:
             key = self._check_status_key(item.result_status)
+            if item.rule_id in {'VSL-VC-006','VSL-HOST-023'}:
+                row = license_by_key.get((item.object_type,item.object_key)) or {}
+                key = {'正常':'success','即将过期':'warning','已过期':'danger'}.get(row.get('status'),'unknown')
+            if key == 'unknown':
+                counts['unknown'] += 1
+                continue
             if key == "success":
                 counts["success"] += 1
             elif key == "danger":
                 counts["danger"] += 1
             else:
                 counts["warning"] += 1
+            if item.rule_id in {'VSL-VC-005','VSL-HOST-008','VSL-VC-006','VSL-HOST-023'}:
+                continue
             details.append(
                 "\n".join(
                     [
@@ -2795,19 +3930,23 @@ class MainWindow(ProductInspectionMixin, TrayRuntimeMixin, ScheduledInspectionMi
                 )
             )
         self.dashboard_certificate_summary.setText(
-            f"已核验 {len(self._check_evidence_items)} 项：{counts['success']} 项正常，{counts['warning']} 项需关注，{counts['danger']} 项异常。"
+            f"已核验 {len(self._check_evidence_items)} 项：{counts['success']} 项正常，{counts['warning']} 项需关注，{counts['danger']} 项异常"
+            + (f"，{counts['unknown']} 项资料不足" if counts['unknown'] else '') + '。'
         )
-        certificate_items = [item for item in ordered_items if item.rule_id in {"VSL-VC-005", "VSL-HOST-008"}]
+        certificate_items = self._desktop_certificate_details()
+        display_items = [{**row,'days_text':f"{row['days']:g} 天" if row['days'] is not None else '资料不足'} for row in certificate_items]
+        display_items += [{**row,'days_text':row['days']} for row in license_items]
+        for row in display_items:
+            days=row['days_text']
+            details.append(f"对象：{row['name']}\n到期日期：{row['expiry_date'] or '资料不足'}\n剩余天数：{days}\n状态：{row['status']}")
         self.dashboard_certificate_list.clear()
-        for item in certificate_items[:6]:
-            observed = item.raw_evidence.get("observed_detail", {}) if isinstance(item.raw_evidence, dict) else {}
-            expires_on = str(observed.get("host_certificate_not_after") or "")
-            remaining = observed.get("host_certificate_days_remaining")
-            if not expires_on and item.rule_id == "VSL-VC-005":
-                remaining = item.current_observed
-            expiry_text = f"到期 {expires_on}" if expires_on else (f"剩余 {remaining} 天（到期日未采集）" if remaining not in (None, "", "未记录") else "到期日未采集")
-            label = f"{item.object_name} · {self._check_status_text(item.result_status)}\n{expiry_text}"
+        self._certificate_detail_rows = display_items[:min(6,len(certificate_items))]
+        for item in self._certificate_detail_rows:
+            days=item['days_text']
+            label = f"{item['name']} · {item['status']}\n到期 {item['expiry_date'] or '资料不足'} · 剩余 {days}"
             entry = QListWidgetItem(ui_text(label))
+            entry.setToolTip(ui_text(label))
+            entry.setForeground(QColor(COLORS['subtext'] if item['status']=='资料不足' else COLORS.get(item['risk_level'],COLORS['text'])))
             entry.setSizeHint(QSize(280, 52))
             self.dashboard_certificate_list.addItem(entry)
         self.dashboard_certificate_list.setVisible(self.dashboard_certificate_list.count() > 0)
@@ -2821,6 +3960,24 @@ class MainWindow(ProductInspectionMixin, TrayRuntimeMixin, ScheduledInspectionMi
         self._show_check_evidence_detail(self._check_evidence_items[row])
 
     def _show_check_evidence_detail(self, item: CheckEvidenceItem) -> None:
+        if item.rule_id in {'VSL-VC-006','VSL-HOST-023'}:
+            candidates=[row for row in self._desktop_license_details()
+                        if row['object_type']==item.object_type and ((item.object_key and row['object_key']==item.object_key)
+                        or (not item.object_key and row['name']==item.object_name))]
+            row=candidates[0] if len(candidates)==1 else {'name':item.object_name,'expiry_date':'资料不足','days':'资料不足','status':'资料不足'}
+            self.check_evidence_detail.setText(ui_text(f"对象：{row['name']}\n到期日期：{row['expiry_date']}\n剩余天数：{row['days']}\n状态：{row['status']}"))
+            return
+        if item.rule_id in {'VSL-VC-005','VSL-HOST-008'}:
+            candidates=[row for row in self._desktop_certificate_details()
+                        if (item.object_key and row['object_key']==item.object_key)
+                        or (not item.object_key and row['name']==item.object_name)]
+            if len(candidates)!=1:
+                self.check_evidence_detail.setText('资料不足')
+                return
+            row=candidates[0]
+            days=f"{row['days']:g} 天" if row['days'] is not None else '资料不足'
+            self.check_evidence_detail.setText(ui_text(f"对象：{row['name']}\n到期日期：{row['expiry_date'] or '资料不足'}\n剩余天数：{days}\n状态：{row['status']}"))
+            return
         source = self._business_source_label(item.object_type, item.source_path, item.rule_id)
         self.check_evidence_detail.setText(
             ui_text("\n".join(
@@ -2895,6 +4052,7 @@ class MainWindow(ProductInspectionMixin, TrayRuntimeMixin, ScheduledInspectionMi
         }.get(status, status or "未知")
 
     def _populate_asset_table(self) -> None:
+        if hasattr(self,"_nov_asset_page"):return self._modern_asset_populate()
         return Layout3a2Mixin._populate_asset_table(self)
 
     def _refresh_asset_category_buttons(self) -> None:
@@ -2961,8 +4119,8 @@ class MainWindow(ProductInspectionMixin, TrayRuntimeMixin, ScheduledInspectionMi
     def _show_asset_detail(self, item: PlatformAssetItem) -> None:
         return Layout3a2Mixin._show_asset_detail(self ,item)
 
-    def _populate_vcenter_center(self) -> None:
-        return EnvironmentArchiveMixin._populate_vcenter_center(self)
+    def _populate_vcenter_center(self, archives=None, archive_histories=None) -> None:
+        return EnvironmentArchiveMixin._populate_vcenter_center(self, archives, archive_histories)
 
     def _status_badge_key(self, status: str, score: float | None = None) -> str:
         lowered = (status or "").lower()
@@ -2991,9 +4149,7 @@ class MainWindow(ProductInspectionMixin, TrayRuntimeMixin, ScheduledInspectionMi
         # Historical numeric scores are not a health-state classifier.
         return "查看最近报告" if score is not None else "评估受限"
 
-    def _populate_history_compare(self) -> None:
-        scope = {"environment_id": self._environment_id} if self._environment_id else {}
-        comparison = self.service.get_history_comparison(self._db_path(), **scope)
+    def _populate_history_compare(self, comparison: HistoryComparison) -> None:
         self._history_comparison = comparison
         self._populate_history_options(comparison)
         self._render_history_comparison(comparison)
@@ -3027,10 +4183,12 @@ class MainWindow(ProductInspectionMixin, TrayRuntimeMixin, ScheduledInspectionMi
             return
         baseline = self.baseline_run_combo.currentData()
         comparison = self.comparison_run_combo.currentData()
-        scope = {"environment_id": self._environment_id} if self._environment_id else {}
-        payload = self.service.get_history_comparison(self._db_path(), str(baseline or ""), str(comparison or ""), **scope)
-        self._history_comparison = payload
-        self._render_history_comparison(payload)
+        self._refresh_history_scope = self._workbench_request_scope(self._db_path().expanduser().resolve())
+        self._refresh_history_selection = (str(baseline or ""), str(comparison or ""))
+        self.history_content.hide()
+        self.history_empty.show()
+        self.history_empty_text.setText("正在加载历史对比…")
+        self._refresh_all_data()
 
     def _history_option_label(self,option):
         return local_time(option.timestamp)+" · "+self._short_task(option.run_id)
@@ -3268,6 +4426,7 @@ class MainWindow(ProductInspectionMixin, TrayRuntimeMixin, ScheduledInspectionMi
         )
 
     def _report_selection_changed(self,*args):
+        if hasattr(self,"_nov_report_page"):return self._modern_report_selected(*args)
         return Layout3a2Mixin._report_selection_changed(self,*args)
 
     def _clear_layout(self, layout) -> None:
@@ -3296,7 +4455,7 @@ class MainWindow(ProductInspectionMixin, TrayRuntimeMixin, ScheduledInspectionMi
         if path is not None:
             self._open_path_safe(path)
             return
-        QMessageBox.information(self, "HTML 报告未生成", self.current_result.html_error or "当前巡检未生成 HTML 报告。")
+        QMessageBox.information(self, "HTML 报告未生成", hide_rule_ids(self.current_result.html_error or "当前巡检未生成 HTML 报告。"))
 
     def _open_current_word_report(self) -> None:
         if not self.current_result:
@@ -3310,7 +4469,7 @@ class MainWindow(ProductInspectionMixin, TrayRuntimeMixin, ScheduledInspectionMi
         if path is not None:
             self._open_path_safe(path)
             return
-        QMessageBox.information(self, "Word 报告未生成", self.current_result.docx_error or "当前巡检未生成 Word 报告。")
+        QMessageBox.information(self, "Word 报告未生成", hide_rule_ids(self.current_result.docx_error or "当前巡检未生成 Word 报告。"))
 
     def _open_current_pdf_report(self) -> None:
         if not self.current_result:
@@ -3324,7 +4483,7 @@ class MainWindow(ProductInspectionMixin, TrayRuntimeMixin, ScheduledInspectionMi
         if path is not None:
             self._open_path_safe(path)
             return
-        QMessageBox.information(self, "PDF 报告未生成", self.current_result.pdf_error or "当前巡检未生成 PDF 报告。")
+        QMessageBox.information(self, "PDF 报告未生成", hide_rule_ids(self.current_result.pdf_error or "当前巡检未生成 PDF 报告。"))
 
     def _open_current_report_dir(self) -> None:
         if self.current_result:
@@ -3347,9 +4506,9 @@ class MainWindow(ProductInspectionMixin, TrayRuntimeMixin, ScheduledInspectionMi
             self._open_path_safe(self.current_upgrade_result.html_path)
 
     def _open_selected_history_report(self) -> None:
-        item = self._selected_report_item()
-        if item and item.report_path:
-            self._open_path_safe(item.report_path)
+        path = self._report_formats(self._selected_report_item()).get("HTML")
+        if path is not None:
+            self._open_path_safe(path)
 
     def _open_selected_word_report(self) -> None:
         item = self._selected_report_item()
@@ -3395,10 +4554,10 @@ class MainWindow(ProductInspectionMixin, TrayRuntimeMixin, ScheduledInspectionMi
         report_root = Path(self.default_report_dir_input.path_value() or self.report_dir_input.path_value() or DesktopInspectionConfig().report_output_dir)
         result = self.service.delete_inspection_run(self._db_path(), item.run_id, delete_report_files=True, report_output_dir=report_root)
         if result.deleted:
-            QMessageBox.information(self, "删除完成", result.message)
+            QMessageBox.information(self, "删除完成", hide_rule_ids(result.message))
             self._refresh_all_data()
             return
-        QMessageBox.warning(self, "删除失败", result.message)
+        QMessageBox.warning(self, "删除失败", hide_rule_ids(result.message))
 
     def _remove_selected_report(self) -> None:
         item = self._selected_report_item()
@@ -3424,32 +4583,10 @@ class MainWindow(ProductInspectionMixin, TrayRuntimeMixin, ScheduledInspectionMi
         return Layout3a2Mixin._selected_report_item(self)
 
     def _word_report_path_for_item(self, item: ReportCenterItem | None) -> Path | None:
-        if self._is_product_report_item(item):
-            return self._available_product_reports(item.run_id).get("Word")
-        if item is None:
-            return None
-        if item.report_path and item.report_path.suffix.lower() == ".docx" and item.report_path.exists():
-            return item.report_path
-        for candidate in self._report_items:
-            if candidate.report_path and candidate.report_path.suffix.lower() == ".docx" and candidate.report_dir == item.report_dir and candidate.report_path.exists():
-                return candidate.report_path
-        for candidate in item.report_dir.glob("*.docx"):
-            if candidate.exists():
-                return candidate
-        return None
+        return self._report_formats(item).get("Word")
 
     def _pdf_report_path_for_item(self, item: ReportCenterItem | None) -> Path | None:
-        if self._is_product_report_item(item):
-            return self._available_product_reports(item.run_id).get("PDF")
-        if item is None:
-            return None
-        if item.report_path and item.report_path.suffix.lower() == ".pdf" and item.report_path.exists():
-            return item.report_path
-        for candidate in self._report_items:
-            if candidate.report_path and candidate.report_path.suffix.lower() == ".pdf" and candidate.report_dir == item.report_dir and candidate.report_path.exists():
-                return candidate.report_path
-        direct = item.report_dir / "VStackLens-PDF-Report.pdf"
-        return direct if direct.is_file() else None
+        return self._report_formats(item).get("PDF")
 
     def _is_log_report_item(self, item: ReportCenterItem) -> bool:
         return item.report_type in {
@@ -3462,7 +4599,7 @@ class MainWindow(ProductInspectionMixin, TrayRuntimeMixin, ScheduledInspectionMi
         }
 
     def _is_upgrade_report_item(self, item: ReportCenterItem) -> bool:
-        return item.report_type == "升级兼容性 HTML 报告"
+        return item.report_type.startswith('升级兼容性 ')
 
     def _selected_report_path(self, table: QTableWidget) -> Path | None:
         row = table.currentRow()
@@ -3491,7 +4628,7 @@ class MainWindow(ProductInspectionMixin, TrayRuntimeMixin, ScheduledInspectionMi
             else:
                 self.service.open_report(target)
         except Exception as exc:
-            QMessageBox.warning(self, "打开失败", str(exc))
+            QMessageBox.warning(self, "打开失败", hide_rule_ids(str(exc)))
 
     def _open_runtime_log_dir(self) -> None:
         self._open_path_safe(runtime_log_path().parent)
@@ -3529,11 +4666,13 @@ class MainWindow(ProductInspectionMixin, TrayRuntimeMixin, ScheduledInspectionMi
         path = QFileDialog.getExistingDirectory(self, "选择默认报告输出目录", self.default_report_dir_input.path_value() or ".")
         if path:
             self.default_report_dir_input.set_path_value(path)
+            self._nov_save_cfg_field('report_output_dir',Path(path))
 
     def _choose_rulepack_path(self) -> None:
         path = QFileDialog.getExistingDirectory(self, "选择本地规则包目录", self.rulepack_path_input.path_value() or ".")
         if path:
             self.rulepack_path_input.set_path_value(path)
+            self._nov_save_cfg_field('rulepack_path',Path(path))
 
     def _choose_db_path(self) -> None:
         path, _ = QFileDialog.getSaveFileName(
@@ -3544,6 +4683,7 @@ class MainWindow(ProductInspectionMixin, TrayRuntimeMixin, ScheduledInspectionMi
         )
         if path:
             self.db_path_input.set_path_value(path)
+            self._nov_save_cfg_field('db_path',Path(path))
 
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt override name.
         self._safe_close(event)
@@ -3570,10 +4710,28 @@ def main() -> None:
         sys.executable,
     )
     login = LoginWindow()
+    windows = []
+
+    def show_main_after_login():
+        try:
+            window = MainWindow(service=service, auth_service=login.auth_service,
+                                current_username=login.logged_in_username)
+            window.show()
+            windows.append(window)
+            login.accept()
+        except Exception:
+            LOGGER.exception("Desktop main window startup failed")
+            login.startup_failed()
+
+    if hasattr(login, "set_startup_callback"):
+        login.set_startup_callback(show_main_after_login)
     if login.exec() != QDialog.Accepted or not login.authenticated:
         sys.exit(0)
-    window = MainWindow(service=service, auth_service=login.auth_service, current_username=login.logged_in_username)
-    window.show()
+    if windows:
+        window = windows[0]
+    else:  # Compatibility for an embedded / test login implementation.
+        window = MainWindow(service=service, auth_service=login.auth_service, current_username=login.logged_in_username)
+        window.show()
     QTimer.singleShot(0, window.show_default_password_warning_if_needed)
     sys.exit(app.exec())
 

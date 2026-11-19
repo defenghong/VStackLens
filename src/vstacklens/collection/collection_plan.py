@@ -16,3 +16,4 @@ class CollectionPlan(BaseModel):
     performance_metrics: list[PerformanceMetricRequest] = Field(default_factory=list)
     plugin_sources: set[str] = Field(default_factory=set)
     permissions_required: set[str] = Field(default_factory=set)
+

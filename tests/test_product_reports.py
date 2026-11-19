@@ -126,7 +126,8 @@ def test_single_product_real_three_engines_same_values_no_empty_vcenter(tmp_path
     m = module(t, count=2)
     m["checks"][1]["status"] = "attention"
     m["checks"][1]["summary"] = "备份未配置，需要人工确认保护范围。"
-    m["native_alerts"] = [{"severity": "MEDIUM", "object_name": "管理节点", "status": "OPEN", "description": "离线原生告警样本"}]
+    m["native_alerts"] = [{"severity": "MEDIUM", "object_name": "管理节点", "status": "OPEN", "state": "ALERT_STATE_ON",
+                           "description": "离线原生告警样本"}]
     report = build_integrated_report("offline-run", [t], [m], f"{product.upper()} 只读巡检")
     assert report.health_score.score is None and report.health_score.grade == "未评分"
     before = report.model_dump()
@@ -135,6 +136,8 @@ def test_single_product_real_three_engines_same_values_no_empty_vcenter(tmp_path
     pdf = PdfReportEngine().render(report, tmp_path / "report.pdf")
     payload = json.loads((html.parent / "data/customer_report_payload.json").read_text(encoding="utf-8"))
     assert payload["productReport"] == product_report_view(report)
+    assert "未独立验证撤销状态" not in json.dumps(payload["productReport"], ensure_ascii=False)
+    assert '离线人工样本' in payload['productReport']['targets'][0]['limits']
     html_text = html.read_text(encoding="utf-8")
     assert 'id="environment"' not in html_text and 'id="inventory"' not in html_text
     word_doc = Document(word)
@@ -142,8 +145,9 @@ def test_single_product_real_three_engines_same_values_no_empty_vcenter(tmp_path
     with pymupdf.open(pdf) as document:
         pdf_text = "\n".join(page.get_text() for page in document)
     for text in (word_text, pdf_text):
-        assert "STABLE" in text and "MEDIUM" in text and "备份未配置" in text
-        assert "未验证对端身份" in text and "现场读取" in text
+        assert "稳定" in text and "中 · 活动" in text and "备份未配置" in text
+        assert "未验证对端身份" not in text and '离线人工样本' in text
+        assert "未独立验证撤销状态" not in text
         assert "VMkernel" not in text and "vCenter 数量" not in text
     assert report.model_dump() == before
     assert all(table._tbl.xpath(".//w:tblHeader") for table in word_doc.tables)
@@ -153,6 +157,24 @@ def test_single_product_real_three_engines_same_values_no_empty_vcenter(tmp_path
     expected = product_evidence_bytes(report)
     assert (html.parent / view["evidence_filename"]).read_bytes() == expected
     assert (pdf.parent / view["evidence_filename"]).read_bytes() == expected
+
+
+def test_customer_product_details_hide_internal_transport_metadata():
+    from vstacklens.products.customer_values import customer_product_values
+    source = {'certificates': [{'name': 'fixture-cert', 'not_after': '2030-01-01'}],
+              'transport_security': {'peer_identity_verified': False},
+              'nested': [{'tls_verification_enabled': False, 'state': 'recorded'}]}
+    public = customer_product_values(source)
+    assert public == {'certificates': [{'name': 'fixture-cert', 'not_after': '2030-01-01'}],
+                      'nested': [{'state': 'recorded'}]}
+    assert 'transport_security' in source and 'tls_verification_enabled' in source['nested'][0]
+    target_item = target()
+    module_item = module(target_item)
+    module_item['checks'][0]['values'] = source
+    report = build_integrated_report('offline', [target_item], [module_item], '离线样本')
+    text = json.dumps(product_report_view(report), ensure_ascii=False)
+    assert all(key not in text for key in ('transport_security', 'peer_identity_verified', 'tls_verification_enabled'))
+    assert 'fixture-cert' in text
 
 
 def test_product_projection_rejects_unsafe_input_without_silently_dropping_evidence():
@@ -285,7 +307,7 @@ def test_failed_vcenter_with_effective_nsx_reports_failed_scope_in_all_three_for
         pdf_text = "\n".join(p.get_text() for p in document)
     for text in (word_text, pdf_text):
         normalized = "".join(text.replace("\u200b", "").split())
-        assert "vCenter连接失败诊断" in normalized and "采集失败" in normalized and "STABLE" in normalized
+        assert "vCenter连接失败诊断" in normalized and "采集失败" in normalized and "稳定" in normalized
         assert "VMkernel" not in text and "vCenter 数量" not in text
 
 
@@ -354,7 +376,7 @@ def test_long_iso_display_wrap_preserves_every_source_character_and_model(tmp_pa
     engine = PdfReportEngine()
     payload = engine._build_payload(report, {})
     projected = payload["appendix"]["iso_vms"][0]["iso_paths"]
-    assert "\u200b" in projected and projected.replace("\u200b", "") == original_path
+    assert projected == original_path
     pdf = engine.render(report, tmp_path / "iso.pdf")
     with pymupdf.open(pdf) as document:
         joined = "".join(p.get_text() for p in document).replace("\u200b", "")
@@ -385,11 +407,12 @@ def test_native_alert_pdf_time_wrap_preserves_exact_time_and_public_model(tmp_pa
     projected = engine._build_payload(report, {})["product_report"]
     original_time = original["sections"][0]["native_alerts"][0]["time"]
     displayed_time = projected["sections"][0]["native_alerts"][0]["time"]
-    assert "\u200b" in displayed_time and displayed_time.replace("\u200b", "") == original_time
+    assert displayed_time == original_time
     assert product_report_view(report) == original
     pdf = engine.render(report, tmp_path / "time.pdf")
     with pymupdf.open(pdf) as document:
-        text = "".join(p.get_text() for p in document).replace("\u200b", "")
+        text = "".join(p.get_text() for p in document)
+    assert "\u200b" not in text
     filename = product_evidence_filename(report)
     evidence = json.loads((tmp_path / filename).read_text(encoding="utf-8"))
     assert evidence["modules"] == report.product_modules
@@ -470,14 +493,14 @@ def test_unreferenced_configuration_is_scoped_catalog_not_system_name_guess():
     report = build_integrated_report("catalog", [t], [data], "配置目录")
     body = product_report_view(report)["sections"][0]["body"]
     assert len(body["configuration_catalogs"]) == 1 and body["configuration_catalogs"][0][1] == "11"
-    assert "当前完整所选范围未发现引用" in body["configuration_catalogs"][0][2]
+    assert "本次读取的配置中未发现使用" in body["configuration_catalogs"][0][2]
     assert not body["concerns"] and len(body["empty_business"]) == 1
     assert not any(table["title"] == "需复核状态的具体对象" for table in body["tables"])
     assert all(check["status"] == "insufficient_data" for check in report.product_modules[0]["checks"][1:])
     data["checks"][0]["completeness"] = "partial"
     partial = build_integrated_report("partial-catalog", [t], [data], "配置目录")
     scope = product_report_view(partial)["sections"][0]["body"]["configuration_catalogs"][0][2]
-    assert "引用范围未完整核实" in scope and "系统默认属性未确认" in scope
+    assert "使用情况尚待核对" in scope and "是否为系统预置项尚待核对" in scope
 
 
 def test_certificate_identity_merges_alias_uses_but_preserves_distinct_certificates():
@@ -496,7 +519,7 @@ def test_certificate_identity_merges_alias_uses_but_preserves_distinct_certifica
     assert len(rows) == 2
     merged = next(row for row in rows if "Alias cert" in row[0])
     assert "Portal cert" in merged[0] and "管理门户" in merged[1] and "管理安全通道" in merged[1]
-    assert "2027-01-01Z" in merged[2]
+    assert merged[2] == "2027-01-01"
     assert report.product_modules[0]["checks"] == data["checks"]
 
 
@@ -510,8 +533,9 @@ def test_empty_avi_resource_window_does_not_repeat_old_sample_summary():
     data["checks"].append(make_check("AVI-A1", "版本", "normal", values={"version": "30.2.5"}, sources=[source("/api/initial-data")]))
     report = build_integrated_report("empty-window", [t], [data], "资源窗口")
     text = json.dumps(product_report_view(report)["sections"][0]["body"], ensure_ascii=False)
-    assert "所请求窗口未返回资源样本" in text and "原因未验证" in text
-    assert "内部磁盘分区数据未采集" in text and "展示已有 Controller 资源样本" not in text
+    assert "未取得节点资源使用率" in text and "节点资源页面" in text
+    assert "各磁盘分区的使用情况待核对" in text and "展示已有 Controller 资源样本" not in text
+    assert "0%" not in text and "0 %" not in text
     assert build_product_evidence(report)["modules"][0]["checks"][0]["summary"] == "展示已有 Controller 资源样本"
 
 
@@ -525,10 +549,10 @@ def test_tls_catalog_names_configured_usage_and_separates_unreferenced_scope():
     report = build_integrated_report("tls-scope", [t], [data], "配置用途")
     body = product_report_view(report)["sections"][0]["body"]
     labels = [row[2] for row in body["configuration_catalogs"]]
-    assert any("已被当前所选配置引用" in label for label in labels)
-    assert any("当前完整所选范围未发现引用" in label for label in labels)
+    assert any("已用于当前配置" in label for label in labels)
+    assert any("本次读取的配置中未发现使用" in label for label in labels)
     rows = [row for table in body["tables"] for row in table["rows"]]
-    assert any(row[0] == "System-Portal" and "管理门户（配置引用）" in row[2] for row in rows)
+    assert any(row[0] == "System-Portal" and "管理门户" in row[2] and "配置引用" not in row[2] for row in rows)
     assert not any(row[0] == "System-Unused" for row in rows)
 
 
@@ -542,7 +566,7 @@ def test_original_run_finish_and_later_source_times_are_separate_in_three_format
     data["checks"][0]["values"]["targeted_metric_evidence"] = [{"source": {"collected_at": "2026-10-17T02:00:03Z"}}]
     report = build_integrated_report("source-times", [t], [data], "已有数据重放与定点补读")
     view = product_report_view(report)
-    assert view["sections"][0]["time"] == "原始整体采集完成 2026-10-17T01:00:00Z；补充来源取数 2026-10-17T02:00:00Z 至 2026-10-17T02:00:03Z"
+    assert view["sections"][0]["time"] == "2026-10-17 09:00"
     html, _ = HtmlReportPackageBuilder().render(report, {}, tmp_path / "html")
     word, _, _ = ReportExportEngine().render(report, tmp_path / "times.docx")
     pdf = PdfReportEngine().render(report, tmp_path / "times.pdf")
@@ -551,9 +575,8 @@ def test_original_run_finish_and_later_source_times_are_separate_in_three_format
         pdf_text = "\n".join(page.get_text() for page in document)
     for text in (word_text, pdf_text):
         normalized = "".join(text.replace("\u200b", "").split())
-        assert "原始整体采集完成2026-10-17T01:00:00Z" in normalized
-        assert "补充来源取数2026-10-17T02:00:00Z至2026-10-17T02:00:03Z" in normalized
-        assert "采集覆盖时间" not in text
+        assert "采集时间：2026-10-1709:00" in normalized
+        assert "补充来源取数" not in text
     html_view = json.loads((html.parent / "data/customer_report_payload.json").read_text(encoding="utf-8"))["productReport"]
     assert html_view == view
     assert build_product_evidence(report)["modules"][0] == data
@@ -561,7 +584,7 @@ def test_original_run_finish_and_later_source_times_are_separate_in_three_format
     ordinary["coverage"].pop("targeted_overlay")
     ordinary["checks"][0]["values"].pop("targeted_metric_evidence")
     plain = build_integrated_report("ordinary-time", [t], [ordinary], "没有补读标记")
-    assert product_report_view(plain)["sections"][0]["time"] == "原始整体采集完成 2026-10-17T01:00:00Z"
+    assert product_report_view(plain)["sections"][0]["time"] == "2026-10-17 09:00"
 
 
 def test_cluster_body_uses_native_state_without_old_service_summary_contradiction():
@@ -573,7 +596,8 @@ def test_cluster_body_uses_native_state_without_old_service_summary_contradictio
                                  "native_state_counts": {"CLUSTER_ACTIVE": 1}}, sources=[source("/api/cluster/runtime")])]
     report = build_integrated_report("cluster-services", [t], [data], "聚合与服务分别展示")
     body_text = json.dumps(product_report_view(report)["sections"][0]["body"], ensure_ascii=False)
-    assert "CLUSTER_UP_NO_HA" in body_text and "原生节点数：1" in body_text
+    assert "集群可用（当前无高可用）" in body_text and "1 个节点" in body_text
+    assert "CLUSTER_UP_NO_HA" not in body_text
     assert "关键服务没有取得已核实的逐服务数据" not in body_text
     assert build_product_evidence(report)["modules"][0]["checks"][0]["summary"] == data["checks"][0]["summary"]
 
@@ -588,7 +612,7 @@ def test_same_source_object_lifecycle_fields_share_one_row_but_distinct_nodes_do
     body = product_report_view(report)["sections"][0]["body"]
     rows = next(table["rows"] for table in body["tables"] if table["title"] == "需复核状态的具体对象")
     assert len(rows) == 2  # two exact source objects, never merged by same service name
-    assert all("服务生命周期：stopped" in row[1] and "监控生命周期：stopped" in row[1] for row in rows)
+    assert all("服务生命周期：已停止" in row[1] and "监控生命周期：已停止" in row[1] for row in rows)
     assert build_product_evidence(report)["modules"][0]["checks"][0]["values"]["services"] == services
 
 

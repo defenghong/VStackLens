@@ -4,7 +4,6 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-import re
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -17,11 +16,7 @@ STATUS_LABELS = {
 }
 ERROR_STATUSES = {"permission_denied", "unsupported", "collection_failed", "insufficient_data", "cancelled"}
 VERIFIED_LEVELS = {"live_compared", "live_business"}
-_PRIVATE_KEYS = {"password", "passwd", "passphrase", "secret", "authorization", "cookie", "cookies",
-                 "session", "sessionid", "session_id", "session_token", "token", "access_token", "csrftoken",
-                 "private_key", "key_passphrase", "license_key", "pem_encoded", "certificate_pem",
-                 "raw_response", "request_data", "resource_data", "credentials", "accesstoken", "refreshtoken",
-                 "avi_sessionid", "set_cookie"}
+_TRANSPORT_FIELDS = {'pem_encoded', 'certificate_pem', 'raw_response', 'request_data', 'resource_data'}
 
 
 def utc_now() -> str:
@@ -29,30 +24,9 @@ def utc_now() -> str:
 
 
 def sanitize_public(value: Any, secrets=()) -> Any:
-    """Final text scrub after adapter field projection; never preserve raw payloads."""
-    secret_values = tuple(str(v) for v in secrets if v)
-    if isinstance(value, dict):
-        clean = {}
-        for key, item in value.items():
-            name = str(key).casefold().replace("-", "_")
-            if name in _PRIVATE_KEYS or name.endswith(("_password", "_private_key", "_license_key", "_passphrase", "_secret")):
-                continue
-            clean[str(key)] = sanitize_public(item, secret_values)
-        return clean
-    if isinstance(value, (list, tuple)):
-        return [sanitize_public(item, secret_values) for item in value]
-    if isinstance(value, str):
-        text = value
-        for secret in sorted(secret_values, key=len, reverse=True):
-            text = text.replace(secret, "[敏感信息已隐藏]")
-        text = re.sub(r"-----BEGIN [^-]+-----.*?(?:-----END [^-]+-----|$)", "[证书或密钥内容已隐藏]", text, flags=re.S)
-        text = re.sub(r"(?i)\b(?:Basic|Bearer)\s+[A-Za-z0-9+/=_\-.]+", "[认证信息已隐藏]", text)
-        text = re.sub(r'''(?i)(\b(?:password|authorization|cookie|(?:avi[-_])?session_?id|csrftoken|license[_ -]?key|private_key|api_key|access_?token|refresh_?token|secret)\b["']?\s*[:=]\s*)(?:["'][^"'\r\n]*["']|[^\s,;}]+)''', "[认证信息已隐藏]", text)
-        text = re.sub(r"(?i)(?<![A-Za-z0-9])[A-Z]:[\\/][^\r\n\"<>]{1,500}", "[本机路径已隐藏]", text)
-        return text[:8000]
-    if value is None or isinstance(value, (int, float, bool)):
-        return value
-    return sanitize_public(str(value), secret_values)
+    """Remove credentials after the adapter projects the response fields."""
+    from vstacklens.application.artifact_safety import redact_record_credentials
+    return redact_record_credentials(value, *(str(v) for v in secrets if v), excluded_fields=_TRANSPORT_FIELDS)
 
 
 @dataclass(slots=True)
@@ -69,6 +43,7 @@ class TargetRef:
     site_name: str = ""
     enabled: bool = True
     identity: dict[str, Any] = field(default_factory=dict)
+    owner_vcenter_id: str | None = None
 
     def __post_init__(self):
         if self.product not in PRODUCTS:
@@ -93,13 +68,18 @@ class TargetRef:
         return asdict(self)
 
 
+def belongs_to_environment(target: TargetRef, environment) -> bool:
+    if environment is None or target.customer_id != environment.customer_id:
+        return False
+    owner = target.owner_vcenter_id
+    return owner is None or owner == environment.environment_id
+
+
 @dataclass(slots=True, repr=False)
 class SessionCredential:
     username: str
     password: str
     tenant: str = "admin"
-    allow_untrusted_lab: bool = False
-    ca_bundle: str | None = None
     _volatile_secrets: list[str] = field(default_factory=list, repr=False)
 
     def remember_secret(self, value: str):
@@ -117,7 +97,6 @@ class SessionCredential:
         self.username = ""
         self.password = ""
         self.tenant = ""
-        self.ca_bundle = None
         self._volatile_secrets.clear()
 
 
@@ -142,6 +121,26 @@ def make_check(check_id, title, status, *, values=None, summary="", sources=None
     })
 
 
+def captured_node_names(module: dict) -> dict[str, str]:
+    """Resolve display names from the same target's captured node identities."""
+    names = {}
+    identity = module.get('target_identity') or {}
+    if identity.get('node_uuid') and identity.get('hostname'):
+        names[str(identity['node_uuid'])] = str(identity['hostname'])
+    for check in module.get('checks') or []:
+        values = check.get('values') if isinstance(check, dict) else None
+        if not isinstance(values, dict) or not isinstance(values.get('nodes'), list):
+            continue
+        for node in values['nodes']:
+            if not isinstance(node, dict):
+                continue
+            key = node.get('id') or node.get('uuid') or node.get('node_id')
+            name = node.get('display_name') or node.get('name') or node.get('hostname')
+            if key and name:
+                names[str(key)] = str(name)
+    return names
+
+
 def new_module(target: TargetRef) -> dict:
     return {
         "product": target.product, "target_id": target.target_id, "target_name": target.name,
@@ -155,6 +154,14 @@ def new_module(target: TargetRef) -> dict:
     }
 
 
+def has_observed_result(check: dict) -> bool:
+    """A partial collection is usable only with a saved observed assessment."""
+    saved = check.get("risk_assessment") or {}
+    count = saved.get("observed_count")
+    return (check.get("status") != "cancelled" and bool(check.get("sources")) and
+            saved.get("state") in {"passed", "problem"} and type(count) is int and count > 0)
+
+
 def has_valid_data(module: dict) -> bool:
     def inventory_has_observation(value):
         if isinstance(value, dict):
@@ -163,7 +170,7 @@ def has_valid_data(module: dict) -> bool:
             return any(inventory_has_observation(item) for item in value)
         # Zero and False may be real observations; empty containers are not.
         return value is not None and value != ""
-    return any(check.get("status") not in ERROR_STATUSES and check.get("sources")
+    return any((check.get("status") not in ERROR_STATUSES and check.get("sources")) or has_observed_result(check)
                for check in module.get("checks", [])) or inventory_has_observation(module.get("inventory"))
 
 

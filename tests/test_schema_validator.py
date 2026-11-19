@@ -23,12 +23,13 @@ def test_rule_registry_filters_default_executable_rules() -> None:
     registry = RuleRegistry()
     registry.register(rules)
 
-    assert len(registry.rules) == 67
-    assert len(registry.executable_rules) == 67
+    assert len(registry.rules) == 85
+    assert len(registry.executable_rules) == 85
     executable_ids = {rule.rule_id for rule in registry.executable_rules}
     all_rule_ids = {rule.rule_id for rule in registry.rules}
     assert executable_ids == all_rule_ids
-    assert {"VSL-DS-003", "VSL-VC-003", "VSL-VC-007", "VSL-VSAN-001", "VSL-CAP-002"}.isdisjoint(all_rule_ids)
+    assert {"VSL-VC-003", "VSL-VC-007", "VSL-VSAN-001", "VSL-CAP-002"}.isdisjoint(all_rule_ids)
+    assert "VSL-DS-003" in executable_ids
     assert {"VSL-NET-001", "VSL-NET-006", "VSL-DS-004", "VSL-DS-005"}.isdisjoint(all_rule_ids)
     assert {"VSL-CL-007", "VSL-HOST-016", "VSL-VM-022", "VSL-DS-007", "VSL-VM-014", "VSL-SEC-002"} <= executable_ids
     assert {"VSL-CL-009", "VSL-CL-016", "VSL-VM-016", "VSL-VM-017", "VSL-VM-021"} <= executable_ids
@@ -74,8 +75,8 @@ def test_all_catalog_rules_have_neutral_check_names() -> None:
         "断链",
     ]
 
-    assert len(registry.rules) == 67
-    assert len(registry.executable_rules) == 67
+    assert len(registry.rules) == 85
+    assert len(registry.executable_rules) == 85
     for rule in registry.rules:
         check_name = rule.report_fields.check_name_zh
         finding_title = rule.report_fields.finding_title_zh

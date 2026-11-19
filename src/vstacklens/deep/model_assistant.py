@@ -118,7 +118,11 @@ class DeepModelAssistant:
             return self._empty_result("no_candidate_findings", "本次没有可供模型解释的已形成发现，未发起调用。")
 
         findings = findings[: self.MAX_FINDINGS]
-        records_by_pointer = {record.raw_pointer: record for record in dataset.records if record.raw_pointer}
+        records_by_pointer = {
+            record.raw_pointer: record
+            for record in [*dataset.records, *analysis.supplemental_records]
+            if record.raw_pointer
+        }
         client = CloudModelClient(config)
         items: list[dict[str, Any]] = []
         for finding in findings:

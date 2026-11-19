@@ -90,7 +90,7 @@ rules:
   health_impact: none
   confidence_level: high
   enabled: true
-  rule_version: 1.0.0
+  rule_version: 1.1.0
   applicable_versions:
   - vSphere 6.7 legacy
   - vSphere 7.x
@@ -100,12 +100,15 @@ rules:
     type: pyvmomi
     source_domain: config
     api_paths:
+    - connection_state
     - ssh_running
     object_path: inventory.hosts
     sampling:
       required: false
   condition:
     type: safe_expression
+    not_applicable_when: connection_state not in [null, '', 'connected']
+    unavailable_when: connection_state == ''
     fail_when: ssh_running == True
     pass_when: ssh_running == False
   severity_policy:
@@ -169,14 +172,14 @@ rules:
   - show_in_executed_matrix
 - schema_version: 1.0
   rule_id: VSL-HOST-003
-  rule_name: ESXi NTP not configured
+  rule_name: ESXi NTP configuration and service status
   category: host
   object_type: HostSystem
-  risk_level: P2
+  risk_level: P3
   health_impact: attention
   confidence_level: high
   enabled: true
-  rule_version: 1.0.0
+  rule_version: 1.2.0
   applicable_versions:
   - vSphere 6.7 legacy
   - vSphere 7.x
@@ -186,21 +189,24 @@ rules:
     type: pyvmomi
     source_domain: config
     api_paths:
+    - connection_state
     - ntp_server_count
+    - host.config.service.service[].running
     object_path: inventory.hosts
     sampling:
       required: false
   condition:
     type: safe_expression
-    fail_when: ntp_server_count < 1
-    pass_when: ntp_server_count >= 1
+    unavailable_when: connection_state != 'connected' or (ntp_server_count >= 1 and ntp_service_running == null)
+    fail_when: ntp_server_count < 1 or ntp_service_running == false
+    pass_when: ntp_server_count >= 1 and ntp_service_running == true
   severity_policy:
     type: fixed
-    default_level: P2
+    default_level: P3
     rules: []
   evidence_schema:
     current_value_path: ntp_server_count
-    expected_value: '>= 1'
+    expected_value: 至少 1 个 NTP 服务器且服务正在运行
     required_fields:
     - run_id
     - vcenter_id
@@ -214,11 +220,11 @@ rules:
     - confidence_reason
   report_fields:
     check_name_zh: ESXi 主机时间同步配置
-    finding_title_zh: ESXi 主机 NTP 未配置
+    finding_title_zh: ESXi 主机 NTP 未配置或未运行
     plain_summary_zh: 检查 ESXi 主机时间同步配置，确认配置或运行状态是否符合建议基线。
-    failed_summary_zh: 发现ESXi 主机 NTP 未配置。
-    title_zh: ESXi 未配置 NTP
-    summary_zh: ESXi 主机未配置 NTP 服务器。
+    failed_summary_zh: ESXi 主机没有配置 NTP 服务器，或 NTP 服务未运行。
+    title_zh: ESXi 主机 NTP 未配置或未运行
+    summary_zh: 主机 NTP 配置或服务状态需要关注。
     business_impact_zh: 时间漂移会影响日志审计、证书校验和故障定位。
     technical_impact_zh: 认证、HA 代理和组件通信可能受到时间差影响。
     consequence_zh: 可能出现登录异常、证书异常或事件时间线不准确。
@@ -257,7 +263,7 @@ rules:
   risk_level: P4
   confidence_level: high
   enabled: true
-  rule_version: 1.0.0
+  rule_version: 1.1.0
   applicable_versions:
   - vSphere 6.7 legacy
   - vSphere 7.x
@@ -267,12 +273,15 @@ rules:
     type: pyvmomi
     source_domain: config
     api_paths:
+    - connection_state
     - lockdown_mode
     object_path: inventory.hosts
     sampling:
       required: false
   condition:
     type: safe_expression
+    not_applicable_when: connection_state not in [null, '', 'connected']
+    unavailable_when: connection_state == ''
     fail_when: lockdown_mode == 'disabled'
     pass_when: lockdown_mode != 'disabled'
   severity_policy:
@@ -504,6 +513,90 @@ rules:
     - performance
   scoring:
     dimension: performance
+    weight: 1.0
+  implementation_status: implemented
+  execution_mode: default_enabled
+  scoring_eligible: true
+  report_visibility:
+  - show_in_rule_catalog
+  - show_in_executed_matrix
+- schema_version: 1.0
+  rule_id: VSL-HOST-027
+  rule_name: ESXi general support lifecycle
+  category: host
+  object_type: HostSystem
+  risk_level: P2
+  health_impact: attention
+  confidence_level: high
+  enabled: true
+  rule_version: 1.1.0
+  applicable_versions:
+  - vSphere 6.x
+  - vSphere 7.x
+  - vSphere 8.x
+  - vSphere 9.x
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - esxi_version
+    - lifecycle_collection_date
+    object_path: inventory.hosts
+    sampling:
+      required: false
+  condition:
+    type: plugin
+    plugin_name: vsphere_lifecycle
+  severity_policy:
+    type: threshold
+    default_level: P3
+    rules:
+    - when: lifecycle_expired == True
+      level: P2
+  evidence_schema:
+    current_value_path: esxi_version
+    expected_value: 一般支持剩余超过一年
+    required_fields:
+    - run_id
+    - vcenter_id
+    - object_key
+    - object_name
+    - object_path
+    - collected_at
+    - collector_version
+    - rule_version
+    - data_quality
+    - confidence_reason
+  report_fields:
+    check_name_zh: ESXi 一般支持期限
+    finding_title_zh: ESXi 版本支持期限需关注
+    plain_summary_zh: 按巡检采集日期核对一般支持结束日期。
+    failed_summary_zh: ESXi 一般支持已结束或将在一年内结束。
+    title_zh: ESXi 版本支持期限需关注
+    summary_zh: ESXi 一般支持已结束或将在一年内结束。
+    business_impact_zh: 后续扩容、升级和厂商支持可能受限。
+    technical_impact_zh: 一般支持结束后获取常规修复和安全补丁的能力可能受限。
+    consequence_zh: 长期运行可能增加安全和稳定性风险。
+    remediation_zh: 建议核对兼容性，规划升级到仍在一般支持期的版本。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: high
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: manual_check
+    steps_zh:
+    - 核对 vCenter、ESXi、硬件和备份系统兼容性
+    - 确认维护窗口、备份及回退方案
+    - 制定并验证升级计划
+  references:
+  - title: Broadcom 产品生命周期
+    url: https://support.broadcom.com/group/ecx/productlifecycle
+  report:
+    section: Host
+    tags:
+    - version
+  scoring:
+    dimension: compatibility
     weight: 1.0
   implementation_status: implemented
   execution_mode: default_enabled

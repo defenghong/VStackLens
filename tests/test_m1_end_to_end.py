@@ -2,6 +2,8 @@ import json
 import sqlite3
 from pathlib import Path
 
+import pytest
+
 from vstacklens.cli import cmd_compare_runs, cmd_run_vcenter
 from vstacklens.collection.mock_collector import MockCollector
 from vstacklens.collection.pyvmomi_collector import PyVmomiCollector, _PerformanceSampler
@@ -171,9 +173,9 @@ M2E2_BACKFILL_RULE_IDS = {
     "VSL-SEC-008",
 }
 
-CURRENT_RULE_COUNT = 67
+CURRENT_RULE_COUNT = 85
 MOCK_FAIL_FINDING_COUNT = 57
-MOCK_FAIL_ACTIONABLE_FINDING_COUNT = 38
+MOCK_FAIL_ACTIONABLE_FINDING_COUNT = 40
 
 PROMOTED_RULE_IDS = M2A_RULE_IDS | M2B1_RULE_IDS | M2E_BACKFILL_RULE_IDS | M2E2_BACKFILL_RULE_IDS
 
@@ -194,7 +196,8 @@ def test_builtin_rulepack_contains_only_real_executable_rules() -> None:
     assert executable_ids == all_rule_ids
     assert PROMOTED_RULE_IDS <= executable_ids
     assert not (DISABLED_NETWORK_TOPOLOGY_RULE_IDS & executable_ids)
-    assert {"VSL-DS-003", "VSL-VC-003", "VSL-VC-007", "VSL-VSAN-001", "VSL-CAP-002"}.isdisjoint(all_rule_ids)
+    assert {"VSL-VC-003", "VSL-VC-007", "VSL-VSAN-001", "VSL-CAP-002"}.isdisjoint(all_rule_ids)
+    assert "VSL-DS-003" in executable_ids
     for rule in load_rules():
         assert rule.implementation_status.value == "implemented"
         assert rule.execution_mode.value == "default_enabled"
@@ -233,7 +236,7 @@ def test_mock_pipeline_persists_summary_report_and_findings(tmp_path: Path) -> N
         assert run["run_status"] == "success"
         assert run["current_stage"] == "success"
         assert run["score"] == 15
-        assert json.loads(run["risk_summary_json"]) == {"P1": 8, "P2": 14, "P3": 16, "P4": 19}
+        assert json.loads(run["risk_summary_json"]) == {"P1": 7, "P2": 16, "P3": 17, "P4": 17}
         assert scalar(conn, "SELECT COUNT(*) FROM reports WHERE run_id = ?", (run_id,)) == 2
         report_types = {
             row["report_type"]
@@ -242,7 +245,10 @@ def test_mock_pipeline_persists_summary_report_and_findings(tmp_path: Path) -> N
         assert report_types == {"json", "html"}
         assert scalar(conn, "SELECT COUNT(*) FROM findings WHERE last_seen_run_id = ?", (run_id,)) == MOCK_FAIL_FINDING_COUNT
         assert scalar(conn, "SELECT COUNT(*) FROM rule_results WHERE run_id = ? AND result_status = 'failed'", (run_id,)) == MOCK_FAIL_FINDING_COUNT
-        assert scalar(conn, "SELECT COUNT(*) FROM rule_results WHERE run_id = ? AND rule_id IN ('VSL-DS-003', 'VSL-VC-003')", (run_id,)) == 0
+        assert scalar(conn, "SELECT COUNT(*) FROM rule_results WHERE run_id = ? AND rule_id = 'VSL-VC-003'", (run_id,)) == 0
+        assert scalar(
+            conn, "SELECT COUNT(*) FROM rule_results WHERE run_id = ? AND rule_id = 'VSL-DS-003' AND result_status != 'unavailable'", (run_id,),
+        ) == 0
         assert scalar(
             conn,
             "SELECT COUNT(*) FROM rule_results WHERE run_id = ? AND rule_id IN ('VSL-NET-005', 'VSL-NET-007', 'VSL-NET-008', 'VSL-NET-010', 'VSL-NET-012')",
@@ -277,9 +283,9 @@ def test_finding_exception_is_recorded_and_excluded_from_score(tmp_path: Path) -
         context = ReportContextBuilder().build(conn, run_id)
 
     assert before["score"] == 15
-    assert json.loads(before["risk_summary_json"]) == {"P1": 8, "P2": 14, "P3": 16, "P4": 19}
+    assert json.loads(before["risk_summary_json"]) == {"P1": 7, "P2": 16, "P3": 17, "P4": 17}
     assert after["score"] == 15
-    assert json.loads(after["risk_summary_json"]) == {"P1": 7, "P2": 14, "P3": 16, "P4": 19}
+    assert json.loads(after["risk_summary_json"]) == {"P1": 6, "P2": 16, "P3": 17, "P4": 17}
     assert exception["exception_reason"] == "专用隔离集群，客户确认不要求在线迁移。"
     assert exception["owner"] == "virtualization_admin"
     assert len(context["exception_findings"]) == 1
@@ -292,7 +298,8 @@ def test_missing_data_is_unavailable_and_does_not_create_findings(tmp_path: Path
     run_id = run_fixture(db_path, FIXTURES / "inventory_missing.json", tmp_path / "missing.html")
 
     with connect(db_path) as conn:
-        assert scalar(conn, "SELECT COUNT(*) FROM rule_results WHERE run_id = ? AND result_status = 'unavailable'", (run_id,)) == 17
+        # Four additional host maintenance rules have no source data in this fixture.
+        assert scalar(conn, "SELECT COUNT(*) FROM rule_results WHERE run_id = ? AND result_status = 'unavailable'", (run_id,)) == 23
         assert scalar(conn, "SELECT COUNT(*) FROM findings WHERE last_seen_run_id = ?", (run_id,)) == 0
         run = conn.execute("SELECT risk_summary_json, score FROM inspection_runs WHERE run_id = ?", (run_id,)).fetchone()
         assert json.loads(run["risk_summary_json"]) == {"P1": 0, "P2": 0, "P3": 0, "P4": 0}
@@ -312,6 +319,7 @@ def test_failed_finding_resolves_when_same_object_passes(tmp_path: Path) -> None
                 "connection_state": "connected",
                 "ssh_running": False,
                 "ntp_server_count": 2,
+                "ntp_service_running": True,
                 "lockdown_mode": "lockdownNormal",
                 "cpu_usage_avg": 30,
                 "memory_usage_avg": 40,
@@ -320,6 +328,7 @@ def test_failed_finding_resolves_when_same_object_passes(tmp_path: Path) -> None
                 "storage_path_dead_count": 0,
                 "vswitch_uplink_issue_count": 0,
                 "vmkernel_mtu_values": [1500],
+                "vmkernel_consistency_issue_count": 0,
                 "vmotion_vmk_count": 1,
                 "management_uplink_count": 2,
             },
@@ -351,6 +360,7 @@ def test_run_comparison_tracks_new_existing_resolved_and_reopened(tmp_path: Path
                 "connection_state": "connected",
                 "ssh_running": False,
                 "ntp_server_count": 2,
+                "ntp_service_running": True,
                 "lockdown_mode": "lockdownNormal",
                 "cpu_usage_avg": 30,
                 "memory_usage_avg": 40,
@@ -359,6 +369,7 @@ def test_run_comparison_tracks_new_existing_resolved_and_reopened(tmp_path: Path
                 "storage_path_dead_count": 0,
                 "vswitch_uplink_issue_count": 0,
                 "vmkernel_mtu_values": [1500],
+                "vmkernel_consistency_issue_count": 0,
                 "vmotion_vmk_count": 1,
                 "management_uplink_count": 2,
             },
@@ -758,19 +769,22 @@ def test_run_vcenter_connection_failure_creates_vcenter_connection_finding(monke
         },
     )()
 
-    cmd_run_vcenter(args)
+    with pytest.raises(SystemExit) as exit_info:
+        cmd_run_vcenter(args)
+    assert exit_info.value.code == 1
 
     with connect(Path(args.db)) as conn:
         run = conn.execute("SELECT run_status, current_stage, score, risk_summary_json FROM inspection_runs").fetchone()
-        assert run["run_status"] == "success"
-        assert run["current_stage"] == "success"
+        assert run["run_status"] == "failed"
+        assert run["current_stage"] == "connection_failed"
         assert json.loads(run["risk_summary_json"]) == {"P1": 1, "P2": 0, "P3": 0, "P4": 0}
         result = conn.execute("SELECT rule_id, result_status, risk_level FROM rule_results").fetchone()
         assert dict(result) == {"rule_id": "VSL-VC-001", "result_status": "failed", "risk_level": "P1"}
         assert scalar(conn, "SELECT COUNT(*) FROM findings WHERE rule_id = 'VSL-VC-001' AND status = 'open'") == 1
         report_types = {row["report_type"] for row in conn.execute("SELECT report_type FROM reports").fetchall()}
-        assert report_types == {"html_package", "json", "engineering_diagnostics"}
-    assert (tmp_path / "connection-failed-package" / "index.html").exists()
+        assert report_types == {"html_package"}
+        diagnostic = Path(conn.execute("SELECT file_path FROM reports WHERE report_type='html_package'").fetchone()[0])
+    assert diagnostic.is_file() and diagnostic.parent.parent == tmp_path / 'connection-failed-package'
     assert not (tmp_path / "connection-failed.html").exists()
 
 
@@ -780,8 +794,8 @@ def test_pyvmomi_mapper_does_not_fake_alarm_or_performance_values(monkeypatch) -
 
     class State:
         overallStatus = "red"
-        alarm = type("Alarm", (), {"info": type("Info", (), {"name": "Host connection and power state"})()})()
-        entity = type("Entity", (), {"name": "esxi-01.local"})()
+        alarm = type("Alarm", (), {"_moId": "alarm-1", "info": type("Info", (), {"name": "Host connection and power state"})()})()
+        entity = type("Entity", (), {"_moId": "host-1", "name": "esxi-01.local"})()
 
     class RootFolder:
         triggeredAlarmState = [State()]
@@ -795,10 +809,14 @@ def test_pyvmomi_mapper_does_not_fake_alarm_or_performance_values(monkeypatch) -
         about = About()
         rootFolder = RootFolder()
 
-    vcenter = collector._vcenter_object(Content())
+    content = Content()
+    vcenter = collector._vcenter_object(content, collector._read_active_alarm_rows(content))
     assert vcenter["properties"]["red_alarm_count"] == 1
     assert vcenter["properties"]["active_red_alarms"] == [
-        {"alarm_name": "Host connection and power state", "entity_name": "esxi-01.local", "status": "红色"}
+        {
+            "alarm_name": "Host connection and power state", "entity_name": "esxi-01.local", "status": "红色",
+            "acknowledged": False, "alarm_id": "alarm-1", "entity_id": "host-1",
+        }
     ]
     assert vcenter["properties"]["version"] == "8.0.3"
     assert vcenter["properties"]["build"] == "24091160"
@@ -935,7 +953,7 @@ def test_host_certificate_uses_esxi_tls_fallback_when_vcenter_only_has_thumbprin
         summary = Summary()
         config = None
 
-    def fake_tls(endpoint):
+    def fake_tls(endpoint, **kwargs):
         calls["endpoint"] = endpoint
         return {
             "days_remaining": 365,
@@ -953,7 +971,7 @@ def test_host_certificate_uses_esxi_tls_fallback_when_vcenter_only_has_thumbprin
 
     assert calls["endpoint"] == "esxi-01.lab.local"
     assert result["days_remaining"] == 365
-    assert result["probe_method"] == "ESXi 443 TLS 证书探测"
+    assert result["probe_method"] == "直连 ESXi 探测"
     assert "vCenter 未返回" not in result["probe_status"]
 
 
@@ -1096,27 +1114,13 @@ def test_pyvmomi_mapper_collects_m2b1_fields_without_fake_defaults() -> None:
     assert collector._passthrough_device_count(MissingVM(), Vim()) is None
 
 
-def test_global_alarm_count_sums_all_entities(monkeypatch) -> None:
+def test_alarm_empty_root_is_a_known_zero(monkeypatch) -> None:
     collector = PyVmomiCollector("vc.local", "user", "pass")
-
-    class RedState:
-        overallStatus = "red"
-
-    class GreenState:
-        overallStatus = "green"
-
-    class EntityA:
-        triggeredAlarmState = [RedState(), GreenState()]
-
-    class EntityB:
-        triggeredAlarmState = [RedState(), RedState()]
-
-    class EntityUnavailable:
-        @property
-        def triggeredAlarmState(self):
-            raise RuntimeError("not readable")
-
-    assert collector._global_red_alarm_count([EntityA(), EntityB(), EntityUnavailable()]) == 3
+    monkeypatch.setattr(collector, "_certificate_days_remaining", lambda: None)
+    content = type("Content", (), {"rootFolder": type("Root", (), {"triggeredAlarmState": []})()})()
+    props = collector._vcenter_object(content, collector._read_active_alarm_rows(content))["properties"]
+    assert props["red_alarm_count"] == props["yellow_alarm_count"] == 0
+    assert props["active_red_alarms"] == props["active_yellow_alarms"] == []
 
 
 def test_global_alarm_details_summarize_red_alarm_entity_and_name() -> None:
@@ -1126,9 +1130,11 @@ def test_global_alarm_details_summarize_red_alarm_entity_and_name() -> None:
         name = "Datastore usage on disk"
 
     class Alarm:
+        _moId = "alarm-1"
         info = AlarmInfo()
 
     class Entity:
+        _moId = "datastore-1"
         name = "datastore-prod-01"
 
     class RedState:
@@ -1143,8 +1149,12 @@ def test_global_alarm_details_summarize_red_alarm_entity_and_name() -> None:
         name = "root"
         triggeredAlarmState = [RedState(), GreenState()]
 
-    assert collector._global_red_alarm_details([RootFolder()]) == [
-        {"alarm_name": "Datastore usage on disk", "entity_name": "datastore-prod-01", "status": "红色"}
+    content = type("Content", (), {"rootFolder": RootFolder()})()
+    assert collector._read_active_alarm_rows(content).rows == [
+        ("datastore-1", {
+            "alarm_name": "Datastore usage on disk", "entity_name": "datastore-prod-01", "status": "红色",
+            "acknowledged": False, "alarm_id": "alarm-1", "entity_id": "datastore-1",
+        })
     ]
 
 
@@ -1153,6 +1163,6 @@ def test_performance_sampler_normalizes_values_without_pyvmomi_query() -> None:
     sampler = _PerformanceSampler.__new__(_PerformanceSampler)
     sampler.plan = plan
     assert sampler._normalize_percent(4521) == 45.21
-    assert sampler._cpu_ready_percent(15000, 300) == 5
+    assert sampler._cpu_ready_percent(15000, 300, 1) == 5
     assert sampler._normalize_kb_to_mb(2048) == 2
     assert sampler._swap_or_balloon_mb([(1024, 300, "mem.swapped.average"), (3072, 300, "mem.swapped.average"), (2048, 300, "mem.vmmemctl.average")]) == 4
