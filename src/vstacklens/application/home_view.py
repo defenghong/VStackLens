@@ -926,8 +926,8 @@ def _home_sections(model):
     model['trend_cards'] = cards
     center = next((r for r in model['records'] if r['object_type'] == 'vCenter'), None)
     p = _props(center or {})
-    dcs = sorted(
-        {r.get('path', '').split(' / ')[1] for r in model['records'] if len(r.get('path', '').split(' / ')) >= 2})
+    paths = [(r.get('path') or '').split(' / ') for r in model['records']]
+    dcs = sorted({parts[1] for parts in paths if len(parts) >= 2})
     model['facts'] = {'version': p.get('version'), 'build': p.get('build'), 'datacenters': '、'.join(dcs)}
     for c in clusters:
         m = c['memory']

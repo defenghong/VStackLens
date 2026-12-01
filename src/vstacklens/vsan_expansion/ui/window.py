@@ -13,7 +13,7 @@ from pathlib import Path
 import threading
 
 from PySide6.QtCore import Qt, QThread, Signal, QEvent
-from PySide6.QtGui import QColor, QFont, QFontDatabase
+from PySide6.QtGui import QFont, QFontDatabase
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFormLayout, QFrame,
     QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget,
     QListWidgetItem, QMainWindow, QMessageBox, QPlainTextEdit, QPushButton,
@@ -21,15 +21,17 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFormLayout, 
     QTableWidget, QTableWidgetItem)
 
 from vstacklens.desktop import theme
+from vstacklens.desktop.ops_controls import EnvironmentPicker, ExecutionTargets, set_appearance
 from ..checks.rules import hosts, size, supported
 from ..fixtures import SCENARIOS, example_plan, load_scene
 from ..model import Snapshot, clean, totals
+from ..read_status import READ_FAILED, ReadFailure, require_read
 from ..planning import build_plan, network_template
 from ..planning.planner import capacity_change, switch_requirements, subnet
 from ..planning.preparation import REQUIRED, RECOMMENDED, PARTIES
 from ..executor.network_review import NETWORK_CHANGE
 from ..store.repository import read_json
-from .widgets import CheckCard, label, pill, section, table, text_box
+from .widgets import CheckCard, TONE_ROLE, ToneDelegate, label, pill, section, table, text_box
 from .presentation import display_names, display_scope, readable, text as display_text
 
 STEPS = ["连接 vCenter", "集群预检", "新主机", "地址规划与基础配置", "网络规划", "磁盘规划", "前置准备确认", "方案确认", "执行", "扩容后验收", "扩容记录"]
@@ -74,31 +76,40 @@ class SimulationWorker(QThread):
     completed = Signal(object)
     failed = Signal(str)
 
-    def __init__(self, callback):
+    def __init__(self, callback, secrets=()):
         super().__init__()
         self.callback = callback
+        self.secrets = secrets
 
     def run(self):
         try:
             self.completed.emit(self.callback())
         except Exception as exc:
-            self.failed.emit(str(clean(str(exc))))
+            self.failed.emit(str(clean(str(exc), self.secrets)))
 
 
 class ExpansionPanel(QWidget):
     simulation_updated = Signal(object)
+    activity_changed = Signal()
 
-    def __init__(self, controller=None, offline=None):
+    def __init__(self, controller=None, offline=None, *, embedded=False, environments=None, operation_guard=None):
         super().__init__()
+        self.embedded = embedded
+        self._environments = environments
+        self._operation_guard = operation_guard
+        self._closing = False
+        self._observed_vcenter = None
         # Qt's Windows offscreen platform does not enumerate system fonts.
         # Register the installed Chinese font for repeatable offline screenshots.
-        offscreen_fonts_missing = not QFontDatabase.families()
+        offscreen_fonts_missing = not embedded and not QFontDatabase.families()
         if offscreen_fonts_missing:
             font_path = Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts" / "msyh.ttc"
             if font_path.is_file():
                 QFontDatabase.addApplicationFont(str(font_path))
         if offscreen_fonts_missing and "Microsoft YaHei UI" in QFontDatabase.families():
-            QApplication.instance().setFont(QFont("Microsoft YaHei UI", 10))
+            font = QFont("Microsoft YaHei UI")
+            font.setPixelSize(theme.TYPOGRAPHY["body"])
+            QApplication.instance().setFont(font)
         if controller is None:
             from ..controller import Controller
             controller = Controller()
@@ -125,9 +136,10 @@ class ExpansionPanel(QWidget):
         self.last_error = ""
         self.acceptance_data = None
         self.acceptance_baseline = None
-        self.setWindowTitle("VStackLens · vSAN 新增主机节点 · 预检、规划与执行")
-        self.resize(1480, 960)
-        self.setMinimumSize(1060, 720)
+        if not embedded:
+            self.setWindowTitle("VStackLens · vSAN 新增主机节点 · 预检、规划与执行")
+            self.resize(1480, 960)
+            self.setMinimumSize(1060, 720)
         self._shell()
         if offline:
             self._load_scene(offline)
@@ -143,6 +155,9 @@ class ExpansionPanel(QWidget):
         return self.controller.plan
 
     def sync_theme(self):
+        if self.embedded:
+            self.update()
+            return
         index = 1 if theme.current_theme() == "dark" else 0
         self.theme_combo.blockSignals(True)
         self.theme_combo.setCurrentIndex(index)
@@ -166,18 +181,21 @@ class ExpansionPanel(QWidget):
         top.setObjectName("topBar")
         top_layout = QHBoxLayout(top)
         top_layout.setContentsMargins(20, 12, 20, 12)
-        top_layout.addWidget(label("VStackLens  /  vSAN 新增主机节点", title=True))
+        if not self.embedded:
+            top_layout.addWidget(label("VStackLens  /  vSAN 新增主机节点", title=True))
         top_layout.addStretch()
-        self.theme_combo = QComboBox()
-        self.theme_combo.addItems(["浅色", "深色"])
-        self.theme_combo.setCurrentIndex(1 if theme.current_theme() == "dark" else 0)
-        self.theme_combo.currentIndexChanged.connect(self.change_theme)
+        if not self.embedded:
+            self.theme_combo = QComboBox()
+            self.theme_combo.addItems(["浅色", "深色"])
+            self.theme_combo.setCurrentIndex(1 if theme.current_theme() == "dark" else 0)
+            self.theme_combo.currentIndexChanged.connect(self.change_theme)
         for title, callback in (("打开存档", self.open_archive), ("保存存档", self.save_archive),
                                  ("打开方案", self.open_plan), ("保存方案", self.save_plan), ("确认人", self.change_operator), ("设置", self.read_settings)):
             button = QPushButton(title)
             button.clicked.connect(callback)
             top_layout.addWidget(button)
-        top_layout.addWidget(self.theme_combo)
+        if not self.embedded:
+            top_layout.addWidget(self.theme_combo)
         outer.addWidget(top)
         self.context = label("")
         self.context.setContentsMargins(20, 9, 20, 9)
@@ -191,6 +209,7 @@ class ExpansionPanel(QWidget):
         self.navigation = QListWidget()
         self.navigation.setObjectName("moduleNav")
         self.navigation.setFixedWidth(222)
+        self.navigation.setItemDelegate(ToneDelegate(self.navigation))
         for i, name in enumerate(STEPS):
             self.navigation.addItem(navigation_text(i,name))
         self.navigation.currentRowChanged.connect(self.navigate)
@@ -221,19 +240,12 @@ class ExpansionPanel(QWidget):
         panel_layout = QVBoxLayout(self)
         panel_layout.setContentsMargins(0, 0, 0, 0)
         panel_layout.addWidget(root)
-        self.change_theme(self.theme_combo.currentIndex())
+        if not self.embedded:
+            self.change_theme(self.theme_combo.currentIndex())
 
     def change_theme(self, index):
-        self.setStyleSheet(theme.set_theme("dark" if index else "light") + f"""
-QFrame#checkCard {{ background:{theme.COLORS['surface']}; border:1px solid {theme.COLORS['border']}; border-radius:4px; }}
-QPushButton#primaryButton {{ background:{theme.COLORS['primary']}; color:white; padding:8px 24px; }}
-QPushButton#primaryButton:disabled {{ background:{theme.COLORS['border']}; color:{theme.COLORS['subtext']}; }}
-QLineEdit, QComboBox, QSpinBox {{ min-height:30px; }}
-QListWidget#moduleNav::item {{ padding:11px 12px; }}
-QTableWidget {{ gridline-color:{theme.COLORS['border']}; }}
-""")
-        if hasattr(self, "scroll") and self.scroll.widget():
-            self.render()
+        if not self.embedded:
+            self.setStyleSheet(theme.set_theme("dark" if index else "light"))
 
     def render(self, *args, **kwargs):
         if args or kwargs:
@@ -247,18 +259,19 @@ QTableWidget {{ gridline-color:{theme.COLORS['border']}; }}
 
     def _render(self):
         self.validation_panel = None
+        self.start_execution_button = None
         old = self.scroll.takeWidget()
         position = self.scroll.verticalScrollBar().value()
         page = QWidget()
         layout = QVBoxLayout(page)
         layout.setContentsMargins(24, 18, 24, 22)
         layout.setSpacing(12)
-        layout.addWidget(label("一、前置准备" if self.page_index < 8 else "二、自动配置与执行",color=theme.COLORS["subtext"]))
+        layout.addWidget(label("一、前置准备" if self.page_index < 8 else "二、自动配置与执行", tone="subtext"))
         self.address_fields = {}
         self.address_sources = {}
         self.vmk_fields = {}
-        title = label(STEPS[self.page_index], title=True)
-        title.setStyleSheet("font-size:24px;font-weight:600;")
+        title = label(STEPS[self.page_index])
+        title.setObjectName("pageTitle")
         layout.addWidget(title)
         methods = [self.connection_page, self.cluster_page, self.host_page, self.base_page,
                    self.network_page, self.disk_page, self.manual_page, self.review_page,
@@ -283,20 +296,20 @@ QTableWidget {{ gridline-color:{theme.COLORS['border']}; }}
         self.context.setText(f"vCenter  {vc}    /    集群  {cluster}    /    新主机  {host}    /    {self.saved_label}")
         mode = s.origin.get("mode") if s else None
         if not s:
-            self.banner.setText("只读连接与规划 · 真实执行需在设置中核实并登记目标 vCenter")
-            color = theme.COLORS["primary"]
+            self.banner.setText("只读连接与规划 · 读取后可登记允许执行的 vCenter")
+            tone = "primary"
         elif mode == "offline":
             self.banner.setText(f"离线演练 · {s.origin.get('scenario_label', s.origin.get('scenario'))} · 全部为合成数据，不连接环境")
-            color = theme.COLORS["warning"]
+            tone = "warning"
         elif mode == "archive":
             archive_name = s.origin.get("archive_file") or (Path(s.origin.get("archive_path") or s.origin.get("archive")).name if s.origin.get("archive_path") or s.origin.get("archive") else "JSON 存档")
             self.banner.setText(f"存档回放：{archive_name}    读取时间 {local_time(s.captured_at)}")
-            color = theme.COLORS["warning"]
+            tone = "warning"
         else:
             reason = self.insurance_reason()
             self.banner.setText("真实连接 · " + (reason or "执行目标保险已通过；开始执行前仍需确认方案"))
-            color = theme.COLORS["primary"]
-        self.banner.setStyleSheet(f"color:{color};font-weight:600;")
+            tone = "primary"
+        set_appearance(self.banner, "opsTone", tone)
 
     def page_findings(self, index=None):
         index = self.page_index if index is None else index
@@ -318,6 +331,8 @@ QTableWidget {{ gridline-color:{theme.COLORS['border']}; }}
             return "正在读取，请等待或取消"
         if index in (8, 9, 10):
             return ""
+        if self.controller.read_failure:
+            return self.controller.read_failure
         if not self.snapshot:
             return "请先连接 vCenter、打开存档或选择离线场景"
         if self.controller.needs_refresh:
@@ -327,7 +342,12 @@ QTableWidget {{ gridline-color:{theme.COLORS['border']}; }}
                 return "请选择目标集群并读取环境"
             if not supported(self.snapshot.get("vc.about", {}).get("version")):
                 return "vCenter 版本不支持或未能读取"
-        pending = self.controller.pending(self.page_findings(index))
+        findings = self.page_findings(index)
+        if index == 2 and (dns := self._linked_dns_finding()):
+            # The combined confirmation belongs after address planning. The
+            # original H-11 requirement still applies at review and execution.
+            findings = [item for item in findings if item.code != dns.code]
+        pending = self.controller.pending(findings)
         blocks = sum(f.grade == "block" for f in pending)
         confirms = sum(f.grade == "confirm" for f in pending)
         if blocks or confirms:
@@ -394,7 +414,7 @@ QTableWidget {{ gridline-color:{theme.COLORS['border']}; }}
                 else:
                     status, color = "待执行", "subtext"
             item.setText(navigation_text(index,name,status))
-            item.setForeground(QColor(theme.COLORS[color]))
+            item.setData(TONE_ROLE, color)
 
     def navigate(self, index):
         if index >= 0:
@@ -467,12 +487,23 @@ QTableWidget {{ gridline-color:{theme.COLORS['border']}; }}
 
     def _fill_cards(self, layout, findings):
         self.summary(layout, findings)
+        dns = self._linked_dns_finding() if self.page_index == 2 else None
         for finding in findings:
             saved = self.controller.confirmations.get(finding.code, {})
-            card = CheckCard(finding, self.controller.is_confirmed(finding), saved.get("note", ""))
+            linked = dns is not None and finding.code == dns.code
+            card = CheckCard(finding, self.controller.is_confirmed(finding), saved.get("note", ""), can_confirm=not linked)
+            if linked:
+                message = "已确认" if self.controller.is_confirmed(finding) else "在前置准备页与 DNS 正反向记录一并确认"
+                card.layout().addWidget(label(message))
             card.confirmation.connect(self.confirm)
             card.reread.connect(self.reread)
             layout.addWidget(card)
+
+    def _linked_dns_finding(self):
+        finding = next((item for item in self.controller.findings if item.code == "H-11" and item.grade == "confirm"), None)
+        if finding and any(step["id"] == "dns_records" for step in self.controller.manuals()):
+            return finding
+        return None
 
     def confirm(self, code, checked, note):
         self.controller.confirm(code, checked, note)
@@ -493,12 +524,37 @@ QTableWidget {{ gridline-color:{theme.COLORS['border']}; }}
         self.user_edit = QLineEdit(self.vc_username)
         self.password_edit = QLineEdit(self.vc_password)
         self.password_edit.setEchoMode(QLineEdit.Password)
+        for field in (self.address_edit, self.user_edit):
+            field.textEdited.connect(self.password_edit.clear)
+        if self._environments is not None:
+            def fill(address, username):
+                self.address_edit.setText(address)
+                self.user_edit.setText(username)
+                self.password_edit.clear()
+            self.environment_picker = EnvironmentPicker(self._environments, fill)
+            form.addRow("环境档案", self.environment_picker)
         for title, field in (("vCenter 地址", self.address_edit), ("账号", self.user_edit), ("密码", self.password_edit)):
             form.addRow(title, field)
         layout.addLayout(form)
         connect = QPushButton("连接并读取集群列表")
+        connect.setObjectName("primaryButton")
         connect.clicked.connect(self.discover)
         layout.addWidget(connect, alignment=Qt.AlignLeft)
+        from ..executor.insurance import normalize_address
+
+        repository = self.controller.repository
+        self.execution_targets = ExecutionTargets(
+            lambda: [(row["address"], row["instance_uuid"]) for row in repository.allowed_vcenters],
+            lambda entries: repository.save_allowed_vcenters(
+                [{"address": address, "instance_uuid": uuid} for address, uuid in entries]),
+            normalize_address,
+            lambda: not (self._closing or self.operation_active() or self.worker is not None),
+        )
+        if self.reader is not None and self._observed_vcenter:
+            self.execution_targets.set_target(*self._observed_vcenter)
+        self.execution_targets.changed.connect(self.update_context)
+        self.execution_targets.changed.connect(self.update_footer)
+        layout.addWidget(self.execution_targets)
         if self.last_error:
             layout.addWidget(pill(self.last_error, "block"))
         if self.snapshot:
@@ -595,7 +651,7 @@ QTableWidget {{ gridline-color:{theme.COLORS['border']}; }}
             services = self.plan["network"]["vmks"][role].get("roles") or [role]
             original = next((v for v in template.get("vmks", []) if set(services) <= set(v.get("roles", []))), {})
             different = value != original.get(key)
-            field.setStyleSheet(f"border:1px solid {theme.COLORS['warning']};" if different else "")
+            set_appearance(field, "opsModified", different)
             field.setToolTip("和现有节点不一致，需要确认" if different else "来自现有节点模板")
 
     def use_suggestion(self, role, value):
@@ -626,7 +682,7 @@ QTableWidget {{ gridline-color:{theme.COLORS['border']}; }}
         for index, disk in enumerate(disks):
             if not self.disk_usable(disk):
                 for column in range(self.disk_table.columnCount()):
-                    self.disk_table.item(index, column).setForeground(QColor(theme.COLORS["subtext"]))
+                    self.disk_table.item(index, column).setData(TONE_ROLE, "subtext")
         left_layout.addWidget(self.disk_table)
         cleanup = QPushButton("为选中磁盘生成人工清理步骤")
         cleanup.clicked.connect(self.add_cleanup)
@@ -749,7 +805,11 @@ QTableWidget {{ gridline-color:{theme.COLORS['border']}; }}
     def manual_page(self, layout):
         if self.empty(layout):
             return
+        if self.controller.read_failure:
+            layout.addWidget(label(self.controller.read_failure))
+            return
         steps = self.controller.preparation()
+        dns = self._linked_dns_finding()
         self.preparation_fields = {}
         for stage,tier,title,subtitle in (("before",REQUIRED,"必须确认","客户或工程师确认，或软件已自动核实后，才可开始执行。"),("before",RECOMMENDED,"建议确认","建议项只记录，未确认不会阻断开始执行。"),("during",None,"自动配置中途要做","管理网迁移等中途步骤沿用原流程。")):
             layout.addWidget(section(title,subtitle))
@@ -762,10 +822,16 @@ QTableWidget {{ gridline-color:{theme.COLORS['border']}; }}
                 card = QVBoxLayout(frame)
                 card.setContentsMargins(16, 12, 16, 12)
                 card.addWidget(label(row.get("action"), title=True))
-                for heading, value in (("对象", row.get("target")), ("现状", row.get("current")), ("为什么影响扩容", row.get("why")), ("怎么处理", row.get("how"))):
+                current, impact = row.get("current"), row.get("why")
+                if current == impact:
+                    current = None
+                for heading, value in (("对象", row.get("target")), ("现状", current), ("为什么影响扩容", impact), ("怎么处理", row.get("how"))):
                     if not value:
                         continue
                     card.addWidget(label(f"{heading}：{value}"))
+                if row["id"] == "dns_records" and dns is not None:
+                    card.addWidget(label(f"{dns.code} {dns.title} · {dns.current}"))
+                    card.addWidget(label(dns.requirement))
                 if row.get("software_hint"):
                     card.addWidget(label(row["software_hint"]))
                     check = QPushButton("按规划核对本机 DNS（提示）")
@@ -789,7 +855,10 @@ QTableWidget {{ gridline-color:{theme.COLORS['border']}; }}
                 fields.addWidget(label("备注")); fields.addWidget(note,1)
                 card.addLayout(fields)
                 self.preparation_fields[row["id"]] = (party,operator,note)
-                button = QPushButton("确认已准备" if row["verification"].startswith("manual:") or row["verification"] == "address_probe" else "已完成，去核实")
+                button_text = "确认 DNS 记录和主机名" if row["id"] == "dns_records" and dns is not None else (
+                    "确认已准备" if row["verification"].startswith("manual:") or row["verification"] == "address_probe" else "已完成，去核实"
+                )
+                button = QPushButton(button_text)
                 button.setEnabled(not state.get("automatic"))
                 button.clicked.connect(lambda _, key=row["id"],p=party,o=operator,n=note: self.verify_manual(key,p.currentText(),o.text().strip(),n.text().strip()))
                 card.addWidget(button, alignment=Qt.AlignLeft)
@@ -824,9 +893,10 @@ QTableWidget {{ gridline-color:{theme.COLORS['border']}; }}
         confirmations.setObjectName("preparationConfirmations")
         confirmations.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
         tier_header = confirmations.horizontalHeader()
-        tier_width = tier_header.fontMetrics().horizontalAdvance(confirmations.horizontalHeaderItem(0).text()) + 28
-        for column,width in enumerate((max(104,tier_width),140,280,175,80,240,165)):
+        tier_header.setTextElideMode(Qt.ElideNone)
+        for column, width in enumerate((104, 140, 280, 175, 80, 240, 165)):
             confirmations.setColumnWidth(column,width)
+        tier_header.setSectionResizeMode(0, QHeaderView.ResizeToContents)
         confirmations.resizeRowsToContents()
         confirmations.setFixedHeight(min(720,43+sum(max(40,confirmations.rowHeight(i)) for i in range(confirmations.rowCount()))))
         for i in range(confirmations.rowCount()): confirmations.setRowHeight(i,max(40,confirmations.rowHeight(i)))
@@ -836,12 +906,11 @@ QTableWidget {{ gridline-color:{theme.COLORS['border']}; }}
         rows = [[row.get("number"), row.get("who"), row.get("action"), row.get("object"), self.brief(row.get("before")) + " → " + self.brief(row.get("after")), row.get("verify"), row.get("checkpoint")] for row in steps]
         planned_steps = table(["序号", "谁来做", "做什么", "改哪个对象", "改前 → 改后", "怎么核实", "确认点"], rows, max_height=580)
         planned_steps.setObjectName("reviewExecutionSteps")
-        planned_steps.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        planned_steps.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
         header = planned_steps.horizontalHeader()
         header.setStretchLastSection(False)
-        header.setSectionResizeMode(QHeaderView.Stretch)
-        for column, width in ((0, 58), (1, 76), (3, 142), (6, 142)):
-            header.setSectionResizeMode(column, QHeaderView.Fixed)
+        header.setSectionResizeMode(QHeaderView.Interactive)
+        for column, width in enumerate((58, 86, 212, 152, 300, 250, 162)):
             planned_steps.setColumnWidth(column, width)
         for index in range(planned_steps.rowCount()):
             planned_steps.setRowHeight(index, 48)
@@ -851,6 +920,8 @@ QTableWidget {{ gridline-color:{theme.COLORS['border']}; }}
         planned_steps.itemSelectionChanged.connect(lambda: details.setPlainText(self.display(steps[planned_steps.currentRow()])) if 0 <= planned_steps.currentRow() < len(steps) else None)
         layout.addWidget(details)
         start = QPushButton("开始执行（真实环境）" if self.is_live_snapshot() else "开始执行（模拟）")
+        start.setObjectName("primaryButton")
+        self.start_execution_button = start
         reason = self.execution_start_reason()
         start.setEnabled(not reason)
         start.clicked.connect(self.start_simulation)
@@ -1053,7 +1124,7 @@ QTableWidget {{ gridline-color:{theme.COLORS['border']}; }}
             peer_values = {compare.item(row, col).text() for col in range(2, compare.columnCount())}
             for col in range(1, compare.columnCount()):
                 if compare.item(row, col).text() not in peer_values or len(peer_values) > 1:
-                    compare.item(row, col).setForeground(QColor(theme.COLORS["warning"]))
+                    compare.item(row, col).setData(TONE_ROLE, "warning")
         layout.addWidget(compare)
 
     def base_page(self, layout):
@@ -1123,9 +1194,9 @@ QTableWidget {{ gridline-color:{theme.COLORS['border']}; }}
                 if isinstance(editor,QSpinBox): editor.setValue(int(row["value"] or (1500 if row["id"].endswith(".mtu") else 0)))
                 else: editor.setText(", ".join(row["value"]) if isinstance(row["value"],list) else str(row["value"] or ""))
                 editor.blockSignals(False)
-                editor.setStyleSheet(f"border:1px solid {theme.COLORS['warning']};" if row["source_kind"] == "modified" else "")
+                set_appearance(editor, "opsModified", row["source_kind"] == "modified")
                 self.address_sources[row["id"]].setText(row["source"])
-                self.address_sources[row["id"]].setStyleSheet(f"color:{theme.COLORS['warning']};" if row["source_kind"] == "modified" else "")
+                set_appearance(self.address_sources[row["id"]], "opsTone", "warning" if row["source_kind"] == "modified" else "")
 
     def edit_address_field(self,key,value):
         if key.startswith("base."):
@@ -1160,7 +1231,9 @@ QTableWidget {{ gridline-color:{theme.COLORS['border']}; }}
         self.render()
 
     def start_worker(self, callback, complete):
-        if self.worker and self.worker.isRunning():
+        if self._closing:
+            return
+        if self.worker is not None:
             self.footer_status.setText("已有读取任务正在进行，请等待或取消。")
             return
         worker = ReadWorker(callback, (self.vc_password, self.new_password))
@@ -1175,6 +1248,8 @@ QTableWidget {{ gridline-color:{theme.COLORS['border']}; }}
         self.update_footer()
 
     def receive_read_result(self, result, complete):
+        if self._closing:
+            return
         try:
             complete(result)
         except Exception as exc:
@@ -1184,11 +1259,21 @@ QTableWidget {{ gridline-color:{theme.COLORS['border']}; }}
         if self.worker is worker:
             self.worker = None
             self.update_footer()
+            if self.page_index == 0:
+                self.execution_targets.refresh()
         worker.deleteLater()
 
     def read_failed(self, message):
+        if self._closing:
+            return
         self.last_error = message
-        self.footer_status.setText("读取失败：" + message)
+        if message.startswith("读取失败："):
+            self.controller.stop_on_read_failure(message)
+            if self.snapshot:
+                self.render()
+            self.footer_status.setText(message)
+        else:
+            self.footer_status.setText("读取失败：" + message)
         QMessageBox.warning(self, "读取未完成", message)
 
     def cancel_read(self):
@@ -1197,7 +1282,7 @@ QTableWidget {{ gridline-color:{theme.COLORS['border']}; }}
             self.footer_status.setText("已请求取消，等待当前只读请求返回。")
 
     def discover(self):
-        if self.execution_running():
+        if self.execution_running() or self.worker is not None:
             return
         self.vc_address = self.address_edit.text().strip()
         self.vc_username = self.user_edit.text().strip()
@@ -1205,13 +1290,19 @@ QTableWidget {{ gridline-color:{theme.COLORS['border']}; }}
         if not self.vc_address or not self.vc_username or not self.vc_password:
             self.footer_status.setText("请填写 vCenter 地址、账号和密码。")
             return
+        self._observed_vcenter = None
+        self.reader = None
+        self.execution_targets.set_target()
         def work(worker):
             from ..readers.live import Credentials, LiveReader
             reader = LiveReader(Credentials(self.vc_address, self.vc_username, self.vc_password), progress=worker.progress.emit, cancelled=worker.cancel_event.is_set, timeout=self.controller.repository.read_timeout)
             return reader, reader.discover()
         def complete(result):
-            self.reader, snapshot = result
-            if self.controller.needs_refresh:
+            reader, snapshot = result
+            require_read(snapshot)
+            self.reader = reader
+            self._remember_vcenter(snapshot)
+            if self.controller.needs_refresh and self.snapshot:
                 self.discovery_snapshot = snapshot
             else:
                 self.controller.load(snapshot)
@@ -1220,6 +1311,13 @@ QTableWidget {{ gridline-color:{theme.COLORS['border']}; }}
             self.saved_label = "尚未保存"
             self.render()
         self.start_worker(work, complete)
+
+    def _remember_vcenter(self, snapshot):
+        about = snapshot.get("vc.about", {})
+        self._observed_vcenter = (
+            snapshot.origin.get("vcenter") or about.get("address"),
+            about.get("instance_uuid"),
+        ) if snapshot.origin.get("mode") == "live" and snapshot.known("vc.about") else None
 
     def read_selected_cluster(self):
         self.cluster_id = self.cluster_combo.currentData() if hasattr(self, "cluster_combo") else self.cluster_id
@@ -1249,7 +1347,11 @@ QTableWidget {{ gridline-color:{theme.COLORS['border']}; }}
         mode = self.snapshot.origin.get("mode")
         if mode == "offline":
             snapshot = load_scene(self.snapshot.origin["scenario"])
-            self.controller.recheck(snapshot, item_code)
+            try:
+                self.controller.recheck(snapshot, item_code)
+            except ReadFailure as exc:
+                self.read_failed(str(exc))
+                return
             self.saved_label = "已重新读取离线演练场景"
             if after:
                 after()
@@ -1260,7 +1362,11 @@ QTableWidget {{ gridline-color:{theme.COLORS['border']}; }}
             document = read_json(path) if path else self.snapshot.to_dict()
             snapshot = Snapshot.from_dict(document.get("snapshot", document))
             snapshot.origin.update(mode="archive", archive_file=self.snapshot.origin.get("archive_file") or Path(path).name if path else "JSON 存档", archive_path=path or "")
-            self.controller.recheck(snapshot, item_code)
+            try:
+                self.controller.recheck(snapshot, item_code)
+            except ReadFailure as exc:
+                self.read_failed(str(exc))
+                return
             self.saved_label = "存档已重放；现场状态仍以存档读取时间为准"
             if after:
                 after()
@@ -1277,16 +1383,14 @@ QTableWidget {{ gridline-color:{theme.COLORS['border']}; }}
             self.reader.progress = worker.progress.emit
             self.reader.cancelled = worker.cancel_event.is_set
             snapshot = self.reader.read(cluster, self.new_address, self.new_password)
+            require_read(snapshot)
             if hasattr(self.reader,"resolve_planned_dns") and snapshot.get("new.connection",{}).get("connected"):
                 plan = self.plan if self.plan.get("target",{}).get("id") == snapshot.get("cluster.identity",{}).get("id") and self.plan.get("new_host") == snapshot.origin.get("new_host") else build_plan(snapshot)
                 self.reader.resolve_planned_dns(snapshot,plan)
             return snapshot
         def complete(snapshot):
-            if "read.failed" in snapshot.reads or "read.cancelled" in snapshot.reads:
-                failed = snapshot.reads.get("read.failed") or snapshot.reads.get("read.cancelled")
-                self.last_error = f"{failed.error}；{failed.explanation}"
-                self.read_failed(self.last_error)
-                return
+            require_read(snapshot)
+            self._remember_vcenter(snapshot)
             first_full = not self.snapshot.get("cluster.identity") or not self.plan.get("network", {}).get("uplinks") or not self.snapshot.get("new.identity") and snapshot.get("new.identity")
             changed_target = bool(self.plan.get("target", {}).get("id") and self.plan["target"]["id"] != snapshot.get("cluster.identity", {}).get("id"))
             changed_vcenter = self.snapshot.get("vc.about", {}).get("instance_uuid") != snapshot.get("vc.about", {}).get("instance_uuid")
@@ -1336,10 +1440,14 @@ QTableWidget {{ gridline-color:{theme.COLORS['border']}; }}
         step = next((s for s in self.controller.manuals() if s["id"] == key), None)
         if step is None:
             return
+        dns = self._linked_dns_finding() if key == "dns_records" else None
         def verify():
             try:
                 self.controller.verify_manual(key,confirmation_party,operator,note)
-            except ValueError as exc:
+                current = self._linked_dns_finding() if dns else None
+                if current and current.fingerprint == dns.fingerprint and not self.controller.is_confirmed(current):
+                    self.controller.confirm(current.code, True, note)
+            except (ValueError, OSError) as exc:
                 self.footer_status.setText(str(exc))
                 return False
             return True
@@ -1420,6 +1528,9 @@ QTableWidget {{ gridline-color:{theme.COLORS['border']}; }}
             self.footer_status.setText(f"确认人：{self.controller.repository.operator}")
 
     def read_settings(self):
+        if self.operation_active():
+            self.footer_status.setText("请等待当前操作完成或暂停后修改设置。")
+            return
         self.settings_dialog().exec()
 
     def settings_dialog(self):
@@ -1427,7 +1538,57 @@ QTableWidget {{ gridline-color:{theme.COLORS['border']}; }}
         dialog.setWindowTitle("vSAN 扩容模块设置")
         dialog.resize(920, 780)
         layout = QVBoxLayout(dialog)
-        layout.addWidget(section("允许真实执行的 vCenter", "默认空。地址和 instanceUuid 必须同时匹配；只在此处由用户明确添加，不会自动加入任何测试地址。"))
+        grid = self._standalone_insurance_settings(layout) if not self.embedded else None
+        layout.addWidget(section("读取与任务超时", "单位均为秒。任务超时后先读回核实，不自动重连后继续写。"))
+        form = QFormLayout()
+        read = QSpinBox()
+        read.setRange(5, 300)
+        read.setValue(self.controller.repository.read_timeout)
+        form.addRow("新主机读取", read)
+        task_fields = {}
+        labels = {"add_host": "加入 vCenter", "maintenance": "进入／退出维护模式", "dvs": "加入 vDS", "move_host": "移入集群", "disk_group": "创建磁盘组", "other": "其他任务", "readback": "读回核实累计等待"}
+        for key, value in self.controller.repository.task_timeouts.items():
+            field = QSpinBox()
+            field.setRange(1, 86400)
+            field.setValue(value)
+            task_fields[key] = field
+            form.addRow(labels[key], field)
+        layout.addLayout(form)
+        error = label("")
+        layout.addWidget(error)
+        buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        buttons.button(QDialogButtonBox.Save).setText("保存设置")
+        buttons.button(QDialogButtonBox.Cancel).setText("取消")
+        def save():
+            try:
+                if grid is not None:
+                    values = []
+                    for index in range(grid.rowCount()):
+                        address = grid.item(index, 0).text().strip() if grid.item(index, 0) else ""
+                        uuid = grid.item(index, 1).text().strip() if grid.item(index, 1) else ""
+                        if address or uuid:
+                            values.append({"address": address, "instance_uuid": uuid})
+                    self.controller.repository.save_allowed_vcenters(values)
+                self.controller.repository.save_task_timeouts({key: field.value() for key, field in task_fields.items()})
+                self.controller.repository.save_read_timeout(read.value())
+                if self.reader:
+                    self.reader.timeout = read.value()
+                if self.engine and self.real_execution:
+                    self.engine.allowed_vcenters = self.controller.repository.allowed_vcenters
+                    self.engine.environment.registry = self.controller.repository.allowed_vcenters
+                dialog.accept()
+                self.render()
+            except (ValueError, TypeError) as exc:
+                error.setText("设置未保存：" + str(exc))
+        buttons.accepted.connect(save)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        dialog.insurance_table = grid
+        dialog.task_fields = task_fields
+        return dialog
+
+    def _standalone_insurance_settings(self, layout):
+        layout.addWidget(section("允许真实执行的 vCenter", "地址和 instanceUuid 必须同时匹配。"))
         entries = self.controller.repository.allowed_vcenters
         grid = QTableWidget(len(entries), 2)
         grid.setHorizontalHeaderLabels(["vCenter 地址", "instanceUuid"])
@@ -1453,52 +1614,7 @@ QTableWidget {{ gridline-color:{theme.COLORS['border']}; }}
         for button in (add, delete, current):
             row.addWidget(button)
         layout.addLayout(row)
-        layout.addWidget(section("读取与任务超时", "单位均为秒。任务超时后先读回核实，不自动重连后继续写。"))
-        form = QFormLayout()
-        read = QSpinBox()
-        read.setRange(5, 300)
-        read.setValue(self.controller.repository.read_timeout)
-        form.addRow("新主机读取", read)
-        task_fields = {}
-        labels = {"add_host": "加入 vCenter", "maintenance": "进入／退出维护模式", "dvs": "加入 vDS", "move_host": "移入集群", "disk_group": "创建磁盘组", "other": "其他任务", "readback": "读回核实累计等待"}
-        for key, value in self.controller.repository.task_timeouts.items():
-            field = QSpinBox()
-            field.setRange(1, 86400)
-            field.setValue(value)
-            task_fields[key] = field
-            form.addRow(labels[key], field)
-        layout.addLayout(form)
-        error = label("")
-        layout.addWidget(error)
-        buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
-        buttons.button(QDialogButtonBox.Save).setText("保存设置")
-        buttons.button(QDialogButtonBox.Cancel).setText("取消")
-        def save():
-            try:
-                values = []
-                for index in range(grid.rowCount()):
-                    address = grid.item(index, 0).text().strip() if grid.item(index, 0) else ""
-                    uuid = grid.item(index, 1).text().strip() if grid.item(index, 1) else ""
-                    if address or uuid:
-                        values.append({"address": address, "instance_uuid": uuid})
-                self.controller.repository.save_allowed_vcenters(values)
-                self.controller.repository.save_task_timeouts({key: field.value() for key, field in task_fields.items()})
-                self.controller.repository.save_read_timeout(read.value())
-                if self.reader:
-                    self.reader.timeout = read.value()
-                if self.engine and self.real_execution:
-                    self.engine.allowed_vcenters = self.controller.repository.allowed_vcenters
-                    self.engine.environment.registry = self.controller.repository.allowed_vcenters
-                dialog.accept()
-                self.render()
-            except (ValueError, TypeError) as exc:
-                error.setText("设置未保存：" + str(exc))
-        buttons.accepted.connect(save)
-        buttons.rejected.connect(dialog.reject)
-        layout.addWidget(buttons)
-        dialog.insurance_table = grid
-        dialog.task_fields = task_fields
-        return dialog
+        return grid
 
     def reconnect_new_host(self):
         if self.execution_running():
@@ -1516,6 +1632,7 @@ QTableWidget {{ gridline-color:{theme.COLORS['border']}; }}
             self.reader.cancelled = worker.cancel_event.is_set
             return self.reader.read_new_host(self.snapshot, self.new_address, self.new_password, timeout=self.controller.repository.read_timeout)
         def complete(snapshot):
+            require_read(snapshot, focused=True, previous=self.snapshot)
             old_uuid = self.snapshot.get("new.identity", {}).get("uuid")
             new_uuid = snapshot.get("new.identity", {}).get("uuid")
             if old_uuid and new_uuid and old_uuid != new_uuid:
@@ -1574,10 +1691,43 @@ QTableWidget {{ gridline-color:{theme.COLORS['border']}; }}
             self.footer_status.setText("正在取消只读请求，请等待请求返回后关闭窗口。")
             event.ignore()
             return
+        self.release_session()
+        event.accept()
+
+    def active_workers(self):
+        return [worker for worker in (self.worker, self.simulation_worker) if worker is not None]
+
+    def operation_active(self):
+        return self.simulation_worker is not None
+
+    def _operation_block_reason(self):
+        if self._closing:
+            return "软件正在退出。"
+        return self._operation_guard() if self._operation_guard else ""
+
+    def refresh_operation_controls(self):
+        if self.page_index == 7 and self.start_execution_button is not None:
+            reason = self.execution_start_reason()
+            self.start_execution_button.setEnabled(not reason)
+            self.start_execution_button.setToolTip(reason)
+        if self.page_index == 0:
+            self.execution_targets.refresh()
+
+    def begin_shutdown(self):
+        self._closing = True
+        if self.simulation_worker is not None and self.engine:
+            self.pause_simulation()
+        if self.worker is not None:
+            self.cancel_read()
+
+    def release_session(self):
+        for field in self.findChildren(QLineEdit):
+            if field.echoMode() == QLineEdit.EchoMode.Password:
+                field.clear()
         self.vc_password = self.new_password = ""
         self.reader = None
+        self._observed_vcenter = None
         self.reset_execution_context()
-        event.accept()
 
     @staticmethod
     def simulation_status(state):
@@ -1587,6 +1737,11 @@ QTableWidget {{ gridline-color:{theme.COLORS['border']}; }}
                 "complete": "完成"}.get(state, state)
 
     def execution_start_reason(self):
+        reason = self._operation_block_reason()
+        if reason:
+            return reason
+        if self.controller.read_failure:
+            return self.controller.read_failure
         if not self.snapshot:
             return "请先读取环境或载入存档"
         if self.is_live_snapshot():
@@ -1608,7 +1763,7 @@ QTableWidget {{ gridline-color:{theme.COLORS['border']}; }}
             if pending: reasons.append("检查待处理："+"、".join(f"{f.code} {f.title}" for f in pending))
             if waiting: reasons.append(f"还有 {len(waiting)} 项必须确认："+"、".join(step["action"] for step in waiting))
             return "；".join(reasons)
-        if self.simulation_worker and self.simulation_worker.isRunning():
+        if self.operation_active():
             return "真实执行正在进行" if self.is_live_snapshot() else "模拟执行正在进行"
         return ""
 
@@ -1619,7 +1774,7 @@ QTableWidget {{ gridline-color:{theme.COLORS['border']}; }}
         if not self.is_live_snapshot():
             return ""
         from ..executor.insurance import allowed
-        return "" if allowed(self.snapshot, self.controller.repository.allowed_vcenters) else "该 vCenter 不在允许真实执行的清单里（在设置里添加并核实地址和 instanceUuid）"
+        return "" if allowed(self.snapshot, self.controller.repository.allowed_vcenters) else "该 vCenter 不在允许真实执行的清单里。请在连接页核对地址和 instanceUuid 后登记。"
 
     def confirmation_dialog(self, kind):
         with display_scope(getattr(self, "_display_names", display_names(self.snapshot))):
@@ -1709,6 +1864,10 @@ QTableWidget {{ gridline-color:{theme.COLORS['border']}; }}
         dialog = self.confirmation_dialog("start")
         if dialog.exec() != QDialog.Accepted:
             return
+        reason = self.execution_start_reason()
+        if reason:
+            self.footer_status.setText(reason)
+            return
         from ..executor.engine import SimulationEngine
         self.real_execution = self.is_live_snapshot()
         backend = None
@@ -1731,7 +1890,11 @@ QTableWidget {{ gridline-color:{theme.COLORS['border']}; }}
         self.engine_command("run")
 
     def engine_command(self, action, **kwargs):
-        if not self.engine:
+        if not self.engine or self.operation_active():
+            return
+        reason = self._operation_block_reason()
+        if reason:
+            self.footer_status.setText(reason)
             return
         if action != "rollback" and self.engine.undo_started():
             from ..executor.recovery import forward_block_reason
@@ -1749,18 +1912,17 @@ QTableWidget {{ gridline-color:{theme.COLORS['border']}; }}
                 return
             self.engine.allowed_vcenters = self.controller.repository.allowed_vcenters
             self.engine.environment.registry = self.controller.repository.allowed_vcenters
-        if self.simulation_worker and self.simulation_worker.isRunning():
-            return
         self.engine.plan = deepcopy(self.plan)
         self.engine.callback = self.execution_event
         def run():
             getattr(self.engine, action)(**kwargs)
             return self.engine.report()
-        worker = SimulationWorker(run)
+        worker = SimulationWorker(run, (self.vc_password, self.new_password))
         self.simulation_worker = worker
         worker.completed.connect(self.simulation_completed)
         worker.failed.connect(self.simulation_failed)
         worker.finished.connect(lambda: self.simulation_finished(worker))
+        self.activity_changed.emit()
         worker.start()
         self.render()
 
@@ -1789,6 +1951,7 @@ QTableWidget {{ gridline-color:{theme.COLORS['border']}; }}
         if self.simulation_worker is worker:
             self.simulation_worker = None
             self.render()
+            self.activity_changed.emit()
         worker.deleteLater()
 
     def simulation_progress(self, event):
@@ -1815,12 +1978,20 @@ QTableWidget {{ gridline-color:{theme.COLORS['border']}; }}
     def simulate_manual(self):
         if not self.engine:
             return
+        reason = self._operation_block_reason()
+        if reason:
+            self.footer_status.setText(reason)
+            return
         if not self.real_execution:
             self.engine.environment.perform_manual("management_migration")
         self.engine_command("manual_continue")
 
     def confirm_final(self, code, checked, note):
         if not self.engine:
+            return
+        reason = self._operation_block_reason()
+        if reason:
+            self.footer_status.setText(reason)
             return
         if checked:
             self.final_confirmed.add(code)
@@ -1833,8 +2004,13 @@ QTableWidget {{ gridline-color:{theme.COLORS['border']}; }}
             self.engine_command("exit_maintenance", confirm=True)
 
     def reconfirm_simulation(self):
-        if self.engine and self.confirmation_dialog("reconfirm").exec() == QDialog.Accepted:
-            self.engine_command("reconfirm", operator=self.controller.repository.operator)
+        if not self.engine:
+            return
+        if not self.engine.reconfirmation:
+            self.engine_command("prepare_reconfirmation")
+            return
+        if self.confirmation_dialog("reconfirm").exec() == QDialog.Accepted:
+            self.engine_command("reconfirm", operator=self.controller.repository.operator, prepared=True)
 
     def review_changes(self, layout, changes):
         if not changes:
@@ -1862,7 +2038,9 @@ QTableWidget {{ gridline-color:{theme.COLORS['border']}; }}
         forward_operable = operable and not undo_locked
         progress = self.engine.undo_progress() if undo_locked else None
         undo_active = undo_locked and self.simulation_worker and self.simulation_worker.isRunning()
-        layout.addWidget(label(f"状态：{'撤销进行中' if undo_active else progress['label'] if undo_locked else self.simulation_status(state)}", title=True))
+        error = getattr(self.engine, "error", None) or {}
+        state_label = "读取失败" if error.get("raw") == READ_FAILED else self.simulation_status(state)
+        layout.addWidget(label(f"状态：{'撤销进行中' if undo_active else progress['label'] if undo_locked else state_label}", title=True))
         if undo_locked:
             from ..executor.recovery import forward_block_reason, undo_resume_hint
             layout.addWidget(label(progress["summary"]))
@@ -1876,11 +2054,13 @@ QTableWidget {{ gridline-color:{theme.COLORS['border']}; }}
         layout.addWidget(self.execution_progress_label)
         if (getattr(self.engine, "error", None) or {}).get("raw") == "PlanOrStateChanged":
             self.review_changes(layout, self.engine.state_changes())
+        review = getattr(self.engine, "reconfirmation", None)
+        awaiting_review = bool(review and not review.get("approved", True))
         network_finding = next((f for f in self.engine.final_findings if f.code == NETWORK_CHANGE), None)
         if network_finding and state in ("waiting_confirmation", "blocked"):
             approved = network_finding.grade == "confirm" and not self.engine._pending([network_finding])
             card = CheckCard(network_finding, approved)
-            card.setEnabled(forward_operable and not (self.simulation_worker and self.simulation_worker.isRunning()))
+            card.setEnabled(not awaiting_review and forward_operable and not (self.simulation_worker and self.simulation_worker.isRunning()))
             card.confirmation.connect(self.confirm_final)
             layout.addWidget(card)
         rows = [[step.get("number"), step.get("action"), self.simulation_status(step.get("status", "pending")), self.display(step.get("error")) if step.get("error") else ""] for step in self.engine.steps]
@@ -1919,22 +2099,34 @@ QTableWidget {{ gridline-color:{theme.COLORS['border']}; }}
             button.clicked.connect(self.simulate_manual)
             layout.addWidget(button, alignment=Qt.AlignLeft)
         if state in ("waiting_confirmation", "blocked") and (getattr(self.engine, "error", {}) or {}).get("raw") in ("PlanOrStateChanged", "StageRecheckBlocked"):
-            layout.addWidget(pill("方案或现状变化，执行已暂停。需要重新核对并确认当前方案。", "confirm"))
-            reconfirm = QPushButton("重新核对并确认当前方案")
+            layout.addWidget(pill("方案或现状变化，执行已暂停。请先重新读取。", "confirm"))
+            reconfirm = QPushButton("重新核查现场")
             reconfirm.setEnabled(not running and forward_operable)
             reconfirm.clicked.connect(self.reconfirm_simulation)
             layout.addWidget(reconfirm, alignment=Qt.AlignLeft)
+        if awaiting_review and state == "waiting_confirmation":
+            reconfirm = QPushButton("核对并确认当前方案")
+            reconfirm.setEnabled(not running and forward_operable)
+            reconfirm.clicked.connect(self.reconfirm_simulation)
+            layout.addWidget(reconfirm, alignment=Qt.AlignLeft)
+        if review and not awaiting_review and state == "waiting_confirmation" and not self.engine._pending(self.engine.final_findings):
+            continued = QPushButton("重新核查完成，继续执行")
+            continued.setEnabled(not running and forward_operable)
+            continued.clicked.connect(lambda: self.engine_command("recheck_final"))
+            layout.addWidget(continued, alignment=Qt.AlignLeft)
         if self.engine.final_findings:
             reviewed = (getattr(self.engine, "error", None) or {}).get("raw") in ("ReconfirmationRequired", "StageRecheckBlocked")
             layout.addWidget(section("重新核查结果" if reviewed else "最终检查结果"))
             self.summary(layout, self.engine.final_findings)
             for finding in self.engine.final_findings:
-                if finding.grade == "pass" or finding is network_finding and state in ("waiting_confirmation", "blocked"):
+                if (finding.grade == "pass" and not finding.unavailable) or finding is network_finding and state in ("waiting_confirmation", "blocked"):
                     continue
                 card = CheckCard(finding, finding.code in self.final_confirmed)
+                if awaiting_review:
+                    card.setEnabled(False)
                 card.confirmation.connect(self.confirm_final)
                 layout.addWidget(card)
-            passed = [finding for finding in self.engine.final_findings if finding.grade == "pass"]
+            passed = [finding for finding in self.engine.final_findings if finding.grade == "pass" and not finding.unavailable]
             if passed:
                 show_passed = QPushButton(f"展开已通过的最终检查（{len(passed)} 项）")
                 show_passed.setCheckable(True)
@@ -2113,7 +2305,7 @@ QTableWidget {{ gridline-color:{theme.COLORS['border']}; }}
                     editor = QLineEdit(str(vmk.get(key) or ""))
                     editor.editingFinished.connect(lambda r=role, k=key, e=editor: self.edit_vmk(r, k, e.text().strip()))
                 if key != "ip" and vmk.get(key) != original.get(key):
-                    editor.setStyleSheet(f"border:1px solid {theme.COLORS['warning']};")
+                    editor.setProperty("opsModified", True)
                     editor.setToolTip("和现有节点不一致，需要确认")
                 self.vmk_fields[(role, key)] = editor
                 fields.addRow(name, editor)
@@ -2183,6 +2375,7 @@ QTableWidget {{ gridline-color:{theme.COLORS['border']}; }}
                 return self.reader.read_new_host(self.snapshot, self.new_address or self.snapshot.origin.get("new_host", ""), self.new_password,
                                                  timeout=self.controller.repository.read_timeout)
             def complete(snapshot):
+                require_read(snapshot, focused=True, previous=self.snapshot)
                 self.controller.recheck(snapshot)
                 self.render()
             self.start_worker(work, complete)
@@ -2191,7 +2384,9 @@ QTableWidget {{ gridline-color:{theme.COLORS['border']}; }}
             self.render()
 
     def execution_running(self):
-        running = bool(self.simulation_worker and self.simulation_worker.isRunning())
+        if self._closing:
+            return True
+        running = self.operation_active()
         if running:
             self.footer_status.setText("正在执行当前步骤。请先在步骤完成后暂停，再切换环境或重新读取。")
         return running

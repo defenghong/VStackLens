@@ -84,7 +84,7 @@ class DeepPreflightWorker(QThread):
 
 class NovemberDeepMixin:
     def _start_batch(self):
-        if self._deep_worker is not None:
+        if self._deep_worker is not None or self.__dict__.get('_bp_worker') is not None:
             self.batch_error.setText('深度巡检正在运行');return
         return super()._start_batch()
     def _new_deep_page(self):
@@ -161,7 +161,7 @@ class NovemberDeepMixin:
         hosts.box.addWidget(self.deep_hosts)
         lv.addWidget(hosts)
         lv.addStretch()
-        summary = Card('本次深度巡检')
+        summary = Card('本次巡检')
         self._deep_summary = QVBoxLayout()
         summary.box.addLayout(self._deep_summary)
         self.deep_state = label('请先完成当前环境的标准巡检')
@@ -181,8 +181,9 @@ class NovemberDeepMixin:
         notice.addLayout(choices)
         self.deep_failure_notice.hide()
         summary.box.addWidget(self.deep_failure_notice)
-        self.deep_start = action('开始深度巡检', self._deep_start, primary=True)
+        self.deep_start = action('开始故障隐患巡检', self._deep_start, primary=True)
         self.deep_start.setEnabled(False)
+        self.deep_start.setFixedHeight(44)
         summary.box.addWidget(self.deep_start)
         self._deep_standard = action('先做标准巡检', lambda: self._nov_inspection_tabs.setCurrentIndex(0), quiet=True)
         summary.box.addWidget(self._deep_standard)
@@ -229,7 +230,42 @@ class NovemberDeepMixin:
         self.deep_event_days.currentIndexChanged.connect(self._deep_summary_changed)
         self.deep_common_username.textChanged.connect(self._deep_summary_changed)
         self.deep_common_password.textChanged.connect(self._deep_summary_changed)
-        self._deep_page = self._scroll_page(page)
+        from vstacklens.desktop.bestpractice_ui import BestPracticePanel, MODE_DESCRIPTIONS, MODE_NAMES
+        from vstacklens.desktop.ui_components import TextTabs
+
+        host = QWidget()
+        modes = QVBoxLayout(host)
+        modes.setContentsMargins(0, 0, 0, 0)
+        modes.setSpacing(12)
+        self._deep_modes = TextTabs(MODE_NAMES)
+        modes.addWidget(self._deep_modes)
+        description = label("", "muted")
+        description.setWordWrap(True)
+        modes.addWidget(description)
+        self._deep_mode_description = description
+        modes.addWidget(page)
+        self._bp_panel = BestPracticePanel(self)
+        modes.addWidget(self._bp_panel)
+
+        def choose_mode(index):
+            if index not in (0, 1):
+                return
+            description.setText(MODE_DESCRIPTIONS[index])
+            page.setVisible(index == 0)
+            self._bp_panel.setVisible(index == 1)
+            if index == 0:
+                self._bp_panel.password.clear()
+
+        saved = self._bp_panel.settings.value("inspection/deep-mode", "fault")
+        self._deep_modes.setCurrentIndex(int(saved == "bestpractice"))
+        choose_mode(self._deep_modes.currentIndex())
+        def remember_mode(index):
+            choose_mode(index)
+            self._bp_panel.settings.setValue("inspection/deep-mode", "bestpractice" if index == 1 else "fault")
+            self._bp_panel.settings.sync()
+
+        self._deep_modes.currentChanged.connect(remember_mode)
+        self._deep_page = self._scroll_page(host)
         return self._deep_page
 
     def _deep_refresh(self, result):
@@ -280,6 +316,7 @@ class NovemberDeepMixin:
                 self.deep_username.setText(username)
                 self._deep_rebuild_hosts()
         self._deep_summary_changed()
+        self._bp_panel.sync_environment()
 
     def _deep_environment_changed(self,index):
         if self._deep_worker is None:
@@ -624,7 +661,7 @@ class NovemberDeepMixin:
         self._deep_banner.show()
         clear(self._deep_numbers)
         clear(self._deep_formats)
-        for key, caption in [('total', '检查项'), ('passed', '通过'), ('review', '需人工复核'), ('insufficient', '资料不足')]:
+        for key, caption in [('total', '检查项'), ('passed', '通过'), ('review', '需人工复核'), ('insufficient', '资料不足'), ('not_applicable', '不适用')]:
             if key in projection:
                 self._deep_numbers.addWidget(label(str(projection[key]), 'stat', True))
                 self._deep_numbers.addWidget(label(caption, 'muted'))

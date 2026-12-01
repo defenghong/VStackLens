@@ -211,6 +211,21 @@ def test_required_preparation_gates_start_but_advisory_does_not(window):
     assert "必须确认" in text and "建议确认" in text and not window.gate(6)
 
 
+def test_dns_confirmation_records_both_current_hostname_and_planned_records(window):
+    window.snapshot.get("new.base")["domain"] = ""
+    window.controller.evaluate()
+    assert any(f.code == "H-11" for f in window.controller.pending())
+    window.show_page(6, force=True)
+    buttons = window.scroll.widget().findChildren(QPushButton)
+    combined = next(button for button in buttons if button.text() == "确认 DNS 记录和主机名")
+    combined.click()
+    finding = next(f for f in window.controller.findings if f.code == "H-11")
+    assert window.controller.is_confirmed(finding)
+    assert window.controller.manual_states["dns_records"]["status"] == "manual"
+    window.plan["base"]["domain"] = "updated.example.invalid"
+    assert not next(row for row in window.controller.preparation() if row["id"] == "dns_records")["satisfied"]
+
+
 def test_saving_then_reopening_requires_reread(window):
     path = window.controller.save()
     window.controller.open_plan(path)
@@ -244,8 +259,10 @@ def test_acceptance_is_readable_and_themes_keep_operating_surface(window):
     texts = [table.item(row, col).text() for table in tables for row in range(table.rowCount()) for col in range(table.columnCount()) if table.item(row, col)]
     assert "集群裸容量" in texts
     assert any("TB" in text for text in texts)
+    from vstacklens.desktop.theme import DARK
+
     window.theme_combo.setCurrentIndex(1)
-    assert "#14161C" in window.styleSheet()
+    assert DARK["background"] in window.styleSheet()
     assert window.page_index == 9
 
 

@@ -62,16 +62,15 @@ Desktop.ini
 *.sqlite3-shm
 *.sqlite3-journal
 
-# Local source data and output artifacts
 /docs/
-/src/vstacklens/assets/hcl/*
-/rulepacks/deep-kb-v0/*/
-!/rulepacks/deep-kb-v0/rules/
+/src/vstacklens/assets/hcl/
+/rulepacks/deep-kb-v0/c-index/
 /tests/fixtures/*real*
 /tests/fixtures/compatibility_*_slice.json
+/tests/fixtures/deep_support_bundle_*
 /tests/fixtures/hcl_small.json
-/tests/fixtures/deep_support_bundle_correlation_sanitized.json
 /tests/fixtures/report_scenarios/seed.json
+/tests/disk_maintenance/fixtures_live/
 /tests/vsan_expansion/fixtures_*/
 /tests/vsan_expansion/data/esxcli-drivers-lab68.json
 *.json.gz

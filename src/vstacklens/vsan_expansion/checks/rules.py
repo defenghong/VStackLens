@@ -415,8 +415,10 @@ def host_checks(s: Snapshot, template: dict | None = None) -> list[Finding]:
     ssds = [d for d in eligible if d.get("ssd") is True]
     all_flash = s.get("cluster.settings", {}).get("all_flash")
     enough = len(ssds) >= 2 if all_flash is True else bool(ssds and any(d.get("ssd") is False for d in eligible)) if all_flash is False else None
-    r.add("H-09", ["new.disks", "cluster.settings"], f"可用磁盘 {len(eligible)} 块，其中 SSD {len(ssds)} 块；不可用 {len(disks or []) - len(eligible)} 块；集群 {'全闪' if all_flash else '混合' if all_flash is False else '类型未能读取'}",
-          block=disks is not None and enough is False, confirm=bool(disks and len(eligible) < len(disks)), unknown=disks is None or enough is None or any(any(d.get(k) is None for k in ("eligible", "ssd", "boot", "partitions", "vmfs", "claimed")) for d in disks or []), critical=True)
+    disk_summary = ("未读到新主机磁盘数据，磁盘检查未执行" if disks is None else
+                    f"可用磁盘 {len(eligible)} 块，其中 SSD {len(ssds)} 块；不可用 {len(disks) - len(eligible)} 块；集群 {'全闪' if all_flash else '混合' if all_flash is False else '类型未能读取'}")
+    r.add("H-09", ["new.disks", "cluster.settings"], disk_summary,
+          block=disks is not None and enough is False, confirm=bool(disks and len(eligible) < len(disks)), unknown=disks is None or enough is None or any(any(d.get(k) is None for k in ("eligible", "ssd", "boot", "partitions", "vmfs", "claimed")) for d in disks or []), critical=disks is not None)
     base = s.get("new.base", {})
     nt, vt = dt(s.get("new.time")), dt(s.get("vc.time"))
     drift = abs((nt - vt).total_seconds()) if nt and vt else None

@@ -123,6 +123,6 @@ Capacity, performance, network, storage, and security checks are not separate fi
 
 The UI calls `InspectionService` only. It does not directly operate collectors, rule executors, scoring, or report builders.
 
-## 未上传的内容
+## 快照未附带的数据
 
-本仓库不含 Broadcom 兼容性数据（VCG/vSAN HCL）和 KB 索引，程序里可在线下载或本地导入 HCL；部分依赖真实样本的测试已移除。打包和运行依赖这些数据的测试前，请在本地补齐有权使用的数据和运行依赖。
+本仓库不含 Broadcom 兼容性数据（VCG/vSAN HCL）、KB 抓取索引或真实采集样本。程序支持按厂商授权在线下载或从本地导入 HCL。构建完整安装包及运行依赖这些数据的测试时，请先在本机补齐所需输入。依赖未附带样本的测试不随本快照分发。

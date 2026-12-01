@@ -396,7 +396,7 @@ def test_settled_dashboard_refresh_and_theme_roundtrips_have_one_badge_per_row(t
         _close_window(window)
 
 
-def test_all_eleven_navigation_items_fit_small_window_without_scroll(tmp_path):
+def test_all_twelve_navigation_items_fit_small_window_without_scroll(tmp_path):
     app = _app()
     service = make_service(tmp_path, "light")
     window = _window(service)
@@ -406,7 +406,7 @@ def test_all_eleven_navigation_items_fit_small_window_without_scroll(tmp_path):
         for name in ("dark", "light"):
             theme.apply_application_theme(app, name)
             settle_qt(app)
-            assert len([window.nav.item(i) for i in range(window.nav.count()) if window.nav.item(i).data(Qt.UserRole)]) == 11
+            assert len([window.nav.item(i) for i in range(window.nav.count()) if window.nav.item(i).data(Qt.UserRole)]) == 12
             assert window.nav.verticalScrollBar().maximum() == 0
             assert window.nav.visualItemRect(window.nav.item(window.nav_rows["license"])).bottom() <= window.nav.viewport().height()
     finally:

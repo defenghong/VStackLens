@@ -27,7 +27,7 @@ iscc .\packaging\inno\vstacklens.iss
 Expected output:
 
 ```text
-dist\installer\VStackLens-Setup-0.3.2.exe
+dist\installer\VStackLens-Setup-0.3.6.exe
 ```
 
 ## Installer Scope
@@ -45,7 +45,7 @@ It must not add services, scheduled tasks, telemetry, or automatic network calls
 
 On a Windows VM without Python installed:
 
-1. Install `dist\installer\VStackLens-Setup-0.3.2.exe`.
+1. Install `dist\installer\VStackLens-Setup-0.3.6.exe`.
 2. Launch VStackLens from the Start Menu.
 3. Confirm the local login screen opens.
 4. Confirm desktop data defaults still point to `%LOCALAPPDATA%\VStackLens`.

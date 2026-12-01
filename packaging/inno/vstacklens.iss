@@ -1,5 +1,5 @@
 #define MyAppName "VStackLens"
-#define MyAppVersion "0.3.2"
+#define MyAppVersion "0.3.6"
 #define MyAppPublisher "VStackLens"
 #define MyAppExeName "VStackLens.exe"
 #define MySourceDir "..\..\dist\VStackLens"

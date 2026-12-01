@@ -1,7 +1,7 @@
 """Environment overview. All business values arrive in one application payload."""
 from __future__ import annotations
 from PySide6.QtCore import Qt,Signal
-from PySide6.QtGui import QFont
+from PySide6.QtGui import QFontMetrics, QFont
 from PySide6.QtWidgets import (QWidget,QScrollArea,QVBoxLayout,QHBoxLayout,QBoxLayout,QGridLayout,
     QLabel,QTableWidget,QTableWidgetItem,QHeaderView,QSizePolicy,QFrame)
 from vstacklens.desktop.ui_components import Card,KpiGrid,Meter,UsageCell,UsageBar,TrendPlot,CategoryTag,label,action
@@ -88,8 +88,8 @@ class HomePage(QScrollArea):
         self.body = QWidget()
         self.body.setObjectName("plainSurface")
         self.box = QVBoxLayout(self.body)
-        self.box.setContentsMargins(18, 14, 18, 24)
-        self.box.setSpacing(12)
+        self.box.setContentsMargins(24, 18, 24, 24)
+        self.box.setSpacing(14)
         self.box.setAlignment(Qt.AlignTop)
         self.setWidget(self.body)
         self.empty = Card()
@@ -99,7 +99,7 @@ class HomePage(QScrollArea):
         self.empty.box.addWidget(self.empty_title)
         empty_actions = QHBoxLayout()
         empty_actions.addStretch()
-        empty_actions.addWidget(action("开始第一次巡检", window._global_start, primary=True))
+        empty_actions.addWidget(action("开始第一次巡检", lambda: window.go_to_module('inspection_center'), primary=True))
         self.register = action("登记环境", lambda: window._edit_environment(None))
         empty_actions.addWidget(self.register)
         empty_actions.addStretch()
@@ -113,13 +113,15 @@ class HomePage(QScrollArea):
         self.identity_box.setSpacing(16)
         identity_left = QWidget()
         identity_left.setObjectName("plainSurface")
-        left = QHBoxLayout(identity_left)
+        left = QVBoxLayout(identity_left)
         left.setContentsMargins(0, 0, 0, 0)
         left.setSpacing(18)
         self.name = label("环境概览")
         self.name.setObjectName("homeEnvironmentTitle")
-        self.name.setWordWrap(True)
-        left.addWidget(self.name)
+        self.name.setWordWrap(False)
+        title_row = QHBoxLayout()
+        title_row.addWidget(self.name)
+        left.addLayout(title_row)
         self.facts = label("")
         self.facts.setWordWrap(True)
         left.addWidget(self.facts, 1)
@@ -132,8 +134,9 @@ class HomePage(QScrollArea):
         self.when = label("", "muted")
         right.addWidget(self.when)
         self.verdict = action("", self._risk)
-        self.verdict.setObjectName("healthSummary")
-        right.addWidget(self.verdict)
+        self.verdict.setObjectName("v5HealthSummary")
+        title_row.addWidget(self.verdict)
+        title_row.addStretch(1)
         self.failure = action("", lambda: window.go_to_module("report_center"), quiet=True)
         self.failure.setProperty("foreground", "P1")
         right.addWidget(self.failure)
@@ -143,15 +146,74 @@ class HomePage(QScrollArea):
         self.loading = label("正在加载")
         self.box.addWidget(self.loading)
         self.kpis = KpiGrid([
-            ("HostSystem", "ESXi 主机"),
-            ("VirtualMachine", "虚拟机"),
-            ("cpu", "CPU"),
-            ("memory", "内存"),
-            ("Datastore", "存储"),
-            ("certificate", "证书与授权"),
+            ("HostSystem", "ESXi 主机"), ("VirtualMachine", "虚拟机"),
+            ("memory", "内存"), ("Datastore", "存储"),
         ])
         self.kpis.clicked.connect(self._asset)
-        self.box.addWidget(self.kpis)
+        from vstacklens.desktop.inspection_v5 import pill
+        self.kpi_tags = {}
+        self.kpi_bars = {}
+        for key, cell in self.kpis.cells.items():
+            cell.box.removeWidget(cell.heading)
+            heading = QHBoxLayout()
+            heading.setContentsMargins(0, 0, 0, 0)
+            heading.addWidget(cell.heading, 1)
+            chip = pill("")
+            heading.addWidget(chip)
+            chip.hide()
+            cell.box.insertLayout(0, heading)
+            self.kpi_tags[key] = chip
+            if key in ("memory","Datastore"):
+                bar = UsageBar(None)
+                bar.fill_role = "primary"
+                cell.box.insertWidget(2, bar)
+                self.kpi_bars[key] = bar
+        self.kpis.setObjectName("plainSurface")
+        self.kpis.grid.setSpacing(12)
+        top = QWidget()
+        top.setObjectName("plainSurface")
+        self.top_box = QBoxLayout(QBoxLayout.LeftToRight, top)
+        self.top_box.setContentsMargins(0,0,0,0)
+        self.top_box.setSpacing(14)
+        self.conclusion = Card()
+        verdict_line = QHBoxLayout()
+        verdict_line.setSpacing(16)
+        self.conclusion_ring = QFrame()
+        self.conclusion_ring.setFixedSize(84, 84)
+        self.conclusion_ring.setObjectName("verdictCircle")
+        ring = QVBoxLayout(self.conclusion_ring)
+        ring.setContentsMargins(6, 0, 6, 0)
+        ring.setSpacing(2)
+        ring.setAlignment(Qt.AlignCenter)
+        self.conclusion_health = label("", "inline")
+        self.conclusion_health.setAlignment(Qt.AlignCenter)
+        self.conclusion_caption = label("健康结论", "muted")
+        self.conclusion_caption.setAlignment(Qt.AlignCenter)
+        ring.addWidget(self.conclusion_health)
+        ring.addWidget(self.conclusion_caption)
+        verdict_line.addWidget(self.conclusion_ring)
+        messages = QVBoxLayout()
+        self.conclusion_headline = label("", "card")
+        self.conclusion_headline.setWordWrap(True)
+        self.conclusion_advice = label("")
+        self.conclusion_advice.setWordWrap(True)
+        messages.addWidget(self.conclusion_headline)
+        messages.addWidget(self.conclusion_advice)
+        levels = QHBoxLayout()
+        from vstacklens.desktop.inspection_v5 import pill
+        self.conclusion_levels = {}
+        for name in ("P1","P2","P3"):
+            chip = pill("")
+            levels.addWidget(chip)
+            self.conclusion_levels[name] = chip
+        levels.addStretch()
+        messages.addLayout(levels)
+        verdict_line.addLayout(messages, 1)
+        self.conclusion.box.addLayout(verdict_line)
+        self.top_box.addWidget(self.conclusion, 5)
+        self.top_box.addWidget(self.kpis, 7)
+        self.top_row = top
+        self.box.addWidget(top)
         self.sections = QWidget()
         self.sections.setObjectName("plainSurface")
         self.sections_box = QVBoxLayout(self.sections)
@@ -169,7 +231,7 @@ class HomePage(QScrollArea):
         self.identity.show()
         self.identity_right.hide()
         self.empty.hide()
-        self.kpis.hide()
+        self.top_row.hide()
         self.sections.hide()
         self.loading.setText("正在加载")
         self.loading.show()
@@ -189,6 +251,9 @@ class HomePage(QScrollArea):
         self.window.go_to_module("risk_center")
         if isinstance(item, dict):
             self.window.risk_keyword_input.setText(item.get("title") or "")
+            listing = self.window.risk_list
+            if listing.rowCount():
+                listing.setCurrentCell(0, 1)
 
     def _report(self):
         formats=getattr(self.window,'_desktop_report_formats',{}).get(self.model.get('run_id'),{})
@@ -233,39 +298,80 @@ class HomePage(QScrollArea):
             self.register.setVisible(not model.get("environment_id"))
             self.empty.show()
             self.identity.hide()
+            self.top_row.hide()
             self.kpis.hide()
             self.sections.hide()
             return
         self.empty.hide()
         self.identity.show()
         self.identity_right.show()
+        self.top_row.show()
         self.kpis.show()
         self.sections.show()
-        self.name.setText(model.get("environment_name", ""))
+        self.name.setText(" · ".join(filter(None, (model.get("environment_name", ""), "环境态势"))))
         facts = model.get("facts") or {}
-        parts = []
+        env = next((e for e in getattr(self.window, "_environment_archives", ()) if e.environment_id == model.get("environment_id")), None)
+        parts = [env.address] if env else []
         if facts.get("version"):
             build = f"（{facts['build']}）" if facts.get("build") else ""
             parts.append("vCenter " + str(facts["version"]) + build)
         if facts.get("datacenters"):
             parts.append("数据中心 " + facts["datacenters"])
         parts.extend(model.get("product_facts", []))
-        self.facts.setText("　".join(parts))
-        self.when.setText(local_time(model.get("timestamp", ""))[5:] + " 巡检")
-        health = model.get("health_label") or "资料不足"
-        count = model.get("caliber", {}).get("problem_count")
-        self.verdict.setText(health + ("　" + str(count) + " 类问题" if count is not None else ""))
+        self.facts.setText(" · ".join(parts))
+        self.when.setText("最近巡检 " + local_time(model["timestamp"]) if model.get("timestamp") else "")
+        caliber = model.get("caliber") or {}
+        health = ui_text(model.get("health_label") or "资料不足")
+        early = caliber.get("state") == "legacy" or health == "早期巡检"
+        count = caliber.get("problem_count")
+        caption = "待复检" if early else health
+        self.verdict.setText(caption + ("　" + str(count) + " 类问题" if count is not None and not early else ""))
         roles = {"危险": "P1", "关注": "P2", "需要关注": "P2", "存在整改事项": "P3", "健康": "success"}
-        self.verdict.setProperty("healthRole", roles.get(health, "border_strong"))
+        self.verdict.setProperty("pill", roles.get(health, "neutral"))
         self.verdict.style().unpolish(self.verdict)
         self.verdict.style().polish(self.verdict)
         latest = model.get("latest") or {}
         self.failure.setVisible(latest.get("run_status") == "failed")
         self.failure.setText(local_time(latest.get("ts", ""))[5:] + " 巡检失败")
-        for item in model.get("kpis", []):
-            self.kpis.cells[item["key"]].set_value(
-                item["value"], item.get("unit", ""), item.get("note", ""), item.get("role", "text")
-            )
+        role = roles.get(health, "neutral")
+        self.conclusion_ring.setProperty("tone", role)
+        self.conclusion_health.setProperty("foreground", role)
+        compact_health = {"需要关注": "关注", "存在整改事项": "整改", "高风险": "危险"}.get(health, health)
+        if early:
+            ring_text, ring_caption = "—", "待复检"
+        elif health in {"资料不足", "评估受限"}:
+            ring_text, ring_caption = "—", health
+        else:
+            ring_text = compact_health if len(compact_health) <= 2 else "—"
+            ring_caption = "健康结论"
+        self.conclusion_health.setText(ring_text)
+        self.conclusion_caption.setText(ring_caption)
+        for control in (self.conclusion_ring, self.conclusion_health):
+            control.style().unpolish(control)
+            control.style().polish(control)
+        affected = caliber.get("affected_total")
+        totals = []
+        if count is not None:
+            totals.append(f"{count} 类问题")
+        if affected is not None:
+            totals.append(f"{affected} 个涉及对象")
+        if early:
+            self.conclusion_headline.setText("上次巡检在口径更新前，需重新巡检后给出结论")
+            advice = " · ".join(totals)
+        else:
+            self.conclusion_headline.setText(" · ".join([health, *totals]))
+            attention = model.get("attention") or []
+            advice = next((item.get("detail") for item in attention if item.get("detail") and item.get("kind") in ("P1", "P2", "P3")), "")
+        self.conclusion_advice.setText(advice)
+        self.conclusion_advice.setVisible(bool(advice))
+        from vstacklens.desktop.inspection_v5 import change_pill
+        counts = caliber.get("counts") or {}
+        for name, title in zip(("P1","P2","P3"), ("严重","重要","优化")):
+            value = counts.get(name)
+            control = self.conclusion_levels[name]
+            control.setVisible(value is not None)
+            change_pill(control, f"{name} {title} {value}", name if value else "neutral")
+        self._fill_v5_kpis(model)
         clear(self.sections_box)
         self.cluster_blocks = []
         self.meters = []
@@ -277,6 +383,62 @@ class HomePage(QScrollArea):
         self._trends()
         self.apply_band(self.band)
 
+    def _fill_v5_kpis(self, model):
+        items = {item["key"]:item for item in model.get("kpis", [])}
+        for key, cell in self.kpis.cells.items():
+            item = items.get(key, {})
+            cell.set_value(item.get("value"), item.get("unit", ""), item.get("note", ""), item.get("role", "text"))
+            if item.get("value") is None:
+                cell.value.setText("—")
+        stores = [r for r in model.get("stores", ()) if
+                  str((r.get("properties") or {}).get("datastore_type") or "").lower() == "vsan"]
+        is_vsan = bool(stores or any(c.get("vsan_enabled") for c in model.get("clusters", ())))
+        from vstacklens.desktop.inspection_v5 import change_pill
+        hosts = [r.get("properties") or {} for r in model.get("hosts", ())]
+        known_states = [h.get("connection_state") for h in hosts]
+        disconnected = sum(state in ("disconnected", "notResponding") for state in known_states)
+        host_badge = self.kpi_tags["HostSystem"]
+        host_badge.setVisible(bool(disconnected or known_states and all(s == "connected" for s in known_states)))
+        change_pill(host_badge, f"{disconnected} 台断开" if disconnected else "全部连接", "P2" if disconnected else "success")
+        vm = model.get("vm_stats") or {}
+        running = vm.get("running")
+        vm_badge = self.kpi_tags["VirtualMachine"]
+        vm_badge.setVisible(running is not None)
+        change_pill(vm_badge, f"{running} 开机", "success" if running else "neutral")
+        memory_usage = (items.get("memory") or {}).get("value")
+        store_usage = (items.get("Datastore") or {}).get("value")
+        for key, value in (("memory",memory_usage),("Datastore",None if is_vsan else store_usage)):
+            bar = self.kpi_bars[key]
+            numeric = isinstance(value, (int,float))
+            bar.setVisible(numeric)
+            if numeric:
+                bar.set_value(value)
+        storage = self.kpis.cells["Datastore"]
+        self.kpi_tags["Datastore"].hide()
+        storage.heading.setText("vSAN" if is_vsan else "存储")
+        if is_vsan:
+            props = (stores[0].get("properties") or {}) if len(stores) == 1 else {}
+            known = props.get("vsan_object_count")
+            facts = []
+            if props.get("vsan_architecture"):
+                facts.append(props["vsan_architecture"])
+            disks = props.get("vsan_disk_group_count")
+            if disks is not None:
+                facts.append(f"{disks} 磁盘组")
+            sync = props.get("vsan_resync_object_count")
+            if sync is not None:
+                facts.append(f"{sync} 个重同步" if sync else "无重同步")
+            storage.set_value(known, " 个对象" if known is not None else "", " · ".join(facts), "text")
+            if facts:
+                storage.note.setText(" · ".join(facts))
+            health = props.get("vsan_health_issue_count")
+            if health is not None:
+                chip = self.kpi_tags["Datastore"]
+                chip.show()
+                change_pill(chip, "健康" if health == 0 else "需要关注", "success" if health == 0 else "P2")
+            if known is None:
+                storage.value.setText("—")
+
     def _resource_attention(self):
         self.resource_row = QWidget()
         self.resource_row.setObjectName("plainSurface")
@@ -284,16 +446,17 @@ class HomePage(QScrollArea):
         self.resource_box.setContentsMargins(0, 0, 0, 0)
         self.resource_box.setSpacing(12)
         card = Card("集群资源")
-        card.add_action("资产中心", lambda: self._asset("ClusterComputeResource"))
+        card.header.addWidget(action("资产明细 →", lambda: self._asset("ClusterComputeResource")))
         self.cluster_grid = QGridLayout()
         self.cluster_grid.setContentsMargins(0, 0, 0, 0)
-        self.cluster_grid.setSpacing(18)
+        self.cluster_grid.setSpacing(14)
+        self.cluster_grid.setAlignment(Qt.AlignTop)
         card.box.addLayout(self.cluster_grid, 1)
         for cluster in self.model.get("clusters", [])[:4]:
-            block = QWidget()
-            block.setObjectName("plainSurface")
+            block = QFrame()
+            block.setObjectName("subtleCard")
             box = QVBoxLayout(block)
-            box.setContentsMargins(0, 0, 0, 0)
+            box.setContentsMargins(13, 11, 13, 11)
             box.setSpacing(6)
             header = QHBoxLayout()
             header.setSpacing(6)
@@ -303,7 +466,8 @@ class HomePage(QScrollArea):
             for key, title in (("ha_enabled", "HA"), ("drs_enabled", "DRS")):
                 flag = cluster["properties"].get(key)
                 caption = title if flag is True else title + (" 未启用" if flag is False else " 资料不足")
-                header.addWidget(CategoryTag(caption, fit=True, severity=cluster.get("ha_role" if key == "ha_enabled" else "drs_role") if cluster.get("ha_role" if key == "ha_enabled" else "drs_role") in {"P1","P2","P3"} else None))
+                from vstacklens.desktop.inspection_v5 import pill
+                header.addWidget(pill(caption, "success" if flag is True else "neutral"))
             header.addStretch()
             box.addLayout(header)
             meta = label(cluster.get("meta", ""), "muted")
@@ -311,35 +475,27 @@ class HomePage(QScrollArea):
             box.addWidget(meta)
             metrics = QVBoxLayout()
             metrics.setSpacing(8)
-            metrics.addStretch(1)
             memory = cluster["memory"]
             data = [
                 ("CPU", cluster.get("cpu_percent"), cluster.get("cpu_detail", ""), 80),
                 ("内存", memory["percent"], cluster.get("memory_detail", ""), 70),
             ]
-            if cluster.get("storage_total_gb") is not None:
-                data.append(("存储", cluster.get("storage_percent"), cluster.get("storage_detail", ""), 75))
             for title, value, detail, threshold in data:
                 meter = Meter(title, value, detail, threshold=threshold)
                 meter.bar.fill_role = cluster.get({'CPU':'cpu_role','内存':'memory_role','存储':'storage_role'}[title], 'text')
                 metrics.addWidget(meter)
-                metrics.addStretch(1)
                 self.meters.append(meter)
-            box.addLayout(metrics, 1)
-            separator = QFrame()
-            separator.setObjectName("thresholdDivider")
-            separator.setFixedHeight(1)
-            box.addWidget(separator)
-            if memory.get("host_count") == 1:
+            box.addLayout(metrics)
+            failure = memory.get("failure_percent")
+            if failure is not None:
+                tone = "success" if failure < 100 else "P2"
+                hint = label(f"N+1  ·  {failure:.0f}%  ·  " + cluster.get("failure_note", "—"))
+                hint.setWordWrap(True)
+                hint.setProperty("pill", tone)
+                box.addWidget(hint)
+            elif memory.get("host_count") == 1:
                 box.addWidget(label("只有 1 台主机", "muted"))
-            else:
-                meter = Meter(
-                    "一台主机故障后", memory.get("failure_percent"), "", threshold=90,
-                    below=cluster.get("failure_note", "资料不足"),
-                )
-                meter.bar.fill_role = 'text'
-                box.addWidget(meter)
-                self.meters.append(meter)
+            block.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
             self.cluster_blocks.append(block)
         if not self.cluster_blocks:
             card.box.addWidget(label("资料不足", "muted"))
@@ -353,12 +509,15 @@ class HomePage(QScrollArea):
         self.resource_box.addWidget(self.attention_card, 100)
         self.sections_box.addWidget(self.resource_row)
 
-    def attention_card_for(self, model):
-        card = Card("需要注意")
-        card.add_action("风险中心", self._risk)
-        entries = model.get("attention", [])
+    def attention_card_for(self, model, title="需要关注", *, objects_on_right=False):
+        card = Card(title)
+        card.header.addWidget(action("风险中心 →", self._risk))
+        entries = (model.get("attention") or [])
+        entries = ([x for x in entries if x.get("kind") in ("P1","P2","P3")] +
+                   [x for x in entries if x.get("kind") not in ("P1","P2","P3")])[:5]
         if not entries:
-            card.box.addWidget(label("没有需要注意的事项"))
+            label_text = "资料不足" if (model.get("caliber") or {}).get("problem_count") is None else "没有需要注意的事项"
+            card.box.addWidget(label(label_text))
             return card
 
         def open_entry(item):
@@ -367,6 +526,13 @@ class HomePage(QScrollArea):
             else:
                 self._asset(item.get("asset_type", "HostSystem"), item.get("target"), item.get("target_key"))
 
+        if objects_on_right:
+            from vstacklens.desktop.widgets import ElidingLabel
+
+            font = QFont(self.font())
+            font.setBold(True)
+            metrics = QFontMetrics(font)
+            title_width = min(320, max(metrics.horizontalAdvance(item["title"]) for item in entries) + 8)
         for index, item in enumerate(entries):
             if index:
                 divider = QFrame()
@@ -386,10 +552,17 @@ class HomePage(QScrollArea):
             title = LinkedText(item["title"], True)
             title.activated.connect(lambda entry=item: open_entry(entry))
             grid.addWidget(title, 0, 1)
-            detail = label(item.get("detail", ""), "muted")
-            detail.setWordWrap(True)
-            grid.addWidget(detail, 1, 1)
-            grid.setColumnStretch(1, 1)
+            if objects_on_right:
+                detail = ElidingLabel(item.get("detail", ""), plain_text=True)
+                detail.setObjectName("mutedText")
+                grid.setColumnMinimumWidth(1, title_width)
+                grid.addWidget(detail, 0, 2)
+                grid.setColumnStretch(2, 1)
+            else:
+                detail = label(item.get("detail", ""), "muted")
+                detail.setWordWrap(True)
+                grid.addWidget(detail, 1, 1)
+                grid.setColumnStretch(1, 1)
             card.box.addWidget(body)
         card.box.addStretch(1)
         line = QFrame()
@@ -408,43 +581,69 @@ class HomePage(QScrollArea):
         return card
 
     def _hosts(self):
-        card = Card("ESXi 主机", tight=True)
+        card = Card("ESXi 主机")
         card.add_action("资产中心", lambda: self._asset("HostSystem"))
-        headers = ["主机", "型号", "ESXi", "Build", "BIOS", "CPU", "内存", "内存容量", "虚拟机 运行/全部", "已运行", "状态"]
-        table = table_for(self.window, headers)
+        hosts = self.model.get("hosts", [])
+        if hosts:
+            from vstacklens.desktop.inspection_v5 import pill
+            card.header.insertWidget(1, pill(f"{len(hosts)} 台"))
+        table = table_for(self.window, ["主机", "集群", "ESXi", "CPU", "内存", "vCPU : pCPU", "需要关注"])
         self.host_table = table
-        group = None
-        for host in self.model.get("hosts", []):
-            if host.get("cluster") != group:
-                group = host.get("cluster")
-                row(table, [group or "独立主机"], group=True)
-            props = host["properties"]
-            model = str(props.get("host_model") or "").removeprefix("PowerEdge ") or None
-            memory = memory_bytes(props)
-            running, total = host.get("vm_running"), host.get("vm_count")
-            guests = f"{running} / {total}" if running is not None and total is not None else None
-            seconds = props.get("host_uptime_seconds")
-            values = [
-                host["object_name"], model, props.get("esxi_version"), props.get("esxi_build"),
-                props.get("host_bios_version"), props.get("cpu_usage_avg"), props.get("memory_usage_avg"),
-                capacity(memory, bytes_value=True) if memory is not None else None, guests,
-                f"{int(seconds // 86400)} 天" if seconds is not None else None, host["status"],
-            ]
-            index = row(table, values, host)
-            for column, key, threshold in ((5, "cpu_usage_avg", 80), (6, "memory_usage_avg", 70)):
-                usage = UsageCell(props.get(key), threshold)
-                usage.findChild(UsageBar).fill_role = host.get('cpu_role' if column == 5 else 'memory_role', 'text')
-                table.setCellWidget(index, column, usage)
-            states = {"P1": "failed", "P2": "warning", "P3": "info", "ok": "success"}
-            table.setCellWidget(index, 10, status_badge(states.get(host["status_level"], "unknown"), host["status"]))
+        from vstacklens.desktop.november_lists import host_allocation
+        from vstacklens.application.home_view import category_level
+        from vstacklens.desktop.inspection_v5 import inline_cell, pill
+        from vstacklens.desktop.widgets import ElidingLabel
 
+        categories = (self.model.get("caliber") or {}).get("categories") or []
+        for host in hosts:
+            props = host["properties"]
+            ratio = host_allocation(props)
+            level = host.get("status_level")
+            status = host.get("status") if level not in ("ok", None, "none") else None
+            idx = row(table, [host["object_name"], host.get("cluster"), props.get("esxi_version"),
+                              None, None, ratio, status], host)
+            for col, key in ((3, "cpu_usage_avg"), (4, "memory_usage_avg")):
+                usage = UsageCell(props.get(key))
+                usage.findChild(UsageBar).fill_role = "primary"
+                table.setCellWidget(idx, col, usage)
+            concerns = {}
+            for category in categories:
+                priority = category_level([category], host)
+                title = category.get("title") or category.get("name")
+                if priority in ("P1", "P2", "P3") and title:
+                    concerns.setdefault(ui_text(title), priority)
+            if status:
+                concerns.setdefault(ui_text(status), level if level in ("P1", "P2", "P3") else "neutral")
+            if concerns:
+                chips = []
+                full = " · ".join(concerns)
+                table.item(idx, 6).setText(full)
+                table.item(idx, 6).setToolTip(full)
+                for title, priority in list(concerns.items())[:2]:
+                    chip = ElidingLabel(title, plain_text=True)
+                    chip.setObjectName("hostConcern")
+                    chip.setProperty("pill", priority)
+                    chip.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+                    chip.setMinimumHeight(20)
+                    chip.setMaximumWidth(min(124, chip.fontMetrics().horizontalAdvance(title) + 18))
+                    chips.append(chip)
+                if len(concerns) > len(chips):
+                    overflow = pill(f"+{len(concerns) - len(chips)}")
+                    overflow.setToolTip(full)
+                    chips.append(overflow)
+                table.setCellWidget(idx, 6, inline_cell(*chips))
         def open_host(index, _column):
             host = table.item(index, 0).data(Qt.UserRole)
             if host:
                 self._asset("HostSystem", host["object_name"], host["object_key"])
 
         table.cellDoubleClicked.connect(open_host)
-        size_host_columns(table)
+        header = table.horizontalHeader()
+        header.setStretchLastSection(False)
+        header.setSectionResizeMode(QHeaderView.Stretch)
+        table.setProperty("measureCellWidgets", True)
+        header.setSectionResizeMode(6, QHeaderView.ResizeToContents)
+        self.host_table.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
         table_height(table)
         card.box.addWidget(table)
         self.sections_box.addWidget(card)
@@ -472,7 +671,8 @@ class HomePage(QScrollArea):
             percent = props.get("used_percent")
             bar = UsageBar(percent, threshold=75)
             bar.markers = (75, 90)
-            bar.fill_role = store.get('role', 'text')
+            role = store.get("role")
+            bar.fill_role = role if role in ("P1", "P2", "P3") else ("P2" if percent is not None and percent >= bar.threshold else "primary")
             grid.addWidget(bar, index, 3)
             value = label(text(round(percent) if percent is not None else None, "%"))
             value.setAlignment(Qt.AlignRight)
@@ -548,7 +748,13 @@ class HomePage(QScrollArea):
         card=Card('巡检问题',tight=True);card.add_action('风险中心',self._risk);card.add_action('打开报告',self._report);line=QHBoxLayout();line.setContentsMargins(16,2,16,4);line.setSpacing(22)
         line.addWidget(label(self.model.get('health_label','资料不足'),'stat',True));cal=self.model.get('caliber',{})
         for value,caption in [(cal.get('problem_count'),'类问题'),(cal.get('affected_total'),'个涉及对象')]+[(cal.get('counts',{}).get(k),k) for k in ('P1','P2','P3')]:
-            pair=QHBoxLayout();pair.setSpacing(4);v=label(text(value),'inline',True);v.setProperty('foreground','subtext' if value==0 else 'text');pair.addWidget(v);pair.addWidget(label(caption));line.addLayout(pair)
+            pair = QVBoxLayout() if value is None else QHBoxLayout()
+            pair.setSpacing(2 if value is None else 4)
+            number = label("—" if value is None else str(value), 'inline', True)
+            number.setProperty('foreground', 'subtext' if value in (None, 0) else 'text')
+            pair.addWidget(number)
+            pair.addWidget(label(f"{caption} · 资料不足", 'muted') if value is None else label(caption))
+            line.addLayout(pair)
         line.addStretch();card.box.addLayout(line);comparison=self.model.get('comparison');headers=['等级','问题','涉及']+(['比上次'] if comparison else []);t=table_for(self.window,headers)
         for item in [*self.model.get('problem_rows', []), *self.model.get('product_problem_rows', [])]:
             values=[item.get('priority'),item['title'],text(item.get('count'),item.get('unit','个'))]+([item.get('change_text','')] if comparison else [])
@@ -570,17 +776,18 @@ class HomePage(QScrollArea):
     def apply_band(self, band):
         self.band = band
         self.kpis.set_band(band)
+        self.top_box.setDirection(QBoxLayout.LeftToRight if band == "wide" else QBoxLayout.TopToBottom)
         narrow = band in {"narrow", "very_narrow", "tiny"}
         direction = QBoxLayout.TopToBottom if narrow else QBoxLayout.LeftToRight
         self.identity_box.setDirection(direction)
         self.identity_box.setAlignment(self.identity_right, Qt.AlignLeft if narrow else Qt.Alignment())
         if not hasattr(self, "resource_box"):
             return
-        card_direction = QBoxLayout.TopToBottom if band == "tiny" else QBoxLayout.LeftToRight
+        card_direction = QBoxLayout.TopToBottom if narrow else QBoxLayout.LeftToRight
         self.resource_box.setDirection(card_direction)
         self.resource_box.setStretch(0, 110 if band in {"narrow", "very_narrow"} else 155)
         self.resource_box.setStretch(1, 100)
-        columns = 1 if narrow else 2
+        columns = 2 if band == "wide" else 1
         for column in range(2):
             self.cluster_grid.setColumnStretch(column, int(column < columns))
         for index, block in enumerate(self.cluster_blocks):
@@ -588,18 +795,6 @@ class HomePage(QScrollArea):
             self.cluster_grid.addWidget(block, index // columns, index % columns)
         for meter in self.meters:
             meter.compact(columns == 1)
-        optional = (
-            (1, "host_model"), (2, "esxi_version"), (3, "esxi_build"), (4, "host_bios_version"),
-            (7, "host_memory_bytes"), (9, "host_uptime_seconds"),
-        )
-        for column, key in optional:
-            missing = not self.model.get("visible_host_columns", {}).get(key, False)
-            secondary = (
-                column in (3, 4) and band != "wide"
-                or column == 9 and narrow
-                or column == 7 and band in {"very_narrow", "tiny"}
-            )
-            self.host_table.setColumnHidden(column, missing or secondary)
         self.storage_box.setDirection(card_direction)
         self.vm_panels.setDirection(card_direction)
         columns = 3 if band == "wide" else 1 if band == "tiny" else 2

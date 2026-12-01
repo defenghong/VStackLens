@@ -123,8 +123,9 @@ def test_complete_target_information_is_readable_without_credentials(window):
 
 
 def test_report_buttons_fit_small_view(window, tmp_path, monkeypatch):
-    from PySide6.QtCore import Qt, QRect
+    from PySide6.QtCore import Qt, QRect, QTimer
     from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QPushButton
     from vstacklens.application.inspection_service import ReportCenterItem
     from qt_refresh_utils import wait_for_refresh
 
@@ -147,26 +148,36 @@ def test_report_buttons_fit_small_view(window, tmp_path, monkeypatch):
     widget._populate_reports([item])
     widget.report_list.setCurrentCell(0, 0)
     app.processEvents()
-    area = widget._nov_report_scroll
+    table = widget.report_list
+    button = table.cellWidget(0, 4).findChild(QPushButton)
+    visible = QRect(button.mapTo(table.viewport(), button.rect().topLeft()), button.size())
+    assert widget._nov_report_scroll.isHidden()
+    assert button.isVisible() and button.isEnabled() and button.text() == "打开"
+    assert table.viewport().rect().contains(visible)
+    assert button.fontMetrics().horizontalAdvance(button.text()) < button.width()
+    menu = button.menu()
+    menu_opened = []
+
+    def check_menu_open():
+        menu_opened.append(True)
+        QTimer.singleShot(0, menu.close)
+
+    menu.aboutToShow.connect(check_menu_open)
+    QTest.mouseClick(button, Qt.LeftButton)
+    assert menu_opened == [True]
+    actions = {action.text(): action for action in menu.actions()}
+    assert set(actions) == {"打开 PDF", "打开 Word", "打开 HTML"}
     opened = []
     monkeypatch.setattr(widget, "_open_path_safe", opened.append)
-    assert area.isVisible() and area.widget().width() <= area.viewport().width()
-    for label, button in [
-        ("PDF", widget.report_pdf_button), ("Word", widget.report_word_button),
-        ("HTML", widget.open_selected_report_button),
-    ]:
-        area.ensureWidgetVisible(button, 0, 2)
-        app.processEvents()
-        visible = QRect(button.mapTo(area.viewport(), button.rect().topLeft()), button.size())
-        assert button.isVisible() and button.isEnabled()
-        assert button.text() == "打开 " + label
-        assert area.viewport().rect().contains(visible)
-        assert button.fontMetrics().horizontalAdvance(button.text()) < button.width()
-        QTest.mouseClick(button, Qt.LeftButton)
-        assert opened[-1] == paths[label]
+    for label, path in paths.items():
+        actions["打开 " + label].trigger()
+        assert opened[-1] == path
+    assert len(opened) == len(paths)
+
     paths["PDF"].unlink()
-    widget._report_selection_changed()
-    assert not widget.report_pdf_button.isVisible()
+    widget._populate_reports([item])
+    menu = widget.report_list.cellWidget(0, 4).findChild(QPushButton).menu()
+    assert "打开 PDF" not in {action.text() for action in menu.actions()}
     assert widget._pdf_report_path_for_item(item) is None
 
 
@@ -435,7 +446,7 @@ def test_actual_plan_editor_compacts_redundant_headers_without_bypassing_consent
     assert widget._nov_inspection_tabs.currentIndex() == 3
     current_page = widget.pages.currentWidget()
     headers = [header for header in current_page.findChildren(PageHeader) if header.isVisible()]
-    assert [header.title_label.text() for header in headers] == ["巡检中心"]
+    assert [header.title_label.text() for header in headers] == ["计划巡检"]
     assert not widget.plan_page_header.isVisible() and not widget.plan_status.isVisible()
     assert not widget.plan_consent.isChecked() and not widget._nov_authorize_button.isEnabled()
 

@@ -28,6 +28,7 @@ SCENARIOS = {
     "unauthorized-host": ("standard", "", "现有节点写操作拦截"),
     "readback-mismatch": ("standard", "readback-mismatch", "成功响应但读回不符"),
     "host-disconnected": ("standard", "host-disconnected", "写后新主机失联"),
+    "maintenance-lost-step8": ("standard", "maintenance-lost-step8", "第 8 步中途人工退出维护模式"),
 }
 
 

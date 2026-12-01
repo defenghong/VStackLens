@@ -48,15 +48,15 @@ def test_same_address_archives_share_a_tab_but_keep_archive_rows(tmp_path, qt_ap
         wait_for_refresh(window, app)
         group = window._active_environment_group
         assert set(group.member_ids) == {first, second}
-        assert window.environment_tabs_layout.count() == 1
-        assert window.environment_tab_buttons[second].toolTip() == "当前（vc.invalid）"
+        assert sum(a.isCheckable() for a in window.environment_picker.menu().actions()) == 1
+        assert window.environment_actions[second].toolTip() == "当前（vc.invalid）"
         assert window._data_refresh_last.scope == window._desktop_refresh_request().scope
         assert [row.run_id for row in window._last_desktop_display_result.history_rows] == [new_run, old_run]
         window.go_to_module("vcenter_management")
         table = window.environment_table
         assert {table.item(r, 0).data(Qt.UserRole) for r in range(table.rowCount())} == {first, second}
         window._select_workbench_environment(first)
-        window.global_start_button.click()
+        window.go_to_module("inspection_center")
         assert window.inspection_environment_combo.currentData() == window._inspection_environment_id == second
     finally:
         window._begin_exit()
@@ -75,15 +75,15 @@ def test_distinct_instances_with_same_representative_select_separate_ranges(tmp_
     window.show()
     try:
         wait_for_refresh(window, app)
-        assert window.environment_tabs_layout.count() == 2
-        assert len(window.environment_group_buttons) == 2
+        assert sum(a.isCheckable() for a in window.environment_picker.menu().actions()) == 2
+        assert len(window.environment_group_actions) == 2
         assert window._active_environment_group.run_ids == (new_run,)
         old = next(group for group in window._environment_groups if old_run in group.run_ids)
         assert old.representative_id == window._active_environment_group.representative_id == owner
-        assert "10-01 起" in window.environment_group_buttons[old.key].toolTip()
+        assert "10-01 起" in window.environment_group_actions[old.key].toolTip()
         window.password_input.setText("simulated-vc-secret")
         window.deep_password.setText("simulated-deep-secret")
-        window.environment_group_buttons[old.key].click()
+        window.environment_group_actions[old.key].trigger()
         wait_for_refresh(window, app)
         assert window._environment_group_key == old.key
         assert window._desktop_refresh_request().group_key == old.key
@@ -128,7 +128,7 @@ def test_deleting_last_uuid_task_reloads_only_the_remaining_empty_group(tmp_path
         assert seen == [old.key, fresh.key]
         assert fresh.run_ids == () and window._nov_history_rows == []
         assert window._refresh_history_selection is None and not window.password_input.text()
-        assert window.home_page.empty.isVisible() and window.environment_group_buttons[fresh.key].isChecked()
+        assert window.home_page.empty.isVisible() and window.environment_group_actions[fresh.key].isChecked()
     finally:
         window._begin_exit()
         wait_for_exit(window, app)

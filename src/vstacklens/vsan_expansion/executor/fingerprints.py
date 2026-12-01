@@ -5,6 +5,7 @@ from copy import deepcopy
 import json
 
 from ..model import digest, health_risk_items
+from ..read_status import comparable_read_value, critical_read_failures, unread_auxiliary
 
 FINGERPRINT_VERSION = 3
 
@@ -99,8 +100,51 @@ def configuration_fingerprint(snapshot, expected_new_node_uuid=None, *, version=
     return digest(configuration_state(snapshot, expected_new_node_uuid, version=version))
 
 
+def comparison_states(before, after, expected_new_node_uuid=None, *, version=FINGERPRINT_VERSION):
+    """Keep the canonical fingerprint format; mask missing auxiliary inputs in paired comparisons."""
+    left, right = (configuration_state(s, expected_new_node_uuid, version=version) for s in (before, after))
+    unread = unread_auxiliary(before, after)
+    derived = {
+        "cluster.health": ("health_risks",),
+        "cluster.partition": ("cluster_partition",),
+        "cluster.objects": ("objects",),
+        "cluster.resync": ("resync_active",),
+        "cluster.capacity": ("capacity_high", "capacity_total"),
+        "new.time": ("clock_bad",),
+        "vc.time": ("clock_bad",),
+    }
+    for state in (left, right):
+        for key in unread:
+            state.pop(key, None)
+            for field in derived.get(key, ()):
+                state.pop(field, None)
+        if "cluster.vsan_license" in unread:
+            # Keep the ESXi inventory's capacity bands in the comparison.
+            ids = {str(s.get("cluster.vsan_license", {}).get("id")) for s in (before, after)}
+            state["license_capacity_bands"] = {k: v for k, v in state["license_capacity_bands"].items() if k not in ids}
+        for key, row in state.items():
+            if key.endswith((".network", ".disks")) and isinstance(row, dict):
+                value = row["value"]
+                comparable = comparable_read_value(key, value, unread)
+                if comparable is not value:
+                    row["value"] = stable_value(comparable)
+    return left, right
+
+
+def matches_configuration(snapshot, expected, baseline, expected_new_node_uuid=None, *, version=FINGERPRINT_VERSION):
+    """Only use a paired comparison against the snapshot for the approved digest."""
+    if configuration_fingerprint(snapshot, expected_new_node_uuid, version=version) == expected:
+        return True
+    if baseline is None or configuration_fingerprint(baseline, expected_new_node_uuid, version=version) != expected:
+        return False
+    left, right = comparison_states(baseline, snapshot, expected_new_node_uuid, version=version)
+    return left == right
+
+
 def configuration_changes(before, after, expected_new_node_uuid=None):
     """Short field-level differences with inventory IDs rendered as host names."""
+    if critical_read_failures(before) or critical_read_failures(after):
+        return []
     names = {}
     for s in (before, after):
         for key in s.reads:
@@ -110,7 +154,7 @@ def configuration_changes(before, after, expected_new_node_uuid=None):
         own = s.get("new.ownership", {})
         if own.get("inventory_host_id"):
             names[own["inventory_host_id"]] = s.origin.get("new_host") or "新主机"
-    old, new = (configuration_state(s, expected_new_node_uuid) for s in (before, after))
+    old, new = comparison_states(before, after, expected_new_node_uuid)
     grouped = network_changes(before, after)
     network_sources = {"new.network", *(f"host.{host}.network" for host in before.get("cluster.host_ids", []))}
     for source in old.keys() & new.keys() & network_sources:
@@ -147,11 +191,13 @@ def network_changes(before, after):
             identity = after.get(f"host.{host_id}.identity", {})
             hosts[f"host.{host_id}"] = identity.get("name") or identity.get("address") or host_id
     grouped = {}
+    unread = unread_auxiliary(before, after)
     for prefix, name in hosts.items():
         source = prefix + ".network"
         if not before.known(source) or not after.known(source):
             continue
-        left, right = (index_network(stable_value(ordered_network(s.get(source)))) for s in (before, after))
+        left, right = (index_network(stable_value(ordered_network(comparable_read_value(source, s.get(source), unread))))
+                       for s in (before, after))
         if not isinstance(left, dict) or not isinstance(right, dict):
             continue
         changes = value_changes(left, right)

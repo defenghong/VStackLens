@@ -316,6 +316,10 @@ try {
         Assert-PathExists (Join-Path $DistDir "_internal\vstacklens\reports\templates\report_v2.html.j2")
         Assert-PathExists (Join-Path $DistDir "_internal\rulepacks\builtin-vsphere-v1\rulepack.yaml")
         Assert-PathExists (Join-Path $DistDir "_internal\rulepacks\builtin-hcl-v1\rulepack.yaml")
+        Assert-PathExists (Join-Path $DistDir "_internal\rulepacks\builtin-bestpractice-v1\rulepack.yaml")
+        foreach ($BestPracticeCategory in @("network", "host", "cluster", "storage", "vm", "vcenter", "vsan")) {
+            Assert-PathExists (Join-Path $DistDir "_internal\rulepacks\builtin-bestpractice-v1\rules\$BestPracticeCategory.yaml")
+        }
         Assert-PathExists (Join-Path $DistDir "_internal\rulepacks\upgrade-compat-aliases.yaml")
         Assert-PathExists (Join-Path $DistDir "_internal\vsanapiutils.py")
         Assert-PathExists (Join-Path $DistDir "_internal\collector-runtime\powershell\pwsh.exe")

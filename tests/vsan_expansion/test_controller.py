@@ -33,8 +33,15 @@ def test_confirmation_survives_same_values_but_not_changed_current_state():
 
 def test_blocked_checks_cannot_be_confirmed_and_unknown_can():
     c = ready("read-failure")
+    assert c.read_failure and not c.findings and not c.drift
     with pytest.raises(ValueError):
-        c.confirm("H-04", True)
+        c.confirm("C-11", True)
+
+    c = ready("resync-objects")
+    c.snapshot.put("cluster.vlcm", {"enabled": None}, "成功读回但无适用值")
+    c.evaluate()
+    with pytest.raises(ValueError):
+        c.confirm("C-06", True)
     c.confirm("C-11", True, "已人工核对映像管理")
     assert c.is_confirmed(next(f for f in c.findings if f.code == "C-11"))
     c.confirm("C-11", False)

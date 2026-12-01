@@ -30,7 +30,7 @@ from PySide6.QtWidgets import (QWidget,QFrame,QVBoxLayout,QHBoxLayout,QGridLayou
     QBoxLayout,QStackedWidget,QScrollArea,QCheckBox,QLineEdit,QMenu,QProgressBar,
     QTableWidgetItem,QHeaderView,QApplication,QSizePolicy)
 from vstacklens.desktop.ui_components import Card,TextTabs,action,label
-from vstacklens.desktop.widgets import PageHeader,NoWheelComboBox,status_badge,risk_badge
+from vstacklens.desktop.widgets import PageHeader,NoWheelComboBox,status_badge,risk_badge,ElidingLabel,STANDARD_START_LABEL
 from vstacklens.desktop.layout3a import FoldSection
 from vstacklens.desktop.home_page import table_for,row,table_height,clear
 from vstacklens.desktop.standard_progress import CurrentPageStack, StandardStages, elapsed_text
@@ -86,17 +86,162 @@ class InspectionSteps(QWidget):
 
 
 class NovemberInspectionMixin:
-    def _new_inspection_page(self,legacy):
-        page=_body();box=QVBoxLayout(page);box.setContentsMargins(18,14,18,24);box.setSpacing(12)
-        box.addWidget(PageHeader('巡检中心'));self._nov_inspection_tabs=TextTabs(['标准巡检','深度巡检','批量巡检','计划巡检','任务记录']);box.addWidget(self._nov_inspection_tabs)
-        self._nov_tab_indexes=(1,5,2,3,6);self._nov_inspection_guard=False;self._nov_history_rows=[];self._nov_progress_seen=False;self._nov_terminal=None
-        self._nov_replace_stack_page(1,self._nov_build_standard());self._nov_replace_stack_page(2,self._nov_build_batch());self._nov_replace_stack_page(3,self._nov_build_plans())
+    def _new_inspection_page(self, legacy):
+        from vstacklens.desktop.inspection_v5 import DESCRIPTIONS, TYPES, RecentInspection, TypeCard
+
+        page = _body()
+        box = QVBoxLayout(page)
+        box.setContentsMargins(24, 18, 24, 24)
+        box.setSpacing(14)
+        heading = PageHeader('巡检中心')
+        self._v5_inspection_heading = heading
+        self._v5_back = action('← 巡检中心', self._v5_return, quiet=True)
+        heading.title_row.insertWidget(0, self._v5_back)
+        self._v5_back.hide()
+        self._v5_shortcuts = {}
+        for index, title in ((2, '批量巡检'), (3, '计划巡检'), (4, '任务记录')):
+            control = action(title, lambda _=False, dest=index: self._nov_inspection_tabs.setCurrentIndex(dest), quiet=True)
+            heading.add_action(control)
+            self._v5_shortcuts[index] = control
+        box.addWidget(heading)
+        self._v5_deck = _body()
+        self._v5_deck_layout = QBoxLayout(QBoxLayout.LeftToRight, self._v5_deck)
+        self._v5_deck_layout.setContentsMargins(0, 0, 0, 0)
+        self._v5_deck_layout.setSpacing(14)
+        self._v5_type_cards = []
+        for index, (title, description, icon) in enumerate(zip(TYPES, DESCRIPTIONS, ('inspection_center', 'log_analysis', 'upgrade_compat'))):
+            card = TypeCard(title, description, icon)
+            card.selected.connect(lambda choice=index: self._v5_choose_type(choice))
+            card.previous_requested.connect(lambda choice=index: self._v5_open_previous(choice))
+            self._v5_deck_layout.addWidget(card, 1)
+            self._v5_type_cards.append(card)
+        box.addWidget(self._v5_deck)
+        # Existing task routes still use these indexes. Their controls are the title shortcuts and cards.
+        self._nov_inspection_tabs = TextTabs(['标准巡检', '深度巡检', '批量巡检', '计划巡检', '任务记录'], page)
+        self._nov_inspection_tabs.hide()
+        self._nov_tab_indexes = (1, 5, 2, 3, 6)
+        self._nov_inspection_guard = False
+        self._nov_history_rows = []
+        self._nov_progress_seen = False
+        self._nov_terminal = None
+        self._v5_recent = RecentInspection(self)
+        self._v5_recent_rows = []
+        self._v5_type = 0
+        self._nov_replace_stack_page(1, self._nov_build_standard())
+        self._nov_replace_stack_page(2, self._nov_build_batch())
+        self._nov_replace_stack_page(3, self._nov_build_plans())
         self.inspection_pages.addWidget(self._new_deep_page())
-        self.inspection_pages.addWidget(self._nov_build_tasks());box.addWidget(self.inspection_pages,1)
-        self._nov_inspection_tabs.currentChanged.connect(self._nov_tab_selected);self.inspection_pages.currentChanged.connect(self._nov_stack_selected);self.inspection_pages.setCurrentIndex(1)
-        self.product_scope_checks['vcenter'].setChecked(True);self.product_scope_checks['vcenter'].hide()
-        for w in (self.site_input,self.report_title_input,self.product_connection_tabs,self.product_experimental_hint):w.hide()
-        self._nov_inspection_band(getattr(self,'_ui_band','wide'));self._nov_standard_form_changed();return page
+        self.inspection_pages.addWidget(self._nov_build_tasks())
+        box.addWidget(self.inspection_pages, 1)
+        self._deep_modes.hide()
+        self._deep_mode_description.hide()
+        self._deep_modes.currentChanged.connect(self._v5_sync_workspace)
+        self._nov_standard_states.currentChanged.connect(self._v5_sync_workspace)
+        self._nov_inspection_tabs.currentChanged.connect(self._nov_tab_selected)
+        self.inspection_pages.currentChanged.connect(self._nov_stack_selected)
+        self.inspection_pages.setCurrentIndex(1)
+        self.product_scope_checks['vcenter'].setChecked(True)
+        self.product_scope_checks['vcenter'].hide()
+        for w in (self.site_input, self.report_title_input, self.product_connection_tabs, self.product_experimental_hint):
+            w.hide()
+        saved = self._bp_panel.settings.value("inspection/v5-type", 0)
+        self._v5_choose_type(int(saved) if str(saved) in {'0', '1', '2'} else 0)
+        self._nov_inspection_band(getattr(self, '_ui_band', 'wide'))
+        self._nov_standard_form_changed()
+        return page
+
+    def _v5_open_previous(self, index):
+        self._v5_choose_type(index)
+        if index == 2 and not self._inspection_is_running():
+            self._bp_panel._load_latest()
+
+    def _v5_return(self):
+        self._v5_choose_type(self._v5_type)
+
+    def _v5_choose_type(self, index):
+        if not self._inspection_is_running() or index == self._v5_type:
+            self._v5_type = index
+            self._bp_panel.settings.setValue("inspection/v5-type", index)
+            if index:
+                self._deep_modes.setCurrentIndex(index - 1)
+            self._nov_inspection_tabs.setCurrentIndex(1 if index else 0)
+            self.inspection_pages.setCurrentIndex(5 if index else 1)
+        self._v5_sync_workspace()
+
+    def _v5_sync_workspace(self, *_args):
+        if "_v5_recent" not in self.__dict__ or self.inspection_pages.count() < 7:
+            return
+        from vstacklens.desktop.inspection_v5 import TYPES, change_pill
+
+        page = self.inspection_pages.currentIndex()
+        secondary = {2: "批量巡检", 3: "计划巡检", 6: "任务记录"}.get(page)
+        self._v5_inspection_heading.title_label.setText(secondary or "巡检中心")
+        self._v5_back.setVisible(bool(secondary))
+        for control in self._v5_shortcuts.values():
+            control.setVisible(not secondary)
+        plans = getattr(self, "_plans", ()) or ()
+        enabled_plans = sum(bool(p.get("enabled")) for p in plans)
+        self._v5_shortcuts[3].setText("计划巡检" + (f" {enabled_plans}" if enabled_plans else ""))
+        self._v5_deck.setVisible(not secondary)
+        if page == 1:
+            self._v5_type = 0
+        elif page == 5:
+            self._v5_type = self._deep_modes.currentIndex() + 1
+        running = self._inspection_is_running()
+        if self.__dict__.get('_bp_worker') is not None:
+            run_type = 2
+        elif self.__dict__.get('_deep_worker') is not None:
+            run_type = 1
+        else:
+            run_type = 0
+        for index, card in enumerate(self._v5_type_cards):
+            current = index == self._v5_type
+            if card.property("selected") != current:
+                card.setProperty("selected", current)
+                card.style().unpolish(card)
+                card.style().polish(card)
+            card.setEnabled(not running or index == run_type)
+            previous = next((r for r in self._v5_recent_rows if r["kind"] == TYPES[index] and
+                             (index != 0 or r["ok"])), None)
+            if running and index == run_type:
+                progress = self._v5_live_percent() if index == 0 else self._bp_panel.progress.value() if index == 2 else self._deep_progress.value()
+                card.last.setText("进行中" + (f" · {progress}%" if progress >= 0 and index != 1 else ""))
+                change_pill(card.result, "运行中", "success")
+            elif current and index == 0 and self._nov_terminal and self._nov_standard_states.currentIndex() == 2:
+                self._v5_last_standard(card, previous, change_pill)
+            elif previous:
+                card.last.setText("上次 " + local_time(previous["stamp"], compact=True))
+                count = previous["count"]
+                caption = (f"{count} 类问题" if count else "未发现问题") if index == 0 and count is not None else previous["status"]
+                change_pill(card.result, caption, previous["tone"])
+            else:
+                card.last.setText("本环境尚未做过")
+                change_pill(card.result, "—", "neutral")
+        is_form = page == 1 and self._nov_standard_states.currentIndex() == 0 or (
+            page == 5 and ((self._v5_type == 1 and not self._deep_form.isHidden()) or
+                           (self._v5_type == 2 and self._bp_panel.results.isHidden())))
+        if is_form and not running:
+            holder = self.inspection_pages.currentWidget().widget()
+            layout = holder.layout()
+            if layout.indexOf(self._v5_recent) < 0:
+                if page == 1:
+                    layout.insertWidget(layout.count() - 1, self._v5_recent, 1)
+                else:
+                    layout.addWidget(self._v5_recent)
+        self._v5_recent.setVisible(bool(is_form and not running))
+
+    def _v5_last_standard(self, card, previous, change_pill):
+        model = getattr(self, "_home_data", {})
+        if model.get("run_id") == getattr(self._nov_terminal, "run_id", None):
+            caliber = model.get("caliber") or {}
+            count = caliber.get("problem_count")
+            card.last.setText("上次 " + local_time(model.get("timestamp") or (previous or {}).get("stamp"), compact=True))
+            caption = f"{count} 类问题" if count else "未发现问题" if count == 0 else "完成"
+            role = "P1" if (caliber.get("counts") or {}).get("P1") else "P2" if count else "neutral"
+            change_pill(card.result, caption, role)
+
+    def _v5_live_percent(self):
+        return self._nov_run_progress.value()
 
     def _nov_replace_stack_page(self,index,new):
         old=self.inspection_pages.widget(index);self.inspection_pages.removeWidget(old);self.inspection_pages.insertWidget(index,new);old.setParent(new);old.hide()
@@ -107,6 +252,7 @@ class NovemberInspectionMixin:
         if index==2:self._nov_populate_batch_targets()
         elif index==3:self._reload_plans()
         elif index==4:self._nov_fill_tasks()
+        self._v5_sync_workspace()
 
     def _nov_stack_selected(self,index):
         if self._nov_inspection_guard:return
@@ -119,6 +265,7 @@ class NovemberInspectionMixin:
                     if callable(route):route('products',None,getattr(self,'_product_scope_target_id',None))
             value=self.inspection_pages.currentIndex();self._nov_inspection_tabs.setCurrentIndex(self._nov_tab_indexes.index(value) if value in self._nov_tab_indexes else 0)
         finally:self._nov_inspection_guard=False
+        self._v5_sync_workspace()
 
     def _nov_build_standard(self):
         page = QScrollArea()
@@ -128,11 +275,11 @@ class NovemberInspectionMixin:
         box = QVBoxLayout(body)
         box.setContentsMargins(0, 0, 0, 0)
         box.setSpacing(12)
-        box.setAlignment(Qt.AlignTop)
         page.setWidget(body)
         self._nov_banner = TaskBanner()
         self._nov_retry = action('再巡检一次', self._nov_show_standard_form)
-        self._nov_banner.box.addWidget(self._nov_retry)
+        self._nov_retry.setParent(self._nov_banner)
+        self._nov_retry.hide()
         self._nov_banner.hide()
         box.addWidget(self._nov_banner)
         self._nov_standard_states = CurrentPageStack()
@@ -167,38 +314,62 @@ class NovemberInspectionMixin:
         test = QHBoxLayout()
         test.addWidget(self.connection_test_button)
         self._nov_connection_state = status_badge('unknown', '未测试')
+        self._nov_connection_state.setObjectName("connectionResult")
+        self._nov_connection_state.setMinimumHeight(22)
         self._nov_connection_state.setWordWrap(True)
-        test.addWidget(self._nov_connection_state, 1)
+        test.addWidget(self._nov_connection_state, alignment=Qt.AlignVCenter)
+        test.addStretch(1)
         card.box.addLayout(test)
         lb.addWidget(card)
+        configuration = card
+        products = QHBoxLayout()
+        credentials = []
         self._nov_product_cards = {}
         self._nov_product_choices = {}
         for product in ('nsx','avi'):
             card = Card()
+            card.setObjectName('subtleCard')
+            card.setFixedHeight(62)
             head = QHBoxLayout()
             check = self.product_scope_checks[product]
-            check.setText(product.upper())
-            head.addWidget(check)
-            head.addStretch()
-            pick = action('不巡检', lambda _=False, p=product: self._nov_product_menu(p), quiet=True)
-            head.addWidget(pick)
+            check.setText("")
+            check.setAccessibleName(product.upper())
+            check.setProperty("productSwitch", True)
+            head.addWidget(check, alignment=Qt.AlignVCenter)
+            identity = QVBoxLayout()
+            identity.setSpacing(1)
+            identity.addWidget(label(product.upper(), bold=True))
+            summary = ElidingLabel("", plain_text=True)
+            summary.setObjectName("mutedText")
+            identity.addWidget(summary)
+            head.addLayout(identity, 1)
+            pick = action("", lambda _=False, p=product: self._nov_product_menu(p), quiet=True)
+            head.addWidget(pick, alignment=Qt.AlignVCenter)
             card.box.addLayout(head)
-            inner = _body()
-            g = QGridLayout(inner)
+            inner = Card(product.upper() + " 账号")
+            inner.setObjectName("subtleCard")
+            g = QGridLayout()
             g.setContentsMargins(0, 0, 0, 0)
             g.setSpacing(10)
             fields = self._product_forms[product]
+            fields["address"].setPlaceholderText("从环境档案带入")
             for i, (title, key) in enumerate((('地址', 'address'), ('用户名', 'username'), ('密码', 'password'))):
                 g.addWidget(_field(title, fields[key]), 0, i)
                 g.setColumnStretch(i, 1)
             fields['password'].setPlaceholderText('')
             if product == 'avi':
                 g.addWidget(_field('租户', fields['tenant']), 1, 0, 1, 3)
-            card.box.addWidget(inner)
+            inner.box.addLayout(g)
+            credentials.append(inner)
             inner.setVisible(check.isChecked())
-            self._nov_product_cards[product] = (card, inner, pick)
+            self._nov_product_cards[product] = (card, inner, pick, summary)
+            for field in ("address", "username"):
+                fields[field].textChanged.connect(lambda _text, p=product: self._nov_update_product_summary(p))
             check.toggled.connect(lambda checked, p=product: self._nov_product_toggled(p, checked))
-            lb.addWidget(card)
+            products.addWidget(card, 1)
+        configuration.box.addLayout(products)
+        for credential_card in credentials:
+            configuration.box.addWidget(credential_card)
         more = _body()
         grid = QGridLayout(more)
         grid.setContentsMargins(0, 0, 0, 0)
@@ -212,9 +383,10 @@ class NovemberInspectionMixin:
         out.addWidget(action('选择目录', self._choose_report_dir))
         grid.addWidget(_field('输出目录', output), 0, 1)
         grid.setColumnStretch(1, 1)
-        lb.addWidget(FoldSection('更多设置', more))
+        self._v5_more = FoldSection('更多设置', more)
+        configuration.box.addWidget(self._v5_more)
         lb.addStretch()
-        self._nov_form_columns.addWidget(left, 135)
+        self._nov_form_columns.addWidget(left, 2)
         right = _body()
         rb = QVBoxLayout(right)
         rb.setContentsMargins(0, 0, 0, 0)
@@ -222,7 +394,7 @@ class NovemberInspectionMixin:
         summary = Card('本次巡检')
         self._nov_summary_fields = QVBoxLayout()
         summary.box.addLayout(self._nov_summary_fields)
-        self.start_button.setText('开始巡检')
+        self.start_button.setText(STANDARD_START_LABEL)
         self.start_button.setFixedHeight(44)
         summary.box.addWidget(self.start_button)
         rb.addWidget(summary)
@@ -231,26 +403,46 @@ class NovemberInspectionMixin:
         last.box.addLayout(self._nov_last_fields)
         last.box.addWidget(action('打开报告', self._show_latest_standard_report, quiet=True), alignment=Qt.AlignLeft)
         rb.addWidget(last)
+        last.hide()
         rb.addStretch()
-        self._nov_form_columns.addWidget(right, 100)
+        self._nov_form_columns.addWidget(right, 1)
         self._nov_standard_states.addWidget(form)
+        running_page = _body()
+        running_page.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        running_box = QVBoxLayout(running_page)
+        running_box.setContentsMargins(0, 0, 0, 0)
+        running_box.setSpacing(14)
         running = Card()
+        running.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
+        running_box.addWidget(running)
         running.box.setAlignment(Qt.AlignTop)
         run_head = QHBoxLayout()
         self._nov_running_name = label('', 'card')
         self._nov_running_name.setMinimumWidth(0)
         self._nov_running_name.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        run_head.addWidget(self._nov_running_name, 1)
+        run_identity = QVBoxLayout()
+        run_identity.addWidget(self._nov_running_name)
+        run_head.addLayout(run_identity, 1)
         self._nov_running_meta = label("", "muted")
         self._nov_running_meta.setWordWrap(True)
-        run_head.addWidget(self._nov_running_meta, 3)
+        run_identity.addWidget(self._nov_running_meta)
         run_head.addWidget(self.cancel_inspection_button)
         running.box.addLayout(run_head)
         self._nov_steps = StandardStages()
-        running.box.addWidget(self._nov_steps)
+        self._nov_steps.setParent(running)
+        self._nov_steps.hide()
+        from vstacklens.desktop.inspection_v5 import StepTrack
+        self._v5_steps = StepTrack()
+        running.box.addWidget(self._v5_steps)
         self._nov_run_progress = QProgressBar()
         self._nov_run_progress.setTextVisible(False)
         self._nov_run_progress.setFixedHeight(12)
+        step = QHBoxLayout()
+        self._nov_recent_steps = _text()
+        self._v5_progress_text = label("", bold=True)
+        step.addWidget(self._nov_recent_steps, 1)
+        step.addWidget(self._v5_progress_text)
+        running.box.addLayout(step)
         running.box.addWidget(self._nov_run_progress)
         self._nov_running_table = table_for(self, ['产品', '进度', '当前'])
         self._nov_running_table.setProperty("measureCellWidgets", True)
@@ -258,14 +450,32 @@ class NovemberInspectionMixin:
         header.setStretchLastSection(False)
         header.setSectionResizeMode(QHeaderView.ResizeToContents)
         header.setSectionResizeMode(2, QHeaderView.Stretch)
-        running.box.addWidget(self._nov_running_table)
-        self._nov_recent_steps = label("", "muted")
-        self._nov_recent_steps.setWordWrap(True)
-        running.box.addWidget(self._nov_recent_steps)
+        self._nov_running_table.setParent(running)
+        self._nov_running_table.hide()
+        self._v5_products = _body()
+        product_row = QHBoxLayout(self._v5_products)
+        product_row.setContentsMargins(0,0,0,0)
+        self._v5_product_views = {}
+        for key, title in (("vcenter","vCenter"),("nsx","NSX"),("avi","AVI")):
+            card = Card()
+            card.setObjectName("subtleCard")
+            line = QHBoxLayout()
+            details = QVBoxLayout()
+            details.addWidget(label(title, "card"))
+            text = _text()
+            details.addWidget(text)
+            line.addLayout(details, 1)
+            percent = label("—", "muted")
+            line.addWidget(percent)
+            card.box.addLayout(line)
+            product_row.addWidget(card, 1)
+            self._v5_product_views[key] = card, text, percent
+        running.box.addWidget(self._v5_products)
+
         self._nov_running_timer = QTimer(self)
         self._nov_running_timer.setInterval(1000)
         self._nov_running_timer.timeout.connect(self._nov_update_running_meta)
-        self._nov_standard_states.addWidget(running)
+        self._nov_standard_states.addWidget(running_page)
         result = _body()
         result_box = QVBoxLayout(result)
         result_box.setContentsMargins(0, 0, 0, 0)
@@ -290,6 +500,14 @@ class NovemberInspectionMixin:
         self._nov_result_row.setSpacing(16)
         self._nov_result_row.addWidget(numbers_body, 1)
         self._nov_result_row.addWidget(self._nov_result_buttons_body)
+        result_title = QBoxLayout(QBoxLayout.LeftToRight)
+        self._v5_result_title = result_title
+        self._v5_result_name = _text()
+        self._v5_result_name.setProperty("uiRole", "detail")
+        result_title.addWidget(self._v5_result_name, 1)
+        result_title.addWidget(self._nov_result_buttons_body)
+        self._nov_result_row.removeWidget(self._nov_result_buttons_body)
+        card.box.addLayout(result_title)
         card.box.addLayout(self._nov_result_row)
         self._nov_result_card = card
         result_box.addWidget(card)
@@ -305,6 +523,14 @@ class NovemberInspectionMixin:
         n.addStretch()
         self._nov_next_step.box.addLayout(n)
         result_box.addWidget(self._nov_next_step)
+        self._v5_next = _body()
+        next_actions = QHBoxLayout(self._v5_next)
+        next_actions.setContentsMargins(0,0,0,0)
+        next_actions.addWidget(self._nov_retry)
+        self._nov_retry.show()
+        next_actions.addWidget(action("接着做最佳实践巡检", lambda: self._v5_choose_type(2)))
+        next_actions.addStretch()
+        result_box.addWidget(self._v5_next)
         result_box.addStretch()
         self._nov_standard_states.addWidget(result)
         from PySide6.QtWidgets import QTextEdit
@@ -324,6 +550,54 @@ class NovemberInspectionMixin:
         self._nov_logs_fold = FoldSection('运行记录', logs)
         self._nov_logs_fold.hide()
         box.addWidget(self._nov_logs_fold)
+        fill = QWidget(body)
+        fill.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Expanding)
+        box.addWidget(fill)
+        self._nov_standard_states.currentChanged.connect(lambda index: fill.setVisible(index != 1))
+        self._v5_running_bottom = QBoxLayout(QBoxLayout.LeftToRight)
+        self._v5_running_bottom.setSpacing(14)
+        running_box.addLayout(self._v5_running_bottom, 1)
+        run_log = Card("运行记录")
+        self._v5_run_log_card = run_log
+        self._v5_fold_log_box = log_box
+        run_log.header.addWidget(action("复制", lambda: QApplication.clipboard().setText(self._nov_run_log.toPlainText())))
+        run_log.box.addWidget(self._nov_run_log, 1)
+        self._v5_running_bottom.addWidget(run_log, 7)
+        self._v5_run_side = _body()
+        data_column = QVBoxLayout(self._v5_run_side)
+        data_column.setContentsMargins(0,0,0,0)
+        self._v5_collected = Card("已采集")
+        data_column.addWidget(self._v5_collected, 2)
+        counters = QGridLayout()
+        from vstacklens.desktop.inspection_v5 import COUNT_TITLES
+        self._v5_count_labels = {}
+        for i, name in enumerate(COUNT_TITLES):
+            pair = QVBoxLayout()
+            pair.addWidget(label(name, "muted"))
+            count = label("—", "stat")
+            self._v5_count_labels[name] = count
+            pair.addWidget(count)
+            counters.addLayout(pair, i//3, i%3)
+        self._v5_collected.box.addLayout(counters)
+        self._v5_collected.box.addStretch(1)
+        self._v5_collected.hide()
+        self._v5_previous = Card("和上次对照")
+        previous_fields = QGridLayout()
+        previous_fields.setHorizontalSpacing(20)
+        self._v5_previous_fields = {}
+        for index, title in enumerate(("上次", "上次用时", "预计还需")):
+            caption = label(title, "muted")
+            value = ElidingLabel("", plain_text=True)
+            value.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+            previous_fields.addWidget(caption, index, 0, Qt.AlignVCenter)
+            previous_fields.addWidget(value, index, 1, Qt.AlignVCenter)
+            self._v5_previous_fields[title] = caption, value
+        previous_fields.setColumnStretch(1, 1)
+        self._v5_previous.box.addLayout(previous_fields)
+        self._v5_previous.box.addStretch(1)
+        data_column.addWidget(self._v5_previous, 1)
+        self._v5_previous.hide()
+        self._v5_running_bottom.addWidget(self._v5_run_side, 5)
         for control in (self.customer_input, self.vcenter_input, self.report_title_input):
             control.textChanged.connect(self._nov_standard_form_changed)
         for control in (self.vcenter_input, self.username_input, self.password_input):
@@ -334,7 +608,7 @@ class NovemberInspectionMixin:
     def _nov_safe_text(self,value):
         from vstacklens.application.connection_probe import redact_sensitive
         secrets=[self.password_input.text()]+[f['password'].text() for f in self._product_forms.values()]
-        return hide_rule_ids(ui_text(redact_sensitive(str(value or ''),*secrets))).replace('旧口径','早期巡检')
+        return hide_rule_ids(ui_text(redact_sensitive(str(value or ''),*secrets)))
 
     def _nov_standard_form_changed(self, *args):
         from vstacklens.application.connection_probe import normalize_vcenter_address
@@ -353,11 +627,28 @@ class NovemberInspectionMixin:
         products = ["vCenter / vSAN"]
         products.extend(product.upper() for product in ("nsx", "avi") if self.product_scope_checks[product].isChecked())
         clear(self._nov_summary_fields)
+        from vstacklens.desktop.inspection_v5 import elapsed_text, pill
+        previous = next((row for row in getattr(self, '_v5_recent_rows', ()) if row['kind'] == '标准巡检' and row['ok']), None)
+        estimate = [('预计', '约 ' + elapsed_text(previous['elapsed']))] if previous and previous['elapsed'] is not None else []
         self._nov_summary_fields.addWidget(_kv([
-            ("环境", name),
-            ("产品", "、".join(products)),
-            ("报告", self.report_title_input.text() + "\nWord、PDF、HTML"),
+            ("类型", "标准巡检"),
+            ("范围", " + ".join(products)),
+            ("报告名", self.report_title_input.text()), *estimate,
         ]))
+        formats = QHBoxLayout()
+        formats.addWidget(label("格式", "muted"))
+        for kind in ("PDF", "Word", "HTML"):
+            formats.addWidget(pill(kind))
+        formats.addStretch()
+        self._nov_summary_fields.addLayout(formats)
+        more = getattr(self, "_v5_more", None)
+        if more is not None:
+            port = self._nov_port_display.text()
+            path = self.report_dir_input.path_value()
+            summary = f"更多设置（端口 {port}" + (f" · 输出目录 {path}" if path else "") + "）"
+            more.title = summary
+            more.toggle.setToolTip(summary)
+            more.toggle.setText(("› " if more.body.isHidden() else "↓ ") + more.toggle.fontMetrics().elidedText(summary, Qt.ElideRight, 430))
         clear(self._nov_last_fields)
         model = getattr(self, "_home_data", {})
         if model.get("has_data") and model.get("environment_id") == getattr(env, "environment_id", None):
@@ -370,14 +661,18 @@ class NovemberInspectionMixin:
             ]))
         else:
             self._nov_last_fields.addWidget(label("未巡检", "muted"))
+        deep_idle = all(self.__dict__.get(name) is None for name in ("_deep_worker", "_bp_worker"))
+        modes = self.__dict__.get("_deep_modes")
+        if modes is not None:
+            modes.setEnabled(deep_idle)
         if not self._running:
-            deep_idle = self.__dict__.get("_deep_worker") is None
             self.start_button.setEnabled(env is not None and not self._batch_closing and deep_idle)
         self._nov_running_name.setText(" + ".join([name, *products[1:]]))
+        self._nov_standard_states.updateGeometry()
 
     def _nov_sync_product_cards(self):
         env_id = self.inspection_environment_combo.currentData()
-        for product, (_, body, pick) in getattr(self, "_nov_product_cards", {}).items():
+        for product, (_, body, pick, _) in getattr(self, "_nov_product_cards", {}).items():
             candidates = self._nov_product_candidates(product, env_id)
             fields = self._product_forms[product]
             listing = fields["targets"]
@@ -400,12 +695,23 @@ class NovemberInspectionMixin:
                 else:
                     listing.setCurrentItem(None)
             checked = self.product_scope_checks[product].isChecked()
-            address = fields["address"].text() if checked else ""
-            pick.setText(address or ("不巡检" if candidates else "登记 " + product.upper()))
-            pick.setToolTip(address)
+            self._nov_update_product_summary(product, candidates)
             body.setVisible(checked)
         self.product_experimental_hint.hide()
         self._nov_standard_form_changed()
+
+    def _nov_update_product_summary(self, product, candidates=None):
+        _, _, pick, summary = self._nov_product_cards[product]
+        fields = self._product_forms[product]
+        if candidates is None:
+            candidates = self._nov_product_candidates(product, self.inspection_environment_combo.currentData())
+        current = fields["targets"].currentItem()
+        target = next((item for item in candidates if current and item.target_id == current.data(Qt.UserRole)), None)
+        address = fields["address"].text().strip() if target else ""
+        username = fields["username"].text().strip() if target else ""
+        identity = " · ".join(part for part in (address, username) if part)
+        summary.setText(identity or ("未选择目标" if candidates else "未登记"))
+        pick.setText("选择目标" if candidates else "登记 " + product.upper())
 
     def _nov_product_candidates(self, product, env_id):
         from vstacklens.products.model import belongs_to_environment
@@ -439,7 +745,7 @@ class NovemberInspectionMixin:
             widget.setCurrentItem(chosen)
             if check:chosen.setCheckState(Qt.Checked)
             self._nov_product_choices[(self.inspection_environment_combo.currentData(),product)]=target_id
-        self._nov_product_cards[product][2].setText(self._product_forms[product]['address'].text() or '不巡检')
+        self._nov_update_product_summary(product)
 
     def _nov_product_toggled(self,product,checked):
         if not self.product_scope_checks['vcenter'].isChecked():
@@ -454,8 +760,17 @@ class NovemberInspectionMixin:
 
     def _nov_connection_feedback(self,result):
         if not hasattr(self,'_nov_connection_state'):return
-        good=bool(result.get('ok'));message='连接成功' if good else (result.get('diagnostic') or {}).get('message') or result.get('message') or '连接失败'
-        self._nov_connection_state.setText(self._nov_safe_text(message));self._nov_connection_state.setProperty('status','success' if good else 'failed');self._nov_connection_state.style().unpolish(self._nov_connection_state);self._nov_connection_state.style().polish(self._nov_connection_state)
+        good = bool(result.get("ok"))
+        if good:
+            version = result.get("version")
+            message = f"已连通 · vCenter {version}" if version else "已连通"
+        else:
+            message = (result.get("diagnostic") or {}).get("message") or result.get("message") or "连接失败"
+        badge = self._nov_connection_state
+        badge.setText("● " + self._nov_safe_text(message))
+        badge.setProperty("status", "success" if good else "failed")
+        badge.style().unpolish(badge)
+        badge.style().polish(badge)
 
     def _nov_update_running_meta(self):
         if not self._nov_progress_seen:
@@ -464,7 +779,22 @@ class NovemberInspectionMixin:
         percent = self._nov_run_progress.value()
         stage = self.__dict__.get("_nov_current_step", "正在准备巡检")
         elapsed = elapsed_text(self._nov_steps.elapsed())
-        self._nov_running_meta.setText(f"已用 {elapsed} · {percent}% · {stage}")
+        products = " + ".join(["vCenter", *(p.upper() for p in ("nsx","avi") if self.product_scope_checks[p].isChecked())])
+        self._nov_running_meta.setText(f"{products} · 已用 {elapsed} · 只读采集，不会修改环境")
+        self._v5_progress_text.setText(f"{percent}%")
+        previous = next((entry for entry in self._v5_recent_rows if entry["kind"] == "标准巡检" and entry["ok"]), None)
+        self._v5_previous.setVisible(previous is not None)
+        if previous:
+            values = {"上次": f"{local_time(previous['stamp'], compact=True)} · {previous['status']}"}
+            if previous["elapsed"] is not None:
+                values["上次用时"] = elapsed_text(previous["elapsed"])
+                remaining = previous["elapsed"] - self._nov_steps.elapsed()
+                if remaining > 0:
+                    values["预计还需"] = elapsed_text(remaining)
+            for key, (caption, value) in self._v5_previous_fields.items():
+                value.setText(values.get(key, ""))
+                caption.setVisible(key in values)
+                value.setVisible(key in values)
 
     def _nov_connection_input_changed(self):
         self._connection_input_revision = self.__dict__.get("_connection_input_revision", 0) + 1
@@ -490,8 +820,12 @@ class NovemberInspectionMixin:
         if not hasattr(self, "_nov_standard_states") or not (self._running or self.worker is not None):
             return
         if not self._nov_progress_seen:
+            self._v5_run_log_card.box.addWidget(self._nov_run_log, 1)
             self._nov_run_log.clear()
             self._nov_product_activity = {}
+            for count in self._v5_count_labels.values():
+                count.setText("—")
+            self._v5_collected.hide()
             self._nov_terminal = None
             if not self.__dict__.pop("_nov_progress_clock_ready", False):
                 self._nov_steps.reset()
@@ -499,19 +833,27 @@ class NovemberInspectionMixin:
         self._nov_progress_seen = True
         self._nov_banner.hide()
         self._nov_standard_states.setCurrentIndex(1)
-        self._nov_logs_fold.show()
+        self._nov_logs_fold.hide()
         self.cancel_inspection_button.show()
         self._nov_run_progress.setRange(0, 100)
         self._nov_run_progress.setValue(progress.percent)
         self._nov_steps.set_phase(progress.stage, str(progress.state) == "failed")
-        raw_stage = str(progress.stage).rsplit(".", 1)[-1]
+        from vstacklens.desktop.inspection_v5 import STAGE_NAMES, COUNT_STAGES, parse_stage
+        raw_stage, quantity = parse_stage(progress.stage)
+        if quantity is not None and raw_stage in COUNT_STAGES:
+            name = COUNT_STAGES[raw_stage]
+            self._v5_count_labels[name].setText(f"{quantity[0]} / {quantity[1]}")
+            self._v5_collected.show()
         message = self._nov_safe_text(progress.message)
         if not any("\u4e00" <= char <= "\u9fff" for char in message):
             message = self.service._stage_label(raw_stage)
             if not any("\u4e00" <= char <= "\u9fff" for char in message):
                 message = "正在处理巡检资料"
+        if raw_stage in STAGE_NAMES:
+            message = STAGE_NAMES[raw_stage] + (f" {quantity[0]} / {quantity[1]}" if quantity is not None else "")
         self._nov_current_step = message
-        self._nov_recent_steps.setText(self._nov_steps.record(message))
+        self._nov_steps.record(message)
+        self._nov_recent_steps.setText(message)
         self._nov_run_log.append(self._nov_steps.events[-1][0] + "  " + message)
         if progress.error:
             self._nov_run_log.append(self._nov_safe_text(progress.error))
@@ -520,7 +862,7 @@ class NovemberInspectionMixin:
             product for product in products
             if progress.stage == "collecting_" + product or progress.stage.startswith(product + ".")
         ), None)
-        if active is None and len(products) == 1:
+        if active is None:
             active = "vcenter"
         if active:
             self._nov_product_activity[active] = ("处理中", message)
@@ -532,6 +874,15 @@ class NovemberInspectionMixin:
             index = row(table, [title, state, current])
             table.setCellWidget(index, 1, status_badge("running" if product == active else "unknown", state))
         table_height(table)
+        self._v5_products.setVisible(len(products) > 1)
+        self._v5_steps.set_stage(progress.stage, [product.upper() for product in products[1:]], self._nov_steps.phase)
+        for key, (card, detail, percent) in self._v5_product_views.items():
+            card.setVisible(key in products)
+            state_value, current_value = self._nov_product_activity.get(key, ("等待", ""))
+            detail.setText(current_value or state_value)
+            percent.setText(f"{progress.percent}%" if key == active and key == "vcenter" else "—")
+        selected = self.inspection_environment_combo.currentText()
+        self._nov_running_name.setText("正在巡检 · " + (selected or self.vcenter_input.text()))
         self._nov_update_running_meta()
         self._update_global_run_chip()
 
@@ -553,6 +904,15 @@ class NovemberInspectionMixin:
         if connection:
             # HTML and the clipboard keep the complete diagnostic, including suggested actions.
             message = next(iter(message.splitlines()), "连接 vCenter 未成功。")
+        elif state in {"completed", "success"} and getattr(result, "run_id", None):
+            from datetime import datetime
+            parts = [local_time(datetime.now().astimezone().isoformat(), compact=True)]
+            measured = self._nov_steps.elapsed()
+            if measured > 0:
+                parts.append("用时 " + elapsed_text(measured))
+            if message:
+                parts.append(message)
+            message = " · ".join(parts)
         self._nov_banner.title.setText(self._nov_safe_text(title))
         self._nov_banner.message.setText(message)
         errors = [
@@ -570,12 +930,14 @@ class NovemberInspectionMixin:
             role = "P2" if any(button.isEnabled() for button in formats.values()) else "P1"
         self._nov_banner.role = role
         self._nov_banner.update()
+        self._update_global_run_chip()
         for name, original in {**formats, "目录": self.open_dir_button}.items():
             proxy = self._nov_report_buttons[name]
             proxy.setEnabled(original.isEnabled())
             proxy.setVisible(original.isEnabled())
         self._nov_result_card.setVisible(not connection)
-        self._nov_retry.setVisible(not connection)
+        self._v5_next.setVisible(not connection and state not in {'cancelled','failed'})
+        self._v5_fold_log_box.insertWidget(0, self._nov_run_log)
         self._nov_logs_fold.setVisible(not connection)
         self._nov_next_step.setVisible(connection)
         self._nov_diagnostic_open.setEnabled(connection and self.open_report_button.isEnabled())
@@ -583,6 +945,10 @@ class NovemberInspectionMixin:
             self._nov_run_log.append(self._nov_safe_text(error))
         if connection:
             self._nov_run_log.append(self._nov_safe_text(getattr(self, "_last_connection_diagnostic", "")))
+        self._nov_banner.setMaximumHeight(16777215 if connection else 42)
+        self._v5_result_name.setText(self._nov_safe_text(getattr(result, "title", None) or self.report_title_input.text()))
+        self._nov_running_timer.stop()
+        self._v5_sync_workspace()
         self._nov_render_completion(getattr(self, "_home_data", {}))
 
     def _nov_standard_failed(self,stage_text=None,status_text=None):
@@ -591,6 +957,7 @@ class NovemberInspectionMixin:
         self._nov_progress_seen = False
         self._nov_terminal = False
         self._nov_standard_states.setCurrentIndex(2)
+        self._nov_banner.setMaximumHeight(16777215)
         self._nov_banner.show()
         self._nov_banner.role = 'P1'
         self._nov_banner.title.setText(
@@ -602,14 +969,16 @@ class NovemberInspectionMixin:
         clear(self._nov_completion_content)
         self._nov_completion_change_card = None
         self._nov_result_card.show()
-        self._nov_retry.show()
+        self._v5_next.hide()
         for button in self._nov_report_buttons.values():
             button.hide()
         if '取消' in self._nov_banner.title.text():
             self._nov_banner.role = 'border_strong'
             self._nov_banner.update()
+        self._nov_result_card.hide()
         self._nov_next_step.show()
         self._nov_diagnostic_open.setEnabled(False)
+        self._v5_fold_log_box.insertWidget(0, self._nov_run_log)
         self._nov_logs_fold.show()
 
     def _nov_standard_settled(self):
@@ -619,7 +988,7 @@ class NovemberInspectionMixin:
 
     def _nov_show_standard_form(self,*args):
         if not hasattr(self,'_nov_standard_states') or self._running:return
-        self.current_result=None;self._nov_terminal=None;self._nov_progress_seen=False;self._nov_standard_states.setCurrentIndex(0);self._nov_banner.hide();self._nov_logs_fold.hide();self.start_button.setText('开始巡检');self._nov_standard_form_changed()
+        self.current_result=None;self._nov_terminal=None;self._nov_progress_seen=False;self._nov_standard_states.setCurrentIndex(0);self._nov_banner.hide();self._nov_logs_fold.hide();self.start_button.setText(STANDARD_START_LABEL);self._nov_standard_form_changed()
 
     def _nov_render_completion(self, model):
         result = self._nov_terminal
@@ -642,44 +1011,58 @@ class NovemberInspectionMixin:
             self._nov_result_numbers.addWidget(label("资料不足", "muted"))
             return
         caliber = model.get("caliber", {})
-        self._nov_result_numbers.addWidget(label(model.get("health_label", "资料不足"), "stat", True))
-        counts = [(caliber.get("problem_count"), "类问题"), (caliber.get("affected_total"), "个涉及对象")]
-        counts.extend((caliber.get("counts", {}).get(level), level) for level in ("P1", "P2", "P3"))
-        for value, caption in counts:
-            pair = QHBoxLayout()
-            pair.setSpacing(4)
-            number = label("资料不足" if value is None else str(value), "inline", True)
-            number.setProperty("foreground", "subtext" if value == 0 else "text")
-            pair.addWidget(number)
-            pair.addWidget(label(caption))
-            self._nov_result_numbers.addLayout(pair)
-        self._nov_result_numbers.addStretch()
-        if hasattr(self, "home_page"):
-            self._nov_completion_content.addWidget(self.home_page.attention_card_for(model), 0, Qt.AlignTop)
+        from vstacklens.desktop.inspection_v5 import pill
+        health = model.get("health_label") or "资料不足"
+        tone = {"危险":"P1","关注":"P2","正常":"success","健康":"success","存在整改事项":"P3"}.get(health,"neutral")
+        conclusion = label(health, "stat", True)
+        conclusion.setProperty("foreground", tone)
+        self._nov_result_numbers.addWidget(conclusion)
+        count = caliber.get("problem_count")
+        if count is not None:
+            self._nov_result_numbers.addWidget(label(f"{count} 类问题", "stat"))
+        for severity in ("P1", "P2", "P3"):
+            value = (caliber.get("counts") or {}).get(severity)
+            if value is not None:
+                self._nov_result_numbers.addWidget(pill(f"{severity} {value}", severity if value else "neutral"))
         comparison = model.get("comparison")
         if comparison:
-            prefix = model.get('comparison_scope', '')
-            card = Card((prefix + ' ' if prefix else '') + "比 " + local_time(comparison["timestamp"])[5:10] + " 巡检")
-            self._nov_completion_change_card = card
-            card.add_action("风险中心", lambda: self.go_to_module("risk_center"))
-            card.add_action("历史对比", lambda: self.go_to_module("history_compare"))
-            changes = [item for item in model.get('problem_rows', []) if item.get('change') != 'unchanged']
-            if changes:
-                table = table_for(self, ["等级", "问题", "涉及", "比上次"])
-                for item in changes:
-                    values = [item.get("priority"), item["title"], str(item.get("count", "—")) + " 个"]
-                    index = row(table, [*values, item.get("change_text", "")])
-                    if item.get("priority") in {"P1", "P2", "P3"}:
-                        table.setCellWidget(index, 0, risk_badge(item["priority"]))
-                table_height(table)
-                card.box.addWidget(table)
-            else:
-                card.box.addWidget(label('与上次相比没有变化'))
-            self._nov_completion_content.addWidget(card)
+            divider = QFrame()
+            divider.setObjectName("rowDivider")
+            divider.setFixedWidth(1)
+            self._nov_result_numbers.addWidget(divider)
+            previous = QVBoxLayout()
+            stamp = local_time(comparison.get("timestamp"))[5:10] if comparison.get("timestamp") else ""
+            previous.addWidget(label(f"比上次（{stamp}）" if stamp else "比上次", "muted"))
+            changes = QHBoxLayout()
+            for key, title, color in (("resolved", "解决", "success"), ("new", "新增", "P2"), ("worse", "变差", "P2")):
+                value = comparison.get(key)
+                if value is not None:
+                    changes.addWidget(pill(f"{title} {value}", color if value else "neutral"))
+            previous.addLayout(changes)
+            self._nov_result_numbers.addLayout(previous)
+        self._nov_result_numbers.addStretch()
+        if hasattr(self, "home_page") and count is not None:
+            priority = {"P1": 0, "P2": 1, "P3": 2}
+            items = [item for item in model.get("problem_rows", ())
+                     if item.get("priority") in priority and not item.get("resolved")]
+            items.sort(key=lambda item: priority[item["priority"]])
+            from vstacklens.desktop.inspection_v5 import affected_object_summary
+            attention = dict(model, attention=[
+                {"title": item["title"], "kind": item["priority"],
+                 "detail": affected_object_summary(item.get("category") or {}, names=True)}
+                for item in items[:5]
+            ])
+            self._nov_completion_content.addWidget(self.home_page.attention_card_for(attention, "优先处理", objects_on_right=True), 0, Qt.AlignTop)
 
     def _nov_inspection_data_ready(self,result):
         if not hasattr(self,'_nov_inspection_tabs'):return
-        self._nov_history_rows=list(result.history_rows);self._nov_sync_product_cards();self._nov_fill_tasks();self._nov_render_completion(result.home_view)
+        self._nov_history_rows = list(result.history_rows)
+        from vstacklens.desktop.inspection_v5 import recent_tasks
+        self._v5_recent_rows = recent_tasks(self)
+        self._v5_recent.refresh(self._v5_recent_rows, result.home_view)
+        self._v5_sync_workspace()
+        self._nov_standard_form_changed()
+        self._nov_sync_product_cards();self._nov_fill_tasks();self._nov_render_completion(result.home_view)
         if hasattr(result,'batch_snapshot') and result.batch_snapshot:self._nov_batch_snapshot(result.batch_snapshot)
         if self._nov_terminal:
             for name,original in {'PDF':self.open_pdf_button,'Word':self.open_word_button,'HTML':self.open_report_button,'目录':self.open_dir_button}.items():
@@ -794,19 +1177,38 @@ class NovemberInspectionMixin:
                 ))
         for metadata in getattr(self, "_report_metadata", {}).values():
             record = metadata.get("desktop_record", {})
-            if record.get("kind") != "deep":
+            kind = record.get("kind")
+            if kind not in {"deep", "bestpractice"}:
                 continue
-            choices.add("深度巡检")
-            scope = record.get("environment_name", "")
-            state = record.get("status", "资料不足")
-            if selected not in {"全部类型", "深度巡检"}:
+            if kind == "bestpractice":
+                from vstacklens.desktop.bestpractice_ui import BEST_PRACTICE, RUN_STATES
+                title = BEST_PRACTICE
+                raw_state = record.get("status")
+                state = RUN_STATES.get(raw_state, (raw_state or "资料不足", ""))[0]
+            else:
+                title = "深度巡检"
+                state = record.get("status", "资料不足")
+            choices.add(title)
+            scope = record.get("environment_name") or ""
+            if selected not in {"全部类型", title}:
                 continue
-            if search and search not in (scope + " 深度巡检").casefold():
+            search_text = " ".join((scope, title, record.get("title") or "", record.get("run_id") or ""))
+            if search and search not in search_text.casefold():
                 continue
-            index = row(table, [local_time(record.get("created_at")), "深度巡检", scope, state, "—", "—", "—", ""])
-            table.item(index, 0).setToolTip("关联标准任务：" + record.get("standard_run_id", ""))
+            index = row(table, [local_time(record.get("created_at")), title, scope, state, "—", "—", "—", ""])
+            if kind == "deep":
+                table.item(index, 0).setToolTip("关联标准任务：" + (record.get("standard_run_id") or ""))
             formats = metadata.get("desktop_formats", {})
-            if state == "完成" and formats:
+            if formats and kind == "bestpractice":
+                table.item(index, 6).setText("")
+                reports = action("报告", quiet=True)
+                menu = QMenu(reports)
+                for fmt in ("HTML", "Word"):
+                    if fmt in formats:
+                        menu.addAction(f"打开 {fmt}", lambda _=False, path=formats[fmt]: self._open_path_safe(path))
+                reports.setMenu(menu)
+                table.setCellWidget(index, 6, reports)
+            elif formats and state == "完成":
                 table.item(index, 6).setText("")
                 table.setCellWidget(index, 6, action(
                     "报告", lambda _=False, files=formats: self._open_registered_formats(files), quiet=True
@@ -1455,9 +1857,24 @@ class NovemberInspectionMixin:
 
     def _nov_inspection_band(self,band):
         narrow=band in {'narrow','very_narrow','tiny'}
+        if hasattr(self, '_v5_deck_layout'):
+            single = band in {'very_narrow', 'tiny'}
+            self._v5_deck_layout.setDirection(QBoxLayout.TopToBottom if single else QBoxLayout.LeftToRight)
+            for card in self._v5_type_cards:
+                card.description.setVisible(not single)
+                card.line.setVisible(not single)
+            self._v5_running_bottom.setDirection(QBoxLayout.TopToBottom if narrow else QBoxLayout.LeftToRight)
+            self._v5_recent.columns.setDirection(QBoxLayout.LeftToRight if band == "wide" else QBoxLayout.TopToBottom)
         if hasattr(self, '_nov_result_row'):
             self._nov_result_row.setDirection(QBoxLayout.TopToBottom if narrow else QBoxLayout.LeftToRight)
             self._nov_result_row.setStretch(0, 0 if narrow else 1)
-            self._nov_result_row.setAlignment(self._nov_result_buttons_body, Qt.AlignLeft if narrow else Qt.AlignVCenter)
-        if hasattr(self,'_nov_form_columns'):self._nov_form_columns.setDirection(QBoxLayout.TopToBottom if narrow else QBoxLayout.LeftToRight)
+            self._v5_result_title.setDirection(QBoxLayout.TopToBottom if narrow else QBoxLayout.LeftToRight)
+        if hasattr(self, '_nov_form_columns'):
+            direction = QBoxLayout.TopToBottom if narrow else QBoxLayout.LeftToRight
+            if direction != self._nov_form_columns.direction():
+                self._nov_form_columns.setDirection(direction)
+                self._nov_standard_states.updateGeometry()
+        if hasattr(self, '_deep_columns'):
+            self._deep_columns.setDirection(QBoxLayout.TopToBottom if narrow else QBoxLayout.LeftToRight)
+            self._bp_panel.config_group.setDirection(QBoxLayout.TopToBottom if narrow else QBoxLayout.LeftToRight)
         if hasattr(self,'_nov_plan_columns'):self._nov_plan_columns.setDirection(QBoxLayout.TopToBottom if narrow else QBoxLayout.LeftToRight)

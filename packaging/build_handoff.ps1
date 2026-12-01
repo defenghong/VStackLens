@@ -10,8 +10,8 @@ $TargetDir = if ($OutputDir) { $OutputDir } else { $DefaultOutputDir }
 
 $items = @(
     @{
-        Source = Join-Path $ProjectRoot "dist\installer\VStackLens-Setup-0.3.2.exe"
-        Name = "VStackLens-Setup-0.3.2.exe"
+        Source = Join-Path $ProjectRoot "dist\installer\VStackLens-Setup-0.3.6.exe"
+        Name = "VStackLens-Setup-0.3.6.exe"
     },
     @{
         Source = Join-Path $ProjectRoot "packaging\smoke_installed.ps1"

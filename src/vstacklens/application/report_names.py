@@ -64,8 +64,8 @@ def report_name(customer, environment, *, kind="standard", products=(), now=None
         selected = {str(value).casefold() for value in products}
         included = [product for product in ("NSX", "AVI") if product.casefold() in selected]
         suffix = f"（含{'、'.join(included)}）" if included else ""
-    elif kind in {"deep", "upgrade"}:
-        suffix = "（深度）" if kind == "deep" else "（兼容性）"
+    elif kind in {"deep", "upgrade", "bestpractice"}:
+        suffix = {"deep": "（深度）", "upgrade": "（兼容性）", "bestpractice": "（最佳实践）"}[kind]
     else:
         raise ValueError("不支持的报告类型")
     customer, environment = safe_name(customer), safe_name(environment)

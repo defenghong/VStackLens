@@ -33,6 +33,7 @@ def read_deliveries(root, db, environment_id, cancelled=lambda: False, *, enviro
         with closing(sqlite3.connect(Path(db).resolve().as_uri() + "?mode=ro", uri=True)) as conn:
             if conn.execute("SELECT 1 FROM sqlite_master WHERE name='report_center_ignored_items'").fetchone():
                 ignored = {str(row[0]) for row in conn.execute("SELECT path_key FROM report_center_ignored_items")}
+    kinds = {"deep": "深度巡检", "comparison": "对比报告", "bestpractice": "最佳实践巡检"}
     for path in root.rglob("desktop-task.json"):
         if cancelled():
             break
@@ -40,7 +41,7 @@ def read_deliveries(root, db, environment_id, cancelled=lambda: False, *, enviro
             if not path.resolve().is_relative_to(root) or path.stat().st_size > 131072:
                 continue
             data = json.loads(path.read_text(encoding="utf-8"))
-            if not isinstance(data, dict) or data.get("kind") not in {"deep", "comparison"}:
+            if not isinstance(data, dict) or data.get("kind") not in kinds:
                 continue
             owner = data.get("environment_id")
             if not owner:
@@ -51,26 +52,37 @@ def read_deliveries(root, db, environment_id, cancelled=lambda: False, *, enviro
             else:
                 if owner not in environment_group.member_ids:
                     continue
-                if not environment_group.contains(data.get("standard_run_id")):
+                if data["kind"] != "bestpractice" and not environment_group.contains(data.get("standard_run_id")):
                     continue
                 if data.get("kind") == "comparison" and not environment_group.contains(data.get("baseline_run_id")):
                     continue
+            if data["kind"] == "bestpractice":
+                # A result becomes visible only after the enclosing publish
+                # rename, including interrupted runs without report formats.
+                relative = path.relative_to(root).parts
+                if len(relative) != 4 or relative[:2] != ("bestpractice", owner) or relative[2].startswith("."):
+                    continue
             current = {}
             available = data.get("formats")
+            allowed = {"HTML", "Word"} if data["kind"] == "bestpractice" else {"HTML", "Word", "PDF"}
             if not isinstance(available, dict):
                 continue
             for name, value in available.items():
-                if name not in {"HTML", "Word", "PDF"} or not isinstance(value, str):
+                if name not in allowed or not isinstance(value, str):
                     continue
                 candidate = Path(value).resolve()
                 if candidate.is_relative_to(path.parent.resolve()) and candidate.is_file():
                     current[name] = candidate
-            if not current:
+            if not current and data["kind"] != "bestpractice":
                 continue
+            if data["kind"] == "bestpractice":
+                result = path.parent / "bestpractice_result.json"
+                if not result.is_file() or not result.resolve().is_relative_to(path.parent.resolve()):
+                    continue
             records.append({**data, "record_path": str(path)})
-            if str(path.parent.resolve()).casefold() in ignored:
+            if not current or str(path.parent.resolve()).casefold() in ignored:
                 continue
-            kind = "深度巡检" if data["kind"] == "deep" else "对比报告"
+            kind = kinds[data["kind"]]
             items.append(ReportCenterItem(
                 None, next(iter(current.values())), path.parent, path, data.get("title") or kind,
                 data.get("customer_name", ""), data.get("environment_name", ""), data.get("created_at", ""),

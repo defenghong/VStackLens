@@ -1,0 +1,502 @@
+rules:
+- schema_version: 1.0
+  rule_id: VSL-BP-601
+  rule_name: vSAN 主机服务接口覆盖
+  category: vsan
+  object_type: ClusterComputeResource
+  risk_level: P1
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 6.5
+  - vSphere 6.7
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_network
+    - bp_vsan_config
+    foreach:
+      source_path: bp_vsan_hosts
+      item_name: record
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+    fail_when: has_vsan_vmk == False
+    pass_when: not (has_vsan_vmk == False)
+  severity_policy:
+    type: fixed
+    default_level: P1
+  evidence_schema:
+    current_value_path: has_vsan_vmk
+    expected_value: vSAN 数据主机均配置开启 vSAN 服务的 VMkernel。
+  report_fields:
+    title_zh: vSAN 主机服务接口覆盖
+    check_name_zh: vSAN 主机服务接口覆盖
+    plain_summary_zh: 检查vSAN 主机服务接口覆盖。
+    summary_zh: 核对vSAN 主机服务接口覆盖是否满足最佳实践基线。
+    failed_summary_zh: 发现不符合项。缺少 vSAN 接口的主机无法参与预期的数据网络。
+    business_impact_zh: 缺少 vSAN 接口的主机无法参与预期的数据网络。
+    technical_impact_zh: 缺少 vSAN 接口的主机无法参与预期的数据网络。
+    consequence_zh: 缺少 vSAN 接口的主机无法参与预期的数据网络。
+    remediation_zh: 核对每台主机的 VMkernel 服务绑定和 vSAN 网络连通性。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 核对每台主机的 VMkernel 服务绑定和 vSAN 网络连通性。
+    - 复核业务连通性和配置，再运行本项检查。
+  references:
+  - title: vSAN VMkernel 服务与流量（官方参考）
+    url: https://knowledge.broadcom.com/external/article/315554
+  - title: vSAN 规划和部署
+    url: https://techdocs.broadcom.com/us/en/vmware-cis/vsan/vsan/8-0.html
+  report:
+    bestpractice:
+      required_fields:
+      - has_vsan_vmk
+      observe:
+        vSAN VMkernel: vmk_devices
+      scope_when: vsan_enabled == True
+      scope_fields:
+      - vsan_enabled
+- schema_version: 1.0
+  rule_id: VSL-BP-602
+  rule_name: vSAN VMkernel 上联冗余
+  category: vsan
+  object_type: ClusterComputeResource
+  risk_level: P2
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 6.5
+  - vSphere 6.7
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_network
+    - bp_vsan_config
+    foreach:
+      source_path: bp_vsan_vmks
+      item_name: record
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+    fail_when: usable_count < 2
+    pass_when: not (usable_count < 2)
+  severity_policy:
+    type: fixed
+    default_level: P2
+  evidence_schema:
+    current_value_path: usable_count
+    expected_value: 集群内每个 vSAN VMkernel 至少有 2 条有效上联。
+  report_fields:
+    title_zh: vSAN VMkernel 上联冗余
+    check_name_zh: vSAN VMkernel 上联冗余
+    plain_summary_zh: 检查vSAN VMkernel 上联冗余。
+    summary_zh: 核对vSAN VMkernel 上联冗余是否满足最佳实践基线。
+    failed_summary_zh: 发现不符合项。单上联中断可能导致 vSAN 数据路径中断。
+    business_impact_zh: 单上联中断可能导致 vSAN 数据路径中断。
+    technical_impact_zh: 单上联中断可能导致 vSAN 数据路径中断。
+    consequence_zh: 单上联中断可能导致 vSAN 数据路径中断。
+    remediation_zh: 按主机逐个核对 vSAN VMkernel 生效的活动与备用上联。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 按主机逐个核对 vSAN VMkernel 生效的活动与备用上联。
+    - 复核业务连通性和配置，再运行本项检查。
+  references:
+  - title: vSAN 规划和部署
+    url: https://techdocs.broadcom.com/us/en/vmware-cis/vsan/vsan/8-0.html
+  report:
+    bestpractice:
+      required_fields:
+      - usable_count
+      observe:
+        有效上联数: usable_count
+        活动上联: active
+        备用上联: standby
+      scope_when: vsan_enabled == True
+      scope_fields:
+      - vsan_enabled
+- schema_version: 1.0
+  rule_id: VSL-BP-603
+  rule_name: 集群 vSAN VMkernel MTU 一致
+  category: vsan
+  object_type: ClusterComputeResource
+  risk_level: P2
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 6.5
+  - vSphere 6.7
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_network
+    - bp_vsan_config
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+    fail_when: vsan_mtu_consistent == False
+    pass_when: not (vsan_mtu_consistent == False)
+  severity_policy:
+    type: fixed
+    default_level: P2
+  evidence_schema:
+    current_value_path: vsan_mtu_consistent
+    expected_value: 同一 vSAN 集群数据 VMkernel 的 MTU 一致。
+  report_fields:
+    title_zh: 集群 vSAN VMkernel MTU 一致
+    check_name_zh: 集群 vSAN VMkernel MTU 一致
+    plain_summary_zh: 检查集群 vSAN VMkernel MTU 一致。
+    summary_zh: 核对集群 vSAN VMkernel MTU 一致是否满足最佳实践基线。
+    failed_summary_zh: 发现不符合项。MTU 不一致可能影响 vSAN 数据传输和性能。
+    business_impact_zh: MTU 不一致可能影响 vSAN 数据传输和性能。
+    technical_impact_zh: MTU 不一致可能影响 vSAN 数据传输和性能。
+    consequence_zh: MTU 不一致可能影响 vSAN 数据传输和性能。
+    remediation_zh: 核对集群内 vSAN VMkernel 与端到端路径 MTU。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 核对集群内 vSAN VMkernel 与端到端路径 MTU。
+    - 复核业务连通性和配置，再运行本项检查。
+  references:
+  - title: vSAN 规划和部署
+    url: https://techdocs.broadcom.com/us/en/vmware-cis/vsan/vsan/8-0.html
+  report:
+    bestpractice:
+      required_fields:
+      - vsan_mtu_consistent
+      observe:
+        vSAN VMkernel MTU: vsan_mtu_values
+      scope_when: vsan_enabled == True
+      scope_fields:
+      - vsan_enabled
+- schema_version: 1.0
+  rule_id: VSL-BP-604
+  rule_name: vSAN 数据存储剩余容量
+  category: vsan
+  object_type: Datastore
+  risk_level: P2
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 6.5
+  - vSphere 6.7
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_storage
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+    fail_when: free_pct < 25
+    pass_when: not (free_pct < 25)
+  severity_policy:
+    type: fixed
+    default_level: P2
+  evidence_schema:
+    current_value_path: free_pct
+    expected_value: 剩余容量至少 25%，保留重建空间。
+  report_fields:
+    title_zh: vSAN 数据存储剩余容量
+    check_name_zh: vSAN 数据存储剩余容量
+    plain_summary_zh: 检查vSAN 数据存储剩余容量。
+    summary_zh: 核对vSAN 数据存储剩余容量是否满足最佳实践基线。
+    failed_summary_zh: 发现不符合项。剩余容量不足限制故障后的组件重建。
+    business_impact_zh: 剩余容量不足限制故障后的组件重建。
+    technical_impact_zh: 剩余容量不足限制故障后的组件重建。
+    consequence_zh: 剩余容量不足限制故障后的组件重建。
+    remediation_zh: 核对实际使用率、重建保留容量及扩容方案。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 核对实际使用率、重建保留容量及扩容方案。
+    - 复核业务连通性和配置，再运行本项检查。
+  references:
+  - title: vSAN 保留容量（官方参考）
+    url: https://knowledge.broadcom.com/external/article/392223
+  - title: vSAN 规划和部署
+    url: https://techdocs.broadcom.com/us/en/vmware-cis/vsan/vsan/8-0.html
+  report:
+    bestpractice:
+      required_fields:
+      - free_pct
+      observe:
+        剩余容量（%）: free_pct
+      scope_when: is_vsan_datastore == True
+      scope_fields:
+      - is_vsan_datastore
+- schema_version: 1.0
+  rule_id: VSL-BP-605
+  rule_name: vSAN 健康检查失败项
+  category: vsan
+  object_type: ClusterComputeResource
+  risk_level: P2
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 6.5
+  - vSphere 6.7
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - vsan_standard_health
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+    fail_when: vsan_health_failed_count > 0
+    pass_when: not (vsan_health_failed_count > 0)
+  severity_policy:
+    type: fixed
+    default_level: P2
+  evidence_schema:
+    current_value_path: vsan_health_failed_count
+    expected_value: 可用的 vSAN 健康结果中无已确认失败项。
+  report_fields:
+    title_zh: vSAN 健康检查失败项
+    check_name_zh: vSAN 健康检查失败项
+    plain_summary_zh: 检查vSAN 健康检查失败项。
+    summary_zh: 核对vSAN 健康检查失败项是否满足最佳实践基线。
+    failed_summary_zh: 发现不符合项。健康检查失败表示存在需要核实的 vSAN 风险。
+    business_impact_zh: 健康检查失败表示存在需要核实的 vSAN 风险。
+    technical_impact_zh: 健康检查失败表示存在需要核实的 vSAN 风险。
+    consequence_zh: 健康检查失败表示存在需要核实的 vSAN 风险。
+    remediation_zh: 按 vSAN 健康检查结果处理失败项，完成后复查。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 按 vSAN 健康检查结果处理失败项，完成后复查。
+    - 复核业务连通性和配置，再运行本项检查。
+  references:
+  - title: vSAN 规划和部署
+    url: https://techdocs.broadcom.com/us/en/vmware-cis/vsan/vsan/8-0.html
+  report:
+    bestpractice:
+      required_fields:
+      - vsan_health_failed_count
+      observe:
+        健康失败数: vsan_health_failed_count
+        健康明细: vsan_standard_health
+      scope_when: vsan_enabled == True
+      scope_fields:
+      - vsan_enabled
+- schema_version: 1.0
+  rule_id: VSL-BP-606
+  rule_name: vSAN 存储策略合规性
+  category: vsan
+  object_type: ClusterComputeResource
+  risk_level: P3
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 6.5
+  - vSphere 6.7
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_vsan_policy
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+    fail_when: policy_noncompliant_count > 0
+    pass_when: policy_noncompliant_count == 0 and policy_observation_complete == True
+  severity_policy:
+    type: fixed
+    default_level: P3
+  evidence_schema:
+    current_value_path: policy_noncompliant_count
+    expected_value: 可核实的 vSAN 对象满足当前存储策略。
+  report_fields:
+    title_zh: vSAN 存储策略合规性
+    check_name_zh: vSAN 存储策略合规性
+    plain_summary_zh: 检查vSAN 存储策略合规性。
+    summary_zh: 核对vSAN 存储策略合规性是否满足最佳实践基线。
+    failed_summary_zh: 发现不符合项。不合规对象可能未达到设定的冗余或性能要求。
+    business_impact_zh: 不合规对象可能未达到设定的冗余或性能要求。
+    technical_impact_zh: 不合规对象可能未达到设定的冗余或性能要求。
+    consequence_zh: 不合规对象可能未达到设定的冗余或性能要求。
+    remediation_zh: 核对对象、策略及重新同步状态，查明原因后再调整策略。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 核对对象、策略及重新同步状态，查明原因后再调整策略。
+    - 复核业务连通性和配置，再运行本项检查。
+  references:
+  - title: vSAN 规划和部署
+    url: https://techdocs.broadcom.com/us/en/vmware-cis/vsan/vsan/8-0.html
+  report:
+    bestpractice:
+      required_fields:
+      - policy_noncompliant_count
+      observe:
+        不合规对象数: policy_noncompliant_count
+        已核实对象数: policy_checked_count
+      scope_when: vsan_enabled == True
+      scope_fields:
+      - vsan_enabled
+- schema_version: 1.0
+  rule_id: VSL-BP-607
+  rule_name: 生产虚拟机避免 FTT=0
+  category: vsan
+  object_type: ClusterComputeResource
+  risk_level: P1
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_production_ftt
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+    fail_when: production_ftt_zero_count > 0
+    pass_when: production_ftt_zero_count == 0 and production_ftt_complete == True
+  severity_policy:
+    type: fixed
+    default_level: P1
+  evidence_schema:
+    current_value_path: bp_production_ftt
+    expected_value: 已确认的生产对象采用 FTT ≥ 1。
+  report_fields:
+    title_zh: 生产虚拟机避免 FTT=0
+    check_name_zh: 生产虚拟机避免 FTT=0
+    plain_summary_zh: 生产虚拟机避免 FTT=0。
+    summary_zh: 生产虚拟机避免 FTT=0。
+    business_impact_zh: FTT=0 时单一故障即可导致数据不可用。
+    technical_impact_zh: FTT=0 时单一故障即可导致数据不可用。
+    consequence_zh: FTT=0 时单一故障即可导致数据不可用。
+    remediation_zh: 检查生产虚拟机存储策略与故障域容量，按需求配置冗余。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 检查生产虚拟机存储策略与故障域容量，按需求配置冗余。
+    - 按业务变更流程核对并复查。
+  references:
+  - title: 生产虚拟机避免 FTT=0（官方参考）
+    url: https://knowledge.broadcom.com/external/article/402909
+  report:
+    bestpractice:
+      scope_fields:
+      - vsan_enabled
+      scope_when: vsan_enabled == True
+      required_fields:
+      - production_ftt_zero_count
+      observe:
+        生产对象 FTT=0 数量: production_ftt_zero_count
+      missing_zh: 未同时确认生产虚拟机用途及其 vSAN 对象实际 FTT。
+- schema_version: 1.0
+  rule_id: VSL-BP-608
+  rule_name: vSAN 7/8 手工重同步限速
+  category: vsan
+  object_type: HostSystem
+  risk_level: P2
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_vsan_resync_throttle
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+    fail_when: vsan_resync_throttle != 0
+    pass_when: vsan_resync_throttle == 0
+  severity_policy:
+    type: fixed
+    default_level: P2
+  evidence_schema:
+    current_value_path: bp_vsan_resync_throttle
+    expected_value: vSAN 7/8 主机手工重同步限速为 0。
+  report_fields:
+    title_zh: vSAN 7/8 手工重同步限速
+    check_name_zh: vSAN 7/8 手工重同步限速
+    plain_summary_zh: vSAN 7/8 手工重同步限速。
+    summary_zh: vSAN 7/8 手工重同步限速。
+    business_impact_zh: 人工限速可能延长重同步并影响负载性能。
+    technical_impact_zh: 人工限速可能延长重同步并影响负载性能。
+    consequence_zh: 人工限速可能延长重同步并影响负载性能。
+    remediation_zh: 先核实业务例外、集群层设置和实际重同步情况，再评估是否调整。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 先核实业务例外、集群层设置和实际重同步情况，再评估是否调整。
+    - 按业务变更流程核对并复查。
+  references:
+  - title: vSAN 7/8 手工重同步限速（官方参考）
+    url: https://knowledge.broadcom.com/external/article/326963
+  report:
+    bestpractice:
+      applicability_fields:
+      - vsan_throttle_applicable
+      applies_when: vsan_throttle_applicable == True
+      required_fields:
+      - vsan_resync_throttle
+      observe:
+        手工限速值: vsan_resync_throttle
+      missing_zh: 未读取到 VSAN.DomCompResyncThrottle。

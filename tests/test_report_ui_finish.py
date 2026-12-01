@@ -58,7 +58,7 @@ def completion_model():
     model = home_model()
     model['health_label'] = '评估受限'
     model['caliber'] = {'problem_count': 0, 'affected_total': 0, 'counts': {'P1': 0, 'P2': 0, 'P3': 0}}
-    model['comparison'] = {'timestamp': '2026-11-03T00:00:00Z'}
+    model['comparison'] = {'timestamp': '2026-11-03T00:00:00Z', 'resolved': 0, 'new': 0, 'worse': 0}
     model['problem_rows'] = []
     return model
 
@@ -68,19 +68,26 @@ def test_ui02_summary_and_delivery_share_a_row_and_empty_comparison_has_no_table
     window = window_for(tmp_path, app)
     try:
         window._open_standard_inspection()
-        window._nov_terminal = SimpleNamespace(run_id='run-a', stage='success')
+        model = completion_model()
+        window._nov_terminal = SimpleNamespace(run_id=model['run_id'], stage='success')
         window._nov_standard_states.setCurrentIndex(2)
-        window._nov_render_completion(completion_model())
+        window._nov_render_completion(model)
         window._nov_inspection_band('wide')
         app.processEvents()
+        title_row = window._v5_result_title
         assert window._nov_result_row.direction() == QBoxLayout.LeftToRight
-        card = window._nov_completion_change_card
-        assert not card.findChildren(QTableWidget)
-        assert any(label.text() == '与上次相比没有变化' for label in card.findChildren(QLabel))
-        assert card.box.contentsMargins().left() == 16
+        assert title_row.direction() == QBoxLayout.LeftToRight
+        assert title_row.itemAt(0).widget() is window._v5_result_name
+        assert title_row.itemAt(1).widget() is window._nov_result_buttons_body
+        completion = window._nov_standard_states.currentWidget()
+        assert not any(table.isVisible() and table.rowCount() == 0 for table in completion.findChildren(QTableWidget))
+        summary_labels = {label.text() for label in window._nov_result_card.findChildren(QLabel) if label.isVisible()}
+        assert {'比上次（11-03）', '解决 0', '新增 0', '变差 0'} <= summary_labels
+        assert window._nov_result_card.box.contentsMargins().left() == 16
         window._nov_inspection_band('narrow')
         app.processEvents()
         assert window._nov_result_row.direction() == QBoxLayout.TopToBottom
+        assert title_row.direction() == QBoxLayout.TopToBottom
         assert window._nov_result_card.height() < 200
     finally:
         window._begin_exit()
@@ -94,7 +101,9 @@ def test_ui03_idle_upgrade_has_one_waiting_message_and_no_instruction_line(tmp_p
         window.go_to_module('upgrade_compat')
         window._nov_upgrade_sync()
         app.processEvents()
-        assert window._nov_upgrade_table.item(0, 0).text() == '等待检查'
+        assert window._nov_upgrade_waiting.isVisible()
+        assert window._nov_upgrade_waiting.text() == '等待检查'
+        assert not window._nov_upgrade_table.isVisible()
         assert not window.upgrade_stage_label.isVisible()
         assert not window.upgrade_status_label.isVisible()
     finally:

@@ -10,6 +10,8 @@ class CollectionPlanner:
         for rule in rules:
             plan.object_types.add(rule.object_type)
             plan.properties.setdefault(rule.object_type, set()).update(rule.data_source.api_paths)
+            if rule.condition.plugin_name == "bestpractice":
+                plan.plugin_sources.add("bestpractice")
             if rule.data_source.source_domain == "performance":
                 sampling = rule.data_source.sampling or {}
                 for metric in rule.data_source.api_paths:

@@ -223,7 +223,7 @@ def test_actual_widgets_route_all_entries_with_scope_and_clear_password(archives
         wait_for_refresh(window, app)
         assert window._current_config().environment_id == a and not window.password_input.text()
         assert window._caliber_run_id == first.run_id
-        assert window.environment_tab_buttons[a].isChecked()
+        assert window.environment_actions[a].isChecked()
         assert window._connection_status_text("success") == "未实时检测"
         assert not any("PPT" in button.text() for button in window.findChildren(QPushButton))
         window.go_to_module("dashboard")

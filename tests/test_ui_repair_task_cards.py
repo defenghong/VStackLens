@@ -39,7 +39,7 @@ def test_failure_only_exposes_next_steps_and_keeps_full_copy(tmp_path, qt_applic
         wait_for_exit(window, qt_application_lifetime)
 
 
-def test_upgrade_credentials_share_a_row_and_idle_results_fit_one_row(tmp_path, qt_application_lifetime):
+def test_upgrade_credentials_share_a_row_and_idle_results_center_waiting_state(tmp_path, qt_application_lifetime):
     service = make_service(tmp_path / "isolated")
     window = MainWindow(service=service, auth_service=service.theme_test_auth)
     try:
@@ -54,8 +54,11 @@ def test_upgrade_credentials_share_a_row_and_idle_results_fit_one_row(tmp_path, 
         assert user.mapToGlobal(user.rect().topLeft()).y() == password.mapToGlobal(password.rect().topLeft()).y()
         assert user.mapToGlobal(user.rect().topRight()).x() < password.mapToGlobal(password.rect().topLeft()).x()
         table = window._nov_upgrade_table
-        assert table.rowCount() == 1 and table.item(0, 0).text() == "等待检查"
-        assert table.height() <= table.horizontalHeader().sizeHint().height() + table.rowHeight(0) + 2
+        waiting = window._nov_upgrade_waiting
+        assert table.isHidden() and table.rowCount() == 0
+        assert waiting.isVisible() and waiting.text() == "等待检查"
+        assert waiting.height() > 200
+        assert waiting.parentWidget().height() > 300
         assert window._nov_upgrade_config.height() < window._nov_upgrade_input_scroll.viewport().height()
         index = window.upgrade_collection_combo.findData("support_bundle")
         window.upgrade_collection_combo.setCurrentIndex(index)

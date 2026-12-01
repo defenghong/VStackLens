@@ -202,6 +202,10 @@ def test_report_center_uses_saved_formats_and_keeps_new_products_out_of_legacy_q
     window._populate_reports([item])
     window._report_selection_changed()
     assert not window.delete_report_button.isEnabled()
+    from PySide6.QtWidgets import QPushButton
+    opener = window.report_list.cellWidget(0, 4).findChild(QPushButton)
+    assert {a.text() for a in opener.menu().actions()} == {"打开 HTML", "打开 Word"}
+    window._v5_toggle_report_details()
     assert window.report_word_button.isVisible() and window.open_selected_report_button.isVisible()
     window._report_view_task()
     wait_for_refresh(window)

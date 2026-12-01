@@ -1,0 +1,647 @@
+rules:
+- schema_version: 1.0
+  rule_id: VSL-BP-401
+  rule_name: 开机虚拟机 VMware Tools 状态
+  category: vm
+  object_type: VirtualMachine
+  risk_level: P3
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 6.5
+  - vSphere 6.7
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_vm_config
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+    fail_when: tools_running == False
+    pass_when: not (tools_running == False)
+  severity_policy:
+    type: fixed
+    default_level: P3
+  evidence_schema:
+    current_value_path: tools_running
+    expected_value: VMware Tools 已安装并运行。
+  report_fields:
+    title_zh: 开机虚拟机 VMware Tools 状态
+    check_name_zh: 开机虚拟机 VMware Tools 状态
+    plain_summary_zh: 检查开机虚拟机 VMware Tools 状态。
+    summary_zh: 核对开机虚拟机 VMware Tools 状态是否满足最佳实践基线。
+    failed_summary_zh: 发现不符合项。客户机信息、管理和关机操作可能受限。
+    business_impact_zh: 客户机信息、管理和关机操作可能受限。
+    technical_impact_zh: 客户机信息、管理和关机操作可能受限。
+    consequence_zh: 客户机信息、管理和关机操作可能受限。
+    remediation_zh: 检查 VMware Tools 或 open-vm-tools 的安装与运行。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 检查 VMware Tools 或 open-vm-tools 的安装与运行。
+    - 复核业务连通性和配置，再运行本项检查。
+  references:
+  - title: VMware Tools 安装与版本（官方参考）
+    url: https://www.vmware.com/docs/vsphere-esxi-vcenter-server-80U3-performance-best-practices
+  - title: VMware Tools 安装与版本（官方参考）
+    url: https://www.vmware.com/docs/vsphere-esxi-vcenter-server-70u3-performance-best-practices
+  - title: VMware Tools 文档
+    url: https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/tools/latest/vmware-tools-user-guide.html
+  report:
+    bestpractice:
+      required_fields:
+      - tools_running
+      observe:
+        Tools 状态: tools_status
+        运行状态: tools_running_status
+      applies_when: powered_on == True
+      applicability_fields:
+      - powered_on
+      scope_when: is_system_vm == False and is_template == False
+      scope_fields:
+      - is_system_vm
+      - is_template
+- schema_version: 1.0
+  rule_id: VSL-BP-402
+  rule_name: VMware Tools 版本
+  category: vm
+  object_type: VirtualMachine
+  risk_level: P3
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 6.5
+  - vSphere 6.7
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_vm_config
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+    fail_when: tools_old == True
+    pass_when: not (tools_old == True)
+  severity_policy:
+    type: fixed
+    default_level: P3
+  evidence_schema:
+    current_value_path: tools_old
+    expected_value: VMware Tools 版本处于受支持状态。
+  report_fields:
+    title_zh: VMware Tools 版本
+    check_name_zh: VMware Tools 版本
+    plain_summary_zh: 检查VMware Tools 版本。
+    summary_zh: 核对VMware Tools 版本是否满足最佳实践基线。
+    failed_summary_zh: 发现不符合项。旧版本可能不支持平台功能及安全修复。
+    business_impact_zh: 旧版本可能不支持平台功能及安全修复。
+    technical_impact_zh: 旧版本可能不支持平台功能及安全修复。
+    consequence_zh: 旧版本可能不支持平台功能及安全修复。
+    remediation_zh: 按客户机系统和 vSphere 版本评估升级 Tools。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 按客户机系统和 vSphere 版本评估升级 Tools。
+    - 复核业务连通性和配置，再运行本项检查。
+  references:
+  - title: VMware Tools 安装与版本（官方参考）
+    url: https://www.vmware.com/docs/vsphere-esxi-vcenter-server-80U3-performance-best-practices
+  - title: VMware Tools 安装与版本（官方参考）
+    url: https://www.vmware.com/docs/vsphere-esxi-vcenter-server-70u3-performance-best-practices
+  - title: VMware Tools 文档
+    url: https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/tools/latest/vmware-tools-user-guide.html
+  report:
+    bestpractice:
+      required_fields:
+      - tools_old
+      observe:
+        Tools 版本状态: tools_version_status
+      scope_when: is_system_vm == False and is_template == False
+      scope_fields:
+      - is_system_vm
+      - is_template
+- schema_version: 1.0
+  rule_id: VSL-BP-403
+  rule_name: 虚拟机快照保留时间
+  category: vm
+  object_type: VirtualMachine
+  risk_level: P2
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 6.5
+  - vSphere 6.7
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_vm_config
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+    fail_when: snapshot_age_days > 3
+    pass_when: not (snapshot_age_days > 3)
+  severity_policy:
+    type: fixed
+    default_level: P2
+  evidence_schema:
+    current_value_path: snapshot_age_days
+    expected_value: 快照存在时间不超过 3 天。
+  report_fields:
+    title_zh: 虚拟机快照保留时间
+    check_name_zh: 虚拟机快照保留时间
+    plain_summary_zh: 检查虚拟机快照保留时间。
+    summary_zh: 核对虚拟机快照保留时间是否满足最佳实践基线。
+    failed_summary_zh: 发现不符合项。快照长期保留会增加数据存储占用和合并耗时。
+    business_impact_zh: 快照长期保留会增加数据存储占用和合并耗时。
+    technical_impact_zh: 快照长期保留会增加数据存储占用和合并耗时。
+    consequence_zh: 快照长期保留会增加数据存储占用和合并耗时。
+    remediation_zh: 与业务方核对快照用途和保留期限，安排合并。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 与业务方核对快照用途和保留期限，安排合并。
+    - 复核业务连通性和配置，再运行本项检查。
+  references:
+  - title: 虚拟机快照保留时长（官方参考）
+    url: https://knowledge.broadcom.com/external/article/318825
+  - title: vSphere 虚拟机管理
+    url: https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/vsphere/8-0/vsphere-virtual-machine-administration-8-0.html
+  report:
+    bestpractice:
+      required_fields:
+      - snapshot_age_days
+      observe:
+        最长快照年龄（天）: snapshot_age_days
+      scope_when: is_system_vm == False and is_template == False
+      scope_fields:
+      - is_system_vm
+      - is_template
+- schema_version: 1.0
+  rule_id: VSL-BP-404
+  rule_name: 快照链深度及整合
+  category: vm
+  object_type: VirtualMachine
+  risk_level: P2
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 6.5
+  - vSphere 6.7
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_vm_config
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+    fail_when: consolidation_needed == True or (snapshot_depth != None and snapshot_depth >= 3)
+    pass_when: consolidation_needed == False and snapshot_depth != None and snapshot_depth < 3
+  severity_policy:
+    type: fixed
+    default_level: P2
+  evidence_schema:
+    current_value_path: snapshot_depth
+    expected_value: 快照链深度小于 3，且不需要整合。
+  report_fields:
+    title_zh: 快照链深度及整合
+    check_name_zh: 快照链深度及整合
+    plain_summary_zh: 检查快照链深度及整合。
+    summary_zh: 核对快照链深度及整合是否满足最佳实践基线。
+    failed_summary_zh: 发现不符合项。深快照链或待整合磁盘会增加 I/O 与容量风险。
+    business_impact_zh: 深快照链或待整合磁盘会增加 I/O 与容量风险。
+    technical_impact_zh: 深快照链或待整合磁盘会增加 I/O 与容量风险。
+    consequence_zh: 深快照链或待整合磁盘会增加 I/O 与容量风险。
+    remediation_zh: 核对链深度和备份任务，安排整合并复核。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 核对链深度和备份任务，安排整合并复核。
+    - 复核业务连通性和配置，再运行本项检查。
+  references:
+  - title: 快照链不宜过深（官方参考）
+    url: https://knowledge.broadcom.com/external/article/318825
+  - title: vSphere 虚拟机管理
+    url: https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/vsphere/8-0/vsphere-virtual-machine-administration-8-0.html
+  report:
+    bestpractice:
+      required_fields: []
+      observe:
+        快照链深度: snapshot_depth
+        需要整合: consolidation_needed
+      scope_when: is_system_vm == False and is_template == False
+      scope_fields:
+      - is_system_vm
+      - is_template
+- schema_version: 1.0
+  rule_id: VSL-BP-405
+  rule_name: 虚拟机可移除设备连接
+  category: vm
+  object_type: VirtualMachine
+  risk_level: P3
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 6.5
+  - vSphere 6.7
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_vm_config
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+    fail_when: removable_connected == True
+    pass_when: not (removable_connected == True)
+  severity_policy:
+    type: fixed
+    default_level: P3
+  evidence_schema:
+    current_value_path: removable_connected
+    expected_value: 没有不必要的 ISO 挂载、CD-ROM 或软驱连接。
+  report_fields:
+    title_zh: 虚拟机可移除设备连接
+    check_name_zh: 虚拟机可移除设备连接
+    plain_summary_zh: 检查虚拟机可移除设备连接。
+    summary_zh: 核对虚拟机可移除设备连接是否满足最佳实践基线。
+    failed_summary_zh: 发现不符合项。介质依赖可能阻碍热迁移或长期占用挂载。
+    business_impact_zh: 介质依赖可能阻碍热迁移或长期占用挂载。
+    technical_impact_zh: 介质依赖可能阻碍热迁移或长期占用挂载。
+    consequence_zh: 介质依赖可能阻碍热迁移或长期占用挂载。
+    remediation_zh: 核对挂载的 ISO、CD-ROM 和软驱，确认用途后断开。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 核对挂载的 ISO、CD-ROM 和软驱，确认用途后断开。
+    - 复核业务连通性和配置，再运行本项检查。
+  references:
+  - title: vSphere 虚拟机管理
+    url: https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/vsphere/8-0/vsphere-virtual-machine-administration-8-0.html
+  report:
+    bestpractice:
+      required_fields:
+      - removable_connected
+      observe:
+        介质设备: removable_devices
+      scope_when: is_system_vm == False and is_template == False
+      scope_fields:
+      - is_system_vm
+      - is_template
+- schema_version: 1.0
+  rule_id: VSL-BP-406
+  rule_name: 虚拟机 CPU 和内存限制
+  category: vm
+  object_type: VirtualMachine
+  risk_level: P3
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 6.5
+  - vSphere 6.7
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_vm_config
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+    fail_when: cpu_limit_mhz >= 0 or memory_limit_mb >= 0
+    pass_when: not (cpu_limit_mhz >= 0 or memory_limit_mb >= 0)
+  severity_policy:
+    type: fixed
+    default_level: P3
+  evidence_schema:
+    current_value_path: cpu_limit_mhz
+    expected_value: 无业务依据时不设置 CPU 或内存硬限制。
+  report_fields:
+    title_zh: 虚拟机 CPU 和内存限制
+    check_name_zh: 虚拟机 CPU 和内存限制
+    plain_summary_zh: 检查虚拟机 CPU 和内存限制。
+    summary_zh: 核对虚拟机 CPU 和内存限制是否满足最佳实践基线。
+    failed_summary_zh: 发现不符合项。资源受限可能拖慢高峰业务。
+    business_impact_zh: 资源受限可能拖慢高峰业务。
+    technical_impact_zh: 资源受限可能拖慢高峰业务。
+    consequence_zh: 资源受限可能拖慢高峰业务。
+    remediation_zh: 核实限制用途与容量，再评估是否取消或调整。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 核实限制用途与容量，再评估是否取消或调整。
+    - 复核业务连通性和配置，再运行本项检查。
+  references:
+  - title: vSphere 虚拟机管理
+    url: https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/vsphere/8-0/vsphere-virtual-machine-administration-8-0.html
+  report:
+    bestpractice:
+      required_fields:
+      - cpu_limit_mhz
+      - memory_limit_mb
+      observe:
+        CPU 限制（MHz）: cpu_limit_mhz
+        内存限制（MB）: memory_limit_mb
+      scope_when: is_system_vm == False and is_template == False
+      scope_fields:
+      - is_system_vm
+      - is_template
+- schema_version: 1.0
+  rule_id: VSL-BP-407
+  rule_name: 虚拟机网卡类型
+  category: vm
+  object_type: VirtualMachine
+  risk_level: P3
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 6.5
+  - vSphere 6.7
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_vm_config
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+    fail_when: contains(nic_types, 'E1000') or contains(nic_types, 'E1000e')
+    pass_when: not (contains(nic_types, 'E1000') or contains(nic_types, 'E1000e'))
+  severity_policy:
+    type: fixed
+    default_level: P3
+  evidence_schema:
+    current_value_path: nic_types
+    expected_value: 支持条件下优先使用 vmxnet3。
+  report_fields:
+    title_zh: 虚拟机网卡类型
+    check_name_zh: 虚拟机网卡类型
+    plain_summary_zh: 检查虚拟机网卡类型。
+    summary_zh: 核对虚拟机网卡类型是否满足最佳实践基线。
+    failed_summary_zh: 发现不符合项。仿真网卡可能增加 CPU 开销或限制网络性能。
+    business_impact_zh: 仿真网卡可能增加 CPU 开销或限制网络性能。
+    technical_impact_zh: 仿真网卡可能增加 CPU 开销或限制网络性能。
+    consequence_zh: 仿真网卡可能增加 CPU 开销或限制网络性能。
+    remediation_zh: 结合客户机驱动与迁移条件评估 vmxnet3。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 结合客户机驱动与迁移条件评估 vmxnet3。
+    - 复核业务连通性和配置，再运行本项检查。
+  references:
+  - title: 支持的客户机优先使用 VMXNET3（官方参考）
+    url: https://www.vmware.com/docs/vsphere-esxi-vcenter-server-80U3-performance-best-practices
+  - title: 支持的客户机优先使用 VMXNET3（官方参考）
+    url: https://www.vmware.com/docs/vsphere-esxi-vcenter-server-70u3-performance-best-practices
+  - title: vSphere 虚拟机管理
+    url: https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/vsphere/8-0/vsphere-virtual-machine-administration-8-0.html
+  report:
+    bestpractice:
+      required_fields:
+      - nic_types
+      observe:
+        网卡类型: nic_types
+      scope_when: is_system_vm == False and is_template == False
+      scope_fields:
+      - is_system_vm
+      - is_template
+- schema_version: 1.0
+  rule_id: VSL-BP-408
+  rule_name: 虚拟机 CPU 热添加
+  category: vm
+  object_type: VirtualMachine
+  risk_level: P3
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 6.5
+  - vSphere 6.7
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_vm_config
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+    fail_when: cpu_hot_add == True
+    pass_when: not (cpu_hot_add == True)
+  severity_policy:
+    type: fixed
+    default_level: P3
+  evidence_schema:
+    current_value_path: cpu_hot_add
+    expected_value: 按业务需要与版本选用 CPU 热添加，关注 vNUMA。
+  report_fields:
+    title_zh: 虚拟机 CPU 热添加
+    check_name_zh: 虚拟机 CPU 热添加
+    plain_summary_zh: 检查虚拟机 CPU 热添加。
+    summary_zh: 核对虚拟机 CPU 热添加是否满足最佳实践基线。
+    failed_summary_zh: 发现不符合项。在部分版本和配置下，开启 CPU 热添加会影响 vNUMA。
+    business_impact_zh: 在部分版本和配置下，开启 CPU 热添加会影响 vNUMA。
+    technical_impact_zh: 在部分版本和配置下，开启 CPU 热添加会影响 vNUMA。
+    consequence_zh: 在部分版本和配置下，开启 CPU 热添加会影响 vNUMA。
+    remediation_zh: 检查虚拟硬件版本和当前 NUMA 表现，确认是否需要保留热添加。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 检查虚拟硬件版本和当前 NUMA 表现，确认是否需要保留热添加。
+    - 复核业务连通性和配置，再运行本项检查。
+  references:
+  - title: vSphere 虚拟机管理
+    url: https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/vsphere/8-0/vsphere-virtual-machine-administration-8-0.html
+  report:
+    bestpractice:
+      required_fields:
+      - cpu_hot_add
+      observe:
+        CPU 热添加: cpu_hot_add
+        内存热添加: memory_hot_add
+      scope_when: is_system_vm == False and is_template == False
+      scope_fields:
+      - is_system_vm
+      - is_template
+- schema_version: 1.0
+  rule_id: VSL-BP-409
+  rule_name: 虚拟硬件版本
+  category: vm
+  object_type: VirtualMachine
+  risk_level: P3
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 6.5
+  - vSphere 6.7
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_vm_config
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+    fail_when: hardware_version_number < minimum
+    pass_when: hardware_version_number >= minimum
+  severity_policy:
+    type: fixed
+    default_level: P3
+  evidence_schema:
+    current_value_path: hardware_version_number
+    expected_value: 按客户机、主机兼容性及升级计划评估虚拟硬件版本。
+  report_fields:
+    title_zh: 虚拟硬件版本
+    check_name_zh: 虚拟硬件版本
+    plain_summary_zh: 检查虚拟硬件版本。
+    summary_zh: 核对虚拟硬件版本是否满足最佳实践基线。
+    failed_summary_zh: 发现不符合项。旧虚拟硬件兼容性可能限制平台功能。
+    business_impact_zh: 旧虚拟硬件兼容性可能限制平台功能。
+    technical_impact_zh: 旧虚拟硬件兼容性可能限制平台功能。
+    consequence_zh: 旧虚拟硬件兼容性可能限制平台功能。
+    remediation_zh: 结合客户机系统、回退要求和主机版本评估升级。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 结合客户机系统、回退要求和主机版本评估升级。
+    - 复核业务连通性和配置，再运行本项检查。
+  references:
+  - title: vSphere 虚拟机管理
+    url: https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/vsphere/8-0/vsphere-virtual-machine-administration-8-0.html
+  report:
+    bestpractice:
+      required_fields:
+      - hardware_version_number
+      observe:
+        虚拟硬件版本: hardware_version
+      manual_review_zh: 虚拟硬件版本为 vmx-{hardware_version_number}。请按兼容性和升级计划评估，巡检未判为配置错误。
+      scope_when: is_system_vm == False and is_template == False
+      scope_fields:
+      - is_system_vm
+      - is_template
+  parameters:
+    minimum: 15
+- schema_version: 1.0
+  rule_id: VSL-BP-410
+  rule_name: 避免双重周期时间同步
+  category: vm
+  object_type: VirtualMachine
+  risk_level: P3
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_vm_periodic_sync
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+    fail_when: tools_periodic_sync == True
+    pass_when: tools_periodic_sync == False
+  severity_policy:
+    type: fixed
+    default_level: P3
+  evidence_schema:
+    current_value_path: bp_vm_periodic_sync
+    expected_value: 使用单一周期对时来源，按客户机配置核对。
+  report_fields:
+    title_zh: 避免双重周期时间同步
+    check_name_zh: 避免双重周期时间同步
+    plain_summary_zh: 避免双重周期时间同步。
+    summary_zh: 避免双重周期时间同步。
+    business_impact_zh: 多个时间源同时纠正时钟可能造成不稳定。
+    technical_impact_zh: 多个时间源同时纠正时钟可能造成不稳定。
+    consequence_zh: 多个时间源同时纠正时钟可能造成不稳定。
+    remediation_zh: 为每台虚拟机明确主要时间同步方式并核对客户机配置。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 为每台虚拟机明确主要时间同步方式并核对客户机配置。
+    - 按业务变更流程核对并复查。
+  references:
+  - title: 避免双重周期时间同步（官方参考）
+    url: https://www.vmware.com/docs/vsphere-esxi-vcenter-server-80U3-performance-best-practices
+  - title: 避免双重周期时间同步（官方参考）
+    url: https://www.vmware.com/docs/vsphere-esxi-vcenter-server-70u3-performance-best-practices
+  report:
+    bestpractice:
+      required_fields:
+      - tools_periodic_sync
+      observe:
+        Tools 周期对时: tools_periodic_sync
+      manual_review_zh: 已开启 Tools 周期对时，请确认客户机内部未同时运行 NTP/域对时，巡检未判为配置错误。
+      scope_fields:
+      - is_system_vm
+      - is_template
+      scope_when: is_system_vm == False and is_template == False

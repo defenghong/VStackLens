@@ -1,0 +1,133 @@
+rules:
+- schema_version: 1.0
+  rule_id: VSL-BP-501
+  rule_name: vCenter 文件备份
+  category: vcenter
+  object_type: vCenter
+  risk_level: P2
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 6.5
+  - vSphere 6.7
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_center_backup
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+    fail_when: backup_configured == False or backup_succeeded == False or (backup_age_days != None and backup_age_days
+      > 7)
+    pass_when: backup_configured == True and backup_succeeded == True and backup_age_days != None and backup_age_days
+      <= 7
+  severity_policy:
+    type: fixed
+    default_level: P2
+  evidence_schema:
+    current_value_path: bp_center_backup
+    expected_value: 已配置文件备份，最近一次成功且不超过 7 天。
+  report_fields:
+    title_zh: vCenter 文件备份
+    check_name_zh: vCenter 文件备份
+    plain_summary_zh: 检查vCenter 文件备份。
+    summary_zh: 核对vCenter 文件备份是否满足最佳实践基线。
+    failed_summary_zh: 发现不符合项。发生故障时可能缺少可用的恢复副本。
+    business_impact_zh: 发生故障时可能缺少可用的恢复副本。
+    technical_impact_zh: 发生故障时可能缺少可用的恢复副本。
+    consequence_zh: 发生故障时可能缺少可用的恢复副本。
+    remediation_zh: 核对文件备份目标、最近任务记录和备份周期。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 核对文件备份目标、最近任务记录和备份周期。
+    - 复核业务连通性和配置，再运行本项检查。
+  references:
+  - title: vCenter 文件级备份计划（官方参考）
+    url: https://knowledge.broadcom.com/external/article/344853
+  - title: vCenter 文件级备份计划（官方参考）
+    url: https://knowledge.broadcom.com/external/article/318731
+  - title: vCenter Server 安装和设置
+    url: https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/vsphere/8-0/vcenter-server-installation-and-setup-8-0.html
+  report:
+    bestpractice:
+      required_fields: []
+      observe:
+        已配置: backup_configured
+        上次成功: backup_succeeded
+        最近备份（天）: backup_age_days
+      missing_zh: 当前只读 SOAP 接口未提供完整文件备份配置和执行结果。
+- schema_version: 1.0
+  rule_id: VSL-BP-502
+  rule_name: vCenter、STS 和受信根证书有效期
+  category: vcenter
+  object_type: vCenter
+  risk_level: P3
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 6.5
+  - vSphere 6.7
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_center_certificates
+    foreach:
+      source_path: bp_certificates
+      item_name: record
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+    fail_when: days_remaining <= 60
+    pass_when: not (days_remaining <= 60)
+  severity_policy:
+    type: threshold
+    default_level: P3
+    rules:
+    - when: days_remaining <= 30
+      level: P2
+  evidence_schema:
+    current_value_path: days_remaining
+    expected_value: 有效期应超过 60 天，30 天内或已过期按 P2。
+  report_fields:
+    title_zh: vCenter、STS 和受信根证书有效期
+    check_name_zh: vCenter、STS 和受信根证书有效期
+    plain_summary_zh: 检查vCenter、STS 和受信根证书有效期。
+    summary_zh: 核对vCenter、STS 和受信根证书有效期是否满足最佳实践基线。
+    failed_summary_zh: 发现不符合项。证书过期可能阻断管理、登录及服务间信任。
+    business_impact_zh: 证书过期可能阻断管理、登录及服务间信任。
+    technical_impact_zh: 证书过期可能阻断管理、登录及服务间信任。
+    consequence_zh: 证书过期可能阻断管理、登录及服务间信任。
+    remediation_zh: 核对机器证书、STS 签名证书与受信根，按时间窗口安排更新。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 核对机器证书、STS 签名证书与受信根，按时间窗口安排更新。
+    - 复核业务连通性和配置，再运行本项检查。
+  references:
+  - title: vCenter Server 安装和设置
+    url: https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/vsphere/8-0/vcenter-server-installation-and-setup-8-0.html
+  report:
+    bestpractice:
+      required_fields:
+      - days_remaining
+      observe:
+        证书范围: label
+        到期时间: not_after
+        剩余天数: days_remaining

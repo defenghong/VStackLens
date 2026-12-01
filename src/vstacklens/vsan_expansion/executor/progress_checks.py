@@ -6,6 +6,7 @@ import re
 from ..checks import cluster_checks, host_checks
 from ..checks.rules import license_cost
 from ..model import Finding, Snapshot
+from ..read_status import note_auxiliary_failures
 from ..planning import network_template, validate_plan, verify_planned_network
 from ..planning.planner import effective_switches, switch_values, portgroup_values
 from ..readers.normalize import derived_health
@@ -163,7 +164,7 @@ def stage_checks(snapshot, initial, plan, steps):
                 disk_view = Snapshot.from_dict(snapshot.to_dict())
                 disk_view.put("cluster.disks", disk_health, "第11步已完成且建组前：仅本次新主机空磁盘健康行属于预期；保留其他未能读取及故障")
                 results["C-08"] = next(f for f in cluster_checks(disk_view) if f.code == "C-08")
-    return list(results.values())
+    return note_auxiliary_failures(snapshot, list(results.values()))
 
 
 def review_stage(snapshot, initial, before, plan, steps):

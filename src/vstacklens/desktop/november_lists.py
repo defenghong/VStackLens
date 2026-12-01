@@ -11,10 +11,11 @@ from vstacklens.desktop.ui_components import Card,TextTabs,action,label,Category
 from vstacklens.desktop.widgets import PageHeader,NoWheelComboBox,status_badge,risk_badge,ElidingLabel
 from vstacklens.desktop.home_page import clear,row,table_for,table_height,capacity,text,datastore_type_label
 from vstacklens.desktop.presentation import ui_text,local_time,metadata_text,power_state
+from vstacklens.desktop.theme import SIZES
 
 
 def page_shell(title,legacy):
-    page=QWidget();box=QVBoxLayout(page);box.setContentsMargins(18,14,18,24);box.setSpacing(12)
+    page=QWidget();box=QVBoxLayout(page);box.setContentsMargins(24,18,24,24);box.setSpacing(14)
     header=PageHeader(title);box.addWidget(header);legacy.setParent(page);legacy.hide()
     return page,box,header
 
@@ -214,9 +215,6 @@ class NovemberListMixin:
         return [module for run in self._list_product_data()["runs"].values() for module in run["modules"]]
 
     def _resize_batch_pages(self):
-        report = self.__dict__.get("report_list")
-        if report is not None:
-            report.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         assets = self.__dict__.get("asset_table")
         if assets is not None and self.__dict__.get("_nov_asset_kind") != "HostSystem":
             assets.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
@@ -228,21 +226,33 @@ class NovemberListMixin:
         self._nov_browsed_report = action("打开报告", self._open_browsed_risk_report, quiet=True)
         self._nov_browsed_report.setEnabled(False)
         head.add_action(self._nov_browsed_report)
+        self._v5_risk_filters = {}
+        for choice, role in (("全部等级", "neutral"), ("P1", "P1"), ("P2", "P2"), ("P3", "P3")):
+            control = action(choice if role != "neutral" else "全部",
+                             lambda _=False, key=choice: self.risk_level_filter.setCurrentText(key))
+            control.setObjectName("riskLevelFilter")
+            control.setFixedHeight(22)
+            control.setProperty("pill", role)
+            control.setCheckable(True)
+            head.add_action(control)
+            self._v5_risk_filters[choice] = control
         self._risk_history_banner = HistoryScopeBanner(lambda: self._return_to_latest())
         box.addWidget(self._risk_history_banner)
         filters = QHBoxLayout()
         self.risk_change_filter = NoWheelComboBox()
         self.risk_change_filter.addItems(["全部变化", "新增", "变差", "改善", "未变化"])
         self.risk_change_filter.currentTextChanged.connect(self._populate_risk_table)
-        for control in (self.risk_level_filter, self.risk_change_filter):
-            filters.addWidget(control)
-        filters.addWidget(self.risk_keyword_input, 1)
+        self.risk_level_filter.hide()
+        filters.addWidget(self.risk_change_filter)
         filters.addWidget(self.risk_non_reported)
-        box.addLayout(filters)
+        listing = Card()
+        listing.box.addWidget(self.risk_keyword_input)
+        listing.box.addLayout(filters)
         self.risk_list.setColumnCount(4)
         self.risk_list.setHorizontalHeaderLabels(["等级", "问题", "涉及", "比上次"])
         self.risk_list.setMinimumWidth(0)
-        self.risk_list.setMinimumHeight(180)
+        self.risk_list.horizontalHeader().hide()
+        self.risk_list.setMinimumHeight(116)
         self.risk_list.setMaximumHeight(16777215)
         self.risk_list.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
         self._nov_detail_report = next(
@@ -251,6 +261,15 @@ class NovemberListMixin:
         self._nov_detail_report.clicked.disconnect(self._show_latest_standard_report)
         self._nov_detail_report.clicked.connect(self._open_browsed_risk_report)
         self._nov_detail_report.setEnabled(False)
+        self._nov_detail_report.setText("在报告中查看")
+        locate = action("在资产中心定位", self._v5_locate_risk, primary=True)
+        self.risk_detail_card.layout.itemAt(self.risk_detail_card.layout.count()-1).layout().addWidget(locate)
+        self.risk_detail_card.setMinimumWidth(0)
+        self._v5_impact = label("")
+        self._v5_impact.setWordWrap(True)
+        self._v5_impact.setObjectName("riskImpact")
+        self.risk_detail_card.layout.insertWidget(2, self._v5_impact)
+        self._v5_impact.hide()
         self._nov_historical_objects = QWidget()
         self._nov_historical_objects.setObjectName('plainSurface')
         historical_box = QVBoxLayout(self._nov_historical_objects)
@@ -259,12 +278,13 @@ class NovemberListMixin:
         self.risk_detail_card.layout.insertWidget(self.risk_detail_card.layout.indexOf(self.risk_examples), self._nov_historical_objects)
         self._nov_historical_objects.hide()
         self._nov_related_objects_title = next((control for control in self.risk_detail_card.findChildren(QLabel)
-                                                if control.text() == '相关对象示例'), None)
+                                                if control.text() == '相关对象'), None)
         # Transfer ownership before attaching the existing body to the new scroll area.
         self.risk_details_scroll.takeWidget()
         self._nov_risk_scroll = scroll_detail(self.risk_detail_card)
         self.risk_splitter.setParent(page)
-        self.risk_splitter.insertWidget(0, self.risk_list)
+        listing.box.addWidget(self.risk_list, 1)
+        self.risk_splitter.insertWidget(0, listing)
         self.risk_detail_side.setParent(legacy)
         self.risk_detail_side.hide()
         self.risk_splitter.addWidget(self._nov_risk_scroll)
@@ -283,6 +303,14 @@ class NovemberListMixin:
         self.risk_list.setContextMenuPolicy(Qt.CustomContextMenu)
         self.risk_list.customContextMenuRequested.connect(self._risk_context_menu)
         return page
+
+    def _v5_locate_risk(self):
+        objects = getattr(self, "_selected_risk_objects", ())
+        if objects:
+            item = objects[0]
+            self._modern_asset_route(item.object_type, item.object_name, getattr(item, "object_key", None))
+        else:
+            self.go_to_module("asset_center")
 
     def _risk_context_menu(self, point):
         item = self.risk_list.currentItem()
@@ -304,6 +332,16 @@ class NovemberListMixin:
         scroll = self.risk_list.verticalScrollBar().value()
         keyword = self.risk_keyword_input.text().casefold().strip()
         level = self.risk_level_filter.currentText()
+        counts = (cal.get("counts") or {})
+        for choice, control in self._v5_risk_filters.items():
+            value = cal.get("problem_count") if choice == "全部等级" else counts.get(choice)
+            control.setText(("全部" if choice == "全部等级" else choice) + (f" {value}" if value is not None else ""))
+            control.setChecked(level == choice)
+            role = choice if choice in ("P1", "P2", "P3") and (value or control.isChecked()) else "neutral"
+            if control.property("pill") != role:
+                control.setProperty("pill", role)
+                control.style().unpolish(control)
+                control.style().polish(control)
         change = self.risk_change_filter.currentText()
         compare = {r['key']: r for r in model.get('problem_rows', [])}
         self._risk_groups = []
@@ -324,6 +362,16 @@ class NovemberListMixin:
             for c in range(4):
                 self.risk_list.item(r, c).setData(Qt.UserRole + 2, key)
             self.risk_list.item(r, 2).setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            from vstacklens.desktop.inspection_v5 import pill
+            font = self.risk_list.item(r, 1).font()
+            font.setBold(True)
+            self.risk_list.item(r, 1).setFont(font)
+            affected = category.get("affected_object_count")
+            if affected is not None:
+                self.risk_list.setCellWidget(r, 2, pill(f"{affected} 个对象"))
+            if delta.get("change_text"):
+                self.risk_list.setCellWidget(r, 3, pill(delta["change_text"]))
+            self.risk_list.setRowHeight(r, 44)
             if extra:
                 self._nov_risk_extra[i] = extra
             if not reason and category.get('priority') in {'P1', 'P2', 'P3'}:
@@ -387,6 +435,7 @@ class NovemberListMixin:
                 {'product': module['product'], 'module': module, 'check': check})
         self.risk_list.setColumnWidth(0, 70)
         self.risk_list.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
+        self.risk_list.setMaximumHeight(16777215)
         self.risk_list.setColumnWidth(2, 90)
         self.risk_list.setColumnWidth(3, 170)
         self.risk_list.setColumnHidden(3, not bool(model.get('comparison')))
@@ -420,7 +469,7 @@ class NovemberListMixin:
         self._nov_historical_objects.hide()
         self.risk_examples.show()
         if self._nov_related_objects_title is not None:
-            self._nov_related_objects_title.setText('相关对象示例')
+            self._nov_related_objects_title.setText('相关对象')
         entry = self.risk_list.currentItem()
         index = entry.data(Qt.UserRole) if entry else None
         if not isinstance(index, int) or not 0 <= index < len(self._risk_groups):
@@ -444,6 +493,10 @@ class NovemberListMixin:
                 self.risk_current.setText(presentation["fact"] or presentation["label"])
                 self.risk_advice.setText(ui_text(check.get("recommendation") or "资料不足"))
                 self.risk_object_count.setText(extra["module"].get("target_name", ""))
+                from vstacklens.desktop.inspection_v5 import LEVEL_NAMES, pill
+                level = category.get("priority")
+                if level in LEVEL_NAMES:
+                    self.risk_badge_row.addWidget(pill(f"{level} {LEVEL_NAMES[level]}", level))
                 self.risk_badge_row.addWidget(CategoryTag(extra["product"].upper()))
             else:
                 self.risk_current.setText(extra.get("change_text", "已解决"))
@@ -455,8 +508,13 @@ class NovemberListMixin:
         else:
             from vstacklens.desktop.layout3a import Layout3aMixin
             Layout3aMixin._risk_selection_changed(self)
-        self._nov_risk_scroll.show()
+        category, _, _ = self._risk_groups[index]
+        impact = category.get("potential_impact") or ""
+        from vstacklens.reports.customer_names import hide_rule_ids
+        self._v5_impact.setText(hide_rule_ids(ui_text(impact)))
+        self._v5_impact.setVisible(bool(impact))
         self.risk_detail_card.show()
+        self._nov_risk_scroll.show()
         self.risk_detail_dialog.hide()
         self._risk_relayout_details()
 
@@ -489,9 +547,9 @@ class NovemberListMixin:
         if not hasattr(self,'_nov_risk_scroll'):
             from vstacklens.desktop.layout3a import Layout3aMixin
             return Layout3aMixin._risk_relayout_details(self)
-        narrow=getattr(self,'_ui_band','wide') in {'narrow','very_narrow','tiny'}
-        self.risk_splitter.setOrientation(Qt.Vertical if narrow else Qt.Horizontal)
-        self.risk_splitter.setSizes([340,300] if narrow else [800,500])
+        stacked = getattr(self, "_ui_band", "wide") != "wide"
+        self.risk_splitter.setOrientation(Qt.Vertical if stacked else Qt.Horizontal)
+        self.risk_splitter.setSizes([260, 360] if stacked else [770, 550])
 
     def _open_risk_details(self,*args):
         if hasattr(self,'_nov_risk_scroll'):self._modern_risk_selected();return
@@ -506,6 +564,7 @@ class NovemberListMixin:
     def _new_report_page(self,legacy):
         page, box, head = page_shell('报告中心', legacy)
         self._nov_report_page = page
+        head.add_action(action("打开输出目录", lambda: self._open_path_safe(Path(self.default_report_dir_input.path_value()))))
         filters = QHBoxLayout()
         filters.addWidget(self.report_filters['type'])
         filters.addWidget(self.report_filters['time'])
@@ -550,13 +609,16 @@ class NovemberListMixin:
         old_detail.setParent(legacy)
         old_detail.hide()
         self._nov_report_scroll = scroll_detail(top_aligned_card(self._nov_report_card))
-        self.report_splitter.insertWidget(0, self.report_list)
+        self._v5_show_report_details = False
+        listing = Card()
+        listing.box.setContentsMargins(8, 8, 8, 8)
+        listing.box.addWidget(self.report_list, 1)
+        self.report_splitter.insertWidget(0, listing)
         self.report_splitter.addWidget(self._nov_report_scroll)
         self.report_splitter.setSizes([700, 600])
         self.report_list.setMinimumHeight(160)
-        self.report_list.setMaximumHeight(16777215)
         box.addWidget(self.report_splitter, 1)
-        box.addWidget(self.report_center_empty)
+        box.addWidget(self.report_center_empty, alignment=Qt.AlignTop)
         # The old detail container remains hidden; its diagnostics can still be copied.
         if self.report_splitter.count() > 2:
             self.report_splitter.widget(1).hide()
@@ -565,7 +627,22 @@ class NovemberListMixin:
         return page
 
     def _report_context_menu(self,point):
-        menu=QMenu(self.report_list);menu.addAction('查看任务',self._report_view_task);menu.addAction('复制详细记录',lambda:QApplication.clipboard().setText(self.report_detail.toPlainText()));menu.exec(self.report_list.viewport().mapToGlobal(point))
+        menu = QMenu(self.report_list)
+        menu.addAction('报告详情', self._v5_toggle_report_details)
+        menu.addAction('查看任务', self._report_view_task)
+        menu.addAction('打开所在目录', self.open_selected_dir_button.click)
+        menu.addAction('复制路径', self.report_copy_path_button.click)
+        menu.addAction('复制详细记录', lambda: QApplication.clipboard().setText(self.report_detail.toPlainText()))
+        menu.addAction('从列表移除', self.delete_report_button.click)
+        menu.exec(self.report_list.viewport().mapToGlobal(point))
+
+    def _v5_toggle_report_details(self):
+        self._v5_show_report_details = not self._v5_show_report_details
+        self._modern_report_selected()
+
+    def _v5_report_action(self, row_index):
+        self.report_list.setCurrentCell(row_index, 0)
+        self._regenerate_selected_report()
 
     def _modern_report_populate(self,*args):
         from vstacklens.desktop.layout3a2 import Layout3a2Mixin
@@ -575,12 +652,64 @@ class NovemberListMixin:
         path_row = task_row = None
         position=self.report_list.verticalScrollBar().value()
         Layout3a2Mixin._populate_report_list(self,*args)
-        self.report_list.setHorizontalHeaderLabels(['时间','类型','范围','结果','状态']);self.report_list.setColumnHidden(4,True)
+        from vstacklens.desktop.inspection_v5 import inline_cell, pill
+        self.report_list.setHorizontalHeaderLabels(['生成时间','类型','报告','格式','操作'])
+        self.report_list.setColumnHidden(4, False)
+        self.report_list.setProperty("measureCellWidgets", True)
+        action_width = self.report_list.fontMetrics().horizontalAdvance("重新生成") + 2 * SIZES["cell_padding"]
         for r in range(self.report_list.rowCount()):
             index=self.report_list.item(r,0).data(Qt.UserRole);item=self._report_items[index]
-            self.report_list.item(r,0).setText(local_time(item.assessment_time));self.report_list.item(r,2).setText(self._modern_report_scope(item));cal=item.customer_caliber
-            self.report_list.item(r,3).setText(self._nov_report_result_text(item))
-            self.report_list.item(r,4).setText(ui_text(item.status))
+            self.report_list.setRowHeight(r, 48)
+            self.report_list.item(r, 0).setText(local_time(item.assessment_time))
+            kind = self._display_report_kind(item)
+            self.report_list.item(r, 1).setText(kind)
+            self.report_list.setCellWidget(r, 1, inline_cell(pill(kind, "neutral" if kind == "标准巡检" else "P3")))
+            self.report_list.item(r, 2).setText(item.title)
+            self.report_list.item(r, 2).setToolTip(f"{item.title} · {self._report_task_label(item)}")
+            font = self.report_list.item(r, 2).font()
+            font.setBold(True)
+            self.report_list.item(r, 2).setFont(font)
+            formats = self._report_formats(item)
+            missing = self._report_has_missing_file(item)
+            # ReportCenterItem carries the task's connection failure as its display status.
+            connection_failed = bool(formats) and (
+                getattr(item, "connection_failed", False) or item.status == "连接失败"
+            )
+            format_text = " · ".join(formats) if formats else "文件已移动" if missing else "—"
+            if connection_failed:
+                format_text = "连接失败 · " + format_text
+            self.report_list.item(r, 3).setText(format_text)
+            chips = QWidget()
+            chips.setObjectName("plainSurface")
+            line = QHBoxLayout(chips)
+            line.setContentsMargins(0, 0, 0, 0)
+            line.setSpacing(5)
+            if connection_failed:
+                line.addWidget(pill("连接失败", "P1"), alignment=Qt.AlignVCenter)
+            for name in formats:
+                line.addWidget(pill(name, "success"), alignment=Qt.AlignVCenter)
+            if missing and not formats:
+                line.addWidget(pill("文件已移动"), alignment=Qt.AlignVCenter)
+            line.addStretch()
+            self.report_list.setCellWidget(r, 3, chips)
+            self.report_list.item(r, 4).setText("")
+            if formats:
+                opener = action("打开")
+                menu = QMenu(opener)
+                for name, path in formats.items():
+                    menu.addAction("打开 " + name, lambda _=False, p=path: self._open_path_safe(p))
+                if missing and self._regeneration_run_id(item):
+                    menu.addAction("重新生成", lambda _=False, index=r: self._v5_report_action(index))
+                opener.setProperty("reportAction", True)
+                opener.setProperty("reportMenu", True)
+                opener.setFixedWidth(action_width)
+                opener.setMenu(menu)
+                self.report_list.setCellWidget(r, 4, inline_cell(opener, align=Qt.AlignRight))
+            elif missing and self._regeneration_run_id(item):
+                regenerate = action("重新生成", lambda _=False, index=r: self._v5_report_action(index))
+                regenerate.setProperty("reportAction", True)
+                regenerate.setFixedWidth(action_width)
+                self.report_list.setCellWidget(r, 4, inline_cell(regenerate, align=Qt.AlignRight))
             if path_row is None and str(item.report_dir) == path_key:
                 path_row = r
             if task_row is None and task_key and self._regeneration_run_id(item) == task_key:
@@ -588,7 +717,11 @@ class NovemberListMixin:
         selection = path_row if path_row is not None else task_row
         if selection is not None:
             self.report_list.setCurrentCell(selection, 0)
-        self.report_list.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch);self.report_list.setMaximumHeight(16777215);self._modern_report_selected()
+        header = self.report_list.horizontalHeader()
+        header.setStretchLastSection(False)
+        header.setSectionResizeMode(QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(2, QHeaderView.Stretch)
+        self._modern_report_selected()
         self.report_list.verticalScrollBar().setValue(position)
 
     def _report_formats(self, item):
@@ -664,7 +797,7 @@ class NovemberListMixin:
             button.style().polish(button)
         for button in (self.open_selected_dir_button, self.report_copy_path_button, self.delete_report_button):
             button.show()
-        self._nov_report_scroll.show()
+        self._nov_report_scroll.setVisible(self._v5_show_report_details)
 
     @staticmethod
     def _regeneration_run_id(item):
@@ -703,6 +836,8 @@ class NovemberListMixin:
 
         item = self._selected_report_item()
         if self._report_has_missing_file(item):
+            self._v5_show_report_details = True
+            self._nov_report_scroll.show()
             report_regeneration(self).start(self._regeneration_run_id(item))
 
     def _nov_report_result_text(self, item):
@@ -729,7 +864,9 @@ class NovemberListMixin:
 
     def _nov_list_band(self,band):
         narrow=band in {'narrow','very_narrow','tiny'}
-        for name in ('risk_splitter','report_splitter','asset_splitter','_nov_environment_splitter'):
+        if hasattr(self, "_nov_risk_scroll"):
+            self._risk_relayout_details()
+        for name in ('report_splitter','asset_splitter','_nov_environment_splitter'):
             splitter=getattr(self,name,None)
             if splitter is not None:
                 splitter.setOrientation(Qt.Vertical if narrow else Qt.Horizontal)
@@ -1308,7 +1445,7 @@ class NovemberListMixin:
             table = table_for(self, ["时间", "结论", "问题"])
             archives = getattr(self, "_home_data", {}).get("archive_metadata", {})
             for entry in archives.get(env.environment_id, {}).get("recent", []):
-                health = ui_text(str(entry["health"]).replace("旧口径", "早期巡检"))
+                health = ui_text(entry["health"])
                 row(table, [local_time(entry["time"])[5:], health, entry["count"]])
             table_height(table)
             box.addWidget(table)
@@ -1338,7 +1475,15 @@ class NovemberListMixin:
             run = self._product_data.get("runs", {}).get(run_id) or {}
             candidates = [t for t in run.get("targets", []) if t.get("product") in {"nsx", "avi"}]
             target_id = candidates[0]["target_id"] if candidates else None
-        self._remember_product_position()
+        # A request for the already visible result can be coalesced without a
+        # refresh callback. Keep its panel registered until selection rebuilds it.
+        selected = self.__dict__.get("_nov_asset_selected") or {}
+        same_result = (target_id is not None and run_id is not None
+                       and self.__dict__.get("_product_scope_target_id") == target_id
+                       and selected.get("object_key") == target_id
+                       and self.__dict__.get("_nov_product_run_id") == run_id)
+        if not same_result:
+            self._remember_product_position()
         self._explicit_product_history = (target_id, run_id) if run_id else None
         self._nov_product_run_id = run_id
         self._product_result_run_id = run_id

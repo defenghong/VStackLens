@@ -138,5 +138,5 @@ def test_version_matches_metadata_ui_and_installer():
     from vstacklens import __version__
     from vstacklens.application.logging_config import APP_VERSION
     root = Path(__file__).parents[1]
-    assert tomllib.loads((root/'pyproject.toml').read_text('utf-8'))['project']['version'] == __version__ == APP_VERSION == '0.3.2'
-    assert '#define MyAppVersion "0.3.2"' in (root/'packaging/inno/vstacklens.iss').read_text('utf-8-sig')
+    assert tomllib.loads((root/'pyproject.toml').read_text('utf-8'))['project']['version'] == __version__ == APP_VERSION == '0.3.6'
+    assert '#define MyAppVersion "0.3.6"' in (root/'packaging/inno/vstacklens.iss').read_text('utf-8-sig')

@@ -11,6 +11,7 @@ import ipaddress
 import json
 import re
 import socket
+import time
 from typing import Callable
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
@@ -18,6 +19,7 @@ from urllib.request import Request, urlopen
 from vstacklens.collection.tls_policy import create_ssl_context
 
 from ..model import Snapshot, clean, now
+from ..read_status import RETRY_DELAY_SECONDS, is_critical_read
 from .guard import query
 from .normalize import base, cached_health, cpu_vendor, derived_health, effective_policy, field, groups, identifier, identity, license_info, nic_teaming, plain, resync, runtime, text, vlan_id
 from .powercli import PowerCli, flatten_driver_info, ping_reply, received_packets
@@ -32,6 +34,10 @@ class Credentials:
 
 class Cancelled(RuntimeError):
     pass
+
+
+class _StopCollection(RuntimeError):
+    """The failed section is already recorded in the snapshot."""
 
 
 def endpoint(value: str) -> str:
@@ -78,11 +84,12 @@ def resolve_local(hostname: str, address: str) -> dict:
 class LiveReader:
     def __init__(self, credentials: Credentials, *, progress: Callable[[str, int, int], None] | None = None,
                  cancelled: Callable[[], bool] | None = None, timeout: float = 15, connector=None, disconnector=None,
-                 powercli: PowerCli | None = None):
+                 powercli: PowerCli | None = None, sleep=None):
         self.credentials = credentials
         self.progress = progress or (lambda message, current, total: None)
         self.cancelled = cancelled or (lambda: False)
         self.timeout = timeout
+        self._sleep = sleep or time.sleep
         if connector is None or disconnector is None:
             from pyVim.connect import SmartConnect, Disconnect
             connector, disconnector = connector or SmartConnect, disconnector or Disconnect
@@ -94,6 +101,7 @@ class LiveReader:
         self._dvs = {}
         self._pgs = {}
         self._vsan_stubs = []
+        self._collection_scope = None
 
     def _stop(self):
         if self.cancelled():
@@ -102,17 +110,34 @@ class LiveReader:
     def _capture(self, s: Snapshot, key: str, sources: list[str], callback):
         self._stop()
         self.progress("读取 " + key, 0, 0)
-        try:
+        def fetch():
             value = callback()
             if value is None:
                 raise RuntimeError("接口未返回可核实的数据")
+            return value
+        try:
+            value = self._retry_read(key, fetch)
             s.put(key, clean(value, self._secrets), *sources)
             return value
-        except Cancelled:
+        except (Cancelled, _StopCollection):
             raise
         except Exception as exc:
             s.failed(key, sources, clean(f"{type(exc).__name__}: {exc}", self._secrets), explanation(exc))
+            if self._collection_scope == "focused" or self._collection_scope == "full" and is_critical_read(key):
+                raise _StopCollection from None
             return None
+
+    def _retry_read(self, area, callback):
+        try:
+            return callback()
+        except (Cancelled, _StopCollection):
+            raise
+        except Exception:
+            self._stop()
+            self.progress(f"{area} 未读到，{RETRY_DELAY_SECONDS} 秒后重读一次", 0, 0)
+            self._sleep(RETRY_DELAY_SECONDS)
+            self._stop()
+            return callback()
 
     def _connect(self, server: str, username: str, password: str):
         self._stop()
@@ -130,6 +155,28 @@ class LiveReader:
             return list(view.view)
         finally:
             query(view, "Destroy")
+
+    def _open_new_host(self, address, password):
+        from pyVmomi import vim
+
+        def open_session():
+            service, content = self._connect(address, "root", password)
+            try:
+                hosts = self._objects(content, [vim.HostSystem])
+                if len(hosts) != 1:
+                    raise RuntimeError("直连 ESXi 未返回唯一 HostSystem")
+                return service, hosts[0], hosts[0].name
+            except BaseException:
+                self.disconnector(service)
+                raise
+
+        return self._retry_read(f"新主机 {address} 的直连读取", open_session)
+
+    def _open_vcenter(self):
+        return self._retry_read(
+            f"vCenter {self.credentials.server} 的连接",
+            lambda: self._connect(self.credentials.server, self.credentials.username, self.credentials.password),
+        )
 
     @staticmethod
     def _datacenter(obj):
@@ -155,7 +202,8 @@ class LiveReader:
             s.put("vc.support", {"supported": False, "reason": "本批仅支持 vCenter 7.0、8.0（至 U3），不能继续"}, "ServiceInstance.content.about.version")
             return
         s.put("vc.support", {"supported": True}, "ServiceInstance.content.about.version")
-        self._inventory = self._objects(content, [vim.Datacenter, vim.ClusterComputeResource, vim.HostSystem, vim.VirtualMachine, vim.DistributedVirtualSwitch, vim.dvs.DistributedVirtualPortgroup])
+        types = [vim.Datacenter, vim.ClusterComputeResource, vim.HostSystem, vim.VirtualMachine, vim.DistributedVirtualSwitch, vim.dvs.DistributedVirtualPortgroup]
+        self._inventory = self._retry_read("vCenter 清单", lambda: self._objects(content, types))
         def inventory():
             rows = []
             for dc in (o for o in self._inventory if isinstance(o, vim.Datacenter)):
@@ -167,12 +215,16 @@ class LiveReader:
 
     def discover(self) -> Snapshot:
         s = Snapshot({"mode": "live", "vcenter": self.credentials.server, "username": self.credentials.username})
+        self._collection_scope = "full"
         try:
-            self._si, self._content = self._connect(self.credentials.server, self.credentials.username, self.credentials.password)
+            self._si, self._content = self._open_vcenter()
             self._discover_connected(s)
+        except _StopCollection:
+            pass
         except Exception as exc:
             s.failed("vc.about", ["SmartConnect / RetrieveContent / inventory"], clean(f"{type(exc).__name__}: {exc}", self._secrets), explanation(exc))
         finally:
+            self._collection_scope = None
             if self._si:
                 self.disconnector(self._si)
             for stub in self._vsan_stubs:
@@ -186,52 +238,64 @@ class LiveReader:
         self._secrets = (self.credentials.password, new_password)
         s = Snapshot({"mode": "live", "vcenter": self.credentials.server, "username": self.credentials.username, "cluster": cluster, "new_host": new_host})
         new_service = None
+        self._collection_scope = "full"
         try:
-            self._si, self._content = self._connect(self.credentials.server, self.credentials.username, self.credentials.password)
+            self._si, self._content = self._open_vcenter()
             self._discover_connected(s)
             if s.get("vc.support", {}).get("supported") is False:
                 return s
-            candidates = [o for o in self._inventory if isinstance(o, vim.ClusterComputeResource) and (identifier(o) == cluster or o.name == cluster)]
+            def matching_clusters():
+                return [obj for obj in self._inventory if isinstance(obj, vim.ClusterComputeResource)
+                        and (identifier(obj) == cluster or obj.name == cluster)]
+
+            candidates = self._retry_read("vCenter 目标集群筛选", matching_clusters)
             if len(candidates) != 1:
                 raise ValueError("目标集群不存在、名称不唯一或无读取权限，请使用集群标识")
             target = candidates[0]
             s.origin["cluster_id"] = identifier(target)
-            self._capture(s, "cluster.host_ids", ["ClusterComputeResource.host"], lambda: [identifier(h) for h in target.host])
+            hosts = self._retry_read("集群主机清单", lambda: list(target.host))
+            s.put("cluster.host_ids", [identifier(host) for host in hosts], "ClusterComputeResource.host")
             self._capture(s, "vc.time", ["ServiceInstance.CurrentTime"], lambda: plain(query(self._si, "CurrentTime")))
             self._capture(s, "vc.evc_modes", ["ServiceInstance.capability.supportedEVCMode"], lambda: plain(self._si.capability.supportedEVCMode))
             self._dvs_indexes(s)
-            hosts = list(target.host)
             for index, host in enumerate(hosts, 1):
-                self.progress(f"读取现有节点 {host.name}", index, len(hosts))
-                self._host(s, host, "host." + identifier(host), self.credentials, host.name)
+                prefix = "host." + identifier(host)
+                host_name = self._capture(s, prefix + ".name", ["HostSystem.name"], lambda: host.name)
+                self.progress(f"读取现有节点 {host_name}", index, len(hosts))
+                self._host(s, host, prefix, self.credentials, host_name)
             self._all_vmk_addresses(s)
-            mos = self._vsan_objects(s)
+            try:
+                mos = self._retry_read("vSAN 查询对象", lambda: self._vsan_objects(s))
+            except (Cancelled, _StopCollection):
+                raise
+            except Exception as exc:
+                s.failed("vc.vsan_api", ["GET /sdk/vsanServiceVersions.xml; vsanapiutils.GetVsanVcMos"],
+                         clean(f"{type(exc).__name__}: {exc}", self._secrets), explanation(exc))
+                return s
             self._cluster(s, target, hosts, mos)
             self._licenses(s, target)
             self._capture(s, "cluster.vlcm", ["REST session login/logout; GET /api/esx/settings/clusters/{cluster}/enablement/software"], lambda: self._vlcm(identifier(target)))
             self._capture(s, "cluster.policies", ["PBM RetrieveContent / QueryByRollupComplianceStatus (cached)"], lambda: self._policies(target))
             if new_host:
                 try:
-                    new_service, new_content = self._connect(new_host, "root", new_password)
-                    native_hosts = self._objects(new_content, [vim.HostSystem])
-                    if len(native_hosts) != 1:
-                        raise RuntimeError("直连 ESXi 未返回唯一 HostSystem")
-                    new_native = native_hosts[0]
+                    new_service, new_native, native_name = self._open_new_host(new_host, new_password)
                     s.put("new.connection", {"connected": True, "address": new_host, "username": "root", "host_id": identifier(new_native)}, "ESXi SmartConnect / RetrieveContent / HostSystem")
-                    self._host(s, new_native, "new", Credentials(new_host, "root", new_password), new_native.name)
+                    self._host(s, new_native, "new", Credentials(new_host, "root", new_password), native_name)
                     self._capture(s, "new.ownership", ["HostSystem.summary.managementServerIp,hardware.systemInfo.uuid,parent,vm; vCenter inventory"], lambda: self._ownership(new_native, target))
                     self._new_license(s)
                     self._capture(s, "new.cpu_features", ["HostSystem.config.featureCapability,summary.maxEVCModeKey; ServiceInstance.capability.supportedEVCMode"], lambda: self._evc(new_native, target, self._si.capability.supportedEVCMode))
-                    fqdn = ".".join(x for x in (field(new_native.config, "network.dnsConfig.hostName", ""), field(new_native.config, "network.dnsConfig.domainName", "")) if x)
-                    self._capture(s, "new.dns_resolution", ["本机 socket.getaddrinfo/gethostbyaddr，仅提示"], lambda: resolve_local(fqdn, endpoint(new_host)))
-                except Cancelled:
+                    self._read_current_dns(s, new_host)
+                except (Cancelled, _StopCollection):
                     raise
                 except Exception as exc:
                     s.failed("new.connection", ["ESXi SmartConnect / RetrieveContent"], clean(f"{type(exc).__name__}: {exc}", self._secrets), explanation(exc))
+        except _StopCollection:
+            pass
         except Exception as exc:
             key = "read.cancelled" if isinstance(exc, Cancelled) else "read.failed"
             s.failed(key, ["LiveReader.read"], clean(f"{type(exc).__name__}: {exc}", self._secrets), explanation(exc))
         finally:
+            self._collection_scope = None
             if new_service:
                 self.disconnector(new_service)
             if self._si:
@@ -241,6 +305,27 @@ class LiveReader:
             self._vsan_stubs.clear()
             self._si = self._content = None
         return s
+
+    def read_actual_hostname(self, address, password, host_uuid):
+        """Query the hostname through ESXCLI on the UUID-checked ESXi endpoint."""
+        if not password:
+            raise ValueError("本次会话没有 ESXi 直连凭据")
+        parsed = urlsplit(address if "://" in address else "https://" + address)
+        data = self.powercli.run(endpoint(address), "root", password, "", "", "hostname",
+                                 host_uuid=host_uuid, port=parsed.port or 443)
+        if isinstance(data, list) and len(data) == 1:
+            data = data[0]
+        fields = {str(key).casefold().replace(" ", ""): value for key, value in data.items()} if isinstance(data, dict) else {}
+        hostname, domain = fields.get("hostname"), fields.get("domainname")
+        fqdn = fields.get("fullyqualifieddomainname")
+        if isinstance(hostname, str) and hostname and domain is None and isinstance(fqdn, str):
+            if fqdn.casefold() == hostname.casefold():
+                domain = ""
+            elif fqdn.casefold().startswith(hostname.casefold() + "."):
+                domain = fqdn[len(hostname) + 1:]
+        if not isinstance(hostname, str) or not hostname.strip() or not isinstance(domain, str):
+            raise ValueError("ESXCLI 未返回可核实的主机名和域名")
+        return {"hostname": hostname.strip(), "domain": domain.strip()}
 
     def resolve_planned_dns(self, snapshot: Snapshot, plan: dict):
         """Only the operator machine resolver; no ESXi/vCenter write or ping."""
@@ -253,32 +338,33 @@ class LiveReader:
         self._capture(snapshot,"new.dns_resolution",["按规划主机名／域名 socket.getaddrinfo；按管理 IP gethostbyaddr；仅作提示"],resolve)
         return snapshot
 
+    def _read_current_dns(self, snapshot, address):
+        if snapshot.known("new.base"):
+            current = snapshot.get("new.base")
+            name = ".".join(current[key] for key in ("hostname", "domain") if current.get(key))
+            self._capture(snapshot, "new.dns_resolution", ["本机 socket.getaddrinfo/gethostbyaddr，仅提示"],
+                          lambda: resolve_local(name, endpoint(address)))
+
     def _vsan_objects(self, s):
-        def connect():
-            import vsanapiutils
-            from pyVmomi import VmomiSupport
-            from xml.etree import ElementTree
-            # The bundled GetLatestVmodlVersion modifies the global SSL factory.
-            # Perform the same XML namespace negotiation with an explicit context.
-            with urlopen("https://" + endpoint(self.credentials.server) + "/sdk/vsanServiceVersions.xml", context=create_ssl_context(), timeout=self.timeout) as response:
-                root = ElementTree.fromstring(response.read())
-            local = VmomiSupport.newestVersions.GetName("vsan")
-            namespaces = [element for element in root.iter("namespace") if element.findtext("name") == "urn:vsan"]
-            version = next((vsanapiutils.getVsanVersionFromNamespace(element.text, local)
-                            for namespace in namespaces for element in namespace.iter("version")
-                            if element.text and vsanapiutils.getVsanVersionFromNamespace(element.text, local)), None)
-            if not version or not version.startswith("vsan.version."):
-                raise RuntimeError("目标未返回可协商的 vSAN VMODL 版本")
-            s.origin["vsan_api_version"] = version
-            s.put("vc.vsan_version", version, "GET /sdk/vsanServiceVersions.xml; vsanapiutils.getVsanVersionFromNamespace")
-            objects = vsanapiutils.GetVsanVcMos(self._si._stub, context=create_ssl_context(), version=version)
-            self._vsan_stubs = list({id(obj._stub): obj._stub for obj in objects.values()}.values())
-            return objects
-        try:
-            return connect()
-        except Exception as exc:
-            s.failed("vc.vsan_api", ["vsanapiutils.GetLatestVmodlVersion/GetVsanVcMos"], clean(str(exc), self._secrets), explanation(exc))
-            return {}
+        import vsanapiutils
+        from pyVmomi import VmomiSupport
+        from xml.etree import ElementTree
+        # The bundled GetLatestVmodlVersion modifies the global SSL factory.
+        # Perform the same XML namespace negotiation with an explicit context.
+        with urlopen("https://" + endpoint(self.credentials.server) + "/sdk/vsanServiceVersions.xml", context=create_ssl_context(), timeout=self.timeout) as response:
+            root = ElementTree.fromstring(response.read())
+        local = VmomiSupport.newestVersions.GetName("vsan")
+        namespaces = [element for element in root.iter("namespace") if element.findtext("name") == "urn:vsan"]
+        version = next((vsanapiutils.getVsanVersionFromNamespace(element.text, local)
+                        for namespace in namespaces for element in namespace.iter("version")
+                        if element.text and vsanapiutils.getVsanVersionFromNamespace(element.text, local)), None)
+        if not version or not version.startswith("vsan.version."):
+            raise RuntimeError("目标未返回可协商的 vSAN VMODL 版本")
+        objects = vsanapiutils.GetVsanVcMos(self._si._stub, context=create_ssl_context(), version=version)
+        self._vsan_stubs = list({id(obj._stub): obj._stub for obj in objects.values()}.values())
+        s.origin["vsan_api_version"] = version
+        s.put("vc.vsan_version", version, "GET /sdk/vsanServiceVersions.xml; vsanapiutils.getVsanVersionFromNamespace")
+        return objects
 
     def read_new_host(self, snapshot: Snapshot, new_host: str, password: str, timeout: float | None = None) -> Snapshot:
         """R-11 refresh only the candidate host, preserving cluster observations."""
@@ -295,32 +381,31 @@ class LiveReader:
                 raise ValueError("连接超时必须为 1～600 秒")
             self.timeout = timeout
         new_service = None
+        self._collection_scope = "focused"
         try:
             if snapshot.get("vc.support", {}).get("supported") is False:
                 raise RuntimeError("当前 vCenter 版本不在支持范围，不能继续读取新主机")
-            self._si, self._content = self._connect(self.credentials.server, self.credentials.username, self.credentials.password)
+            self._si, self._content = self._open_vcenter()
             self._dvs = {row.value["uuid"]: deepcopy(row.value) for key, row in s.reads.items() if key.startswith("dvs.") and row.status == "ok" and isinstance(row.value, dict) and row.value.get("uuid")}
             for item in self._dvs.values():
                 item["uplink_ports"] = {port["key"]: port["name"] for port in s.get("dvs." + item["id"] + ".uplink_ports", [])}
             self._pgs = {row.value["key"]: deepcopy(row.value) for key, row in s.reads.items() if key.startswith("portgroup.") and row.status == "ok" and isinstance(row.value, dict) and row.value.get("key")}
-            new_service, new_content = self._connect(new_host, "root", password)
-            native_hosts = self._objects(new_content, [vim.HostSystem])
-            if len(native_hosts) != 1:
-                raise RuntimeError("直连 ESXi 未返回唯一 HostSystem")
-            new_native = native_hosts[0]
+            new_service, new_native, native_name = self._open_new_host(new_host, password)
             s.put("new.connection", {"connected": True, "address": new_host, "username": "root", "host_id": identifier(new_native)}, "ESXi SmartConnect / RetrieveContent / HostSystem（仅重读新主机）")
-            self._host(s, new_native, "new", Credentials(new_host, "root", password), new_native.name)
+            self._host(s, new_native, "new", Credentials(new_host, "root", password), native_name)
             self._capture(s, "new.ownership", ["SearchIndex.FindByUuid(vmSearch=False); new HostSystem.parent,vm,summary.managementServerIp"], lambda: self._ownership_single(new_native, s))
             self._new_license(s)
             target = SimpleNamespace(summary=SimpleNamespace(currentEVCModeKey=s.get("cluster.settings", {}).get("evc")))
             self._capture(s, "new.cpu_features", ["新主机 config.featureCapability,summary.maxEVCModeKey；原快照 vc.evc_modes/cluster.settings.evc"], lambda: self._evc(new_native, target, s.get("vc.evc_modes", [])))
-            fqdn = ".".join(x for x in (field(new_native.config, "network.dnsConfig.hostName", ""), field(new_native.config, "network.dnsConfig.domainName", "")) if x)
-            self._capture(s, "new.dns_resolution", ["本机 socket.getaddrinfo/gethostbyaddr，仅提示"], lambda: resolve_local(fqdn, endpoint(new_host)))
+            self._read_current_dns(s, new_host)
+        except _StopCollection:
+            pass
         except Exception as exc:
             s.failed("new.connection", ["ESXi 重新连接及仅新主机读取"], clean(f"{type(exc).__name__}: {exc}", self._secrets), explanation(exc))
             if isinstance(exc, Cancelled):
                 s.failed("read.cancelled", ["LiveReader.read_new_host"], "读取已取消", "用户取消了新主机读取")
         finally:
+            self._collection_scope = None
             if new_service:
                 self.disconnector(new_service)
             if self._si:
@@ -520,12 +605,19 @@ class LiveReader:
 
     @staticmethod
     def _disks(host, boot_info=None):
-        native = list(field(host.config, "storageDevice.scsiLun", []))
+        inventory = field(host.config, "storageDevice.scsiLun")
+        if inventory is None:
+            raise RuntimeError("未读到主机存储设备清单")
+        native = list(inventory)
         native = [d for d in native if field(d, "capacity") is not None]
         qualification = query(host.configManager.vsanSystem, "QueryDisksForVsan")
+        if qualification is None:
+            raise RuntimeError("未读到 vSAN 磁盘资格")
         eligibility = {field(r, "disk.canonicalName"): r for r in qualification or []}
         paths = [field(d, "devicePath") for d in native if field(d, "devicePath")]
         partitions = query(host.configManager.storageSystem, "RetrieveDiskPartitionInfo", devicePath=paths) if paths else []
+        if partitions is None:
+            raise RuntimeError("未读到磁盘分区")
         partitions_by_name = {field(r, "deviceName"): r for r in partitions}
         mounts = field(host.configManager.storageSystem, "fileSystemVolumeInfo.mountInfo")
         if mounts is None:
@@ -727,13 +819,19 @@ class LiveReader:
                   *s.reads["new.ownership"].sources, "LicenseAssignmentManager.QueryAssignedLicenses(entityId=新主机).assignedLicense")
 
     def _licenses(self, s, target):
-        manager = self._content.licenseManager
-        assignment_manager = manager.licenseAssignmentManager
-        rows = self._capture(s, "vc.licenses", ["LicenseManager.licenses(name,editionKey,costUnit,total,used,properties); LicenseAssignmentManager.QueryAssignedLicenses"], lambda: [license_info(l) for l in manager.licenses])
-        for host in target.host:
+        def assignments_for(entity_id):
+            manager = self._content.licenseManager.licenseAssignmentManager
+            return query(manager, "QueryAssignedLicenses", entityId=entity_id)
+
+        rows = self._capture(s, "vc.licenses", ["LicenseManager.licenses(name,editionKey,costUnit,total,used,properties); LicenseAssignmentManager.QueryAssignedLicenses"],
+                             lambda: [license_info(l) for l in self._content.licenseManager.licenses])
+        hosts = self._retry_read("现有节点许可清单", lambda: list(target.host))
+        for host in hosts:
             def assigned_host():
-                assignments = query(assignment_manager, "QueryAssignedLicenses", entityId=identifier(host))
+                assignments = assignments_for(identifier(host))
                 matches = [a for a in assignments if field(a, "entityId") == identifier(host) and license_info(a.assignedLicense).get("product") == "esxi"]
+                if not matches:
+                    return {}
                 if len(matches) != 1:
                     raise RuntimeError("未取得唯一的现有节点 ESXi 许可分配")
                 row = license_info(matches[0].assignedLicense, matches)
@@ -747,7 +845,7 @@ class LiveReader:
         if rows is not None:
             s.put("vc.licenses", rows, "LicenseManager.licenses; existing HostSystem LicenseAssignmentManager.QueryAssignedLicenses(entityId=host)")
         def current():
-            assignments = query(assignment_manager, "QueryAssignedLicenses", entityId=identifier(target))
+            assignments = assignments_for(identifier(target))
             candidates = [a for a in assignments if field(a, "entityId") == identifier(target)]
             vsan = [a for a in candidates if license_info(a.assignedLicense).get("product") == "vsan"]
             if len(vsan) != 1:

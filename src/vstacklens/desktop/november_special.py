@@ -18,17 +18,17 @@ from __future__ import annotations
 from dataclasses import replace, asdict
 from pathlib import Path
 import sys
-from PySide6.QtCore import Qt,QTimer,QThread,Signal,QRectF
+from PySide6.QtCore import QSize, Qt,QTimer,QThread,Signal,QRectF
 from PySide6.QtGui import QPainter,QColor,QFont
 from PySide6.QtWidgets import (QWidget,QVBoxLayout,QHBoxLayout,QFormLayout,QGridLayout,
     QBoxLayout,QStackedWidget,QListWidget,QPushButton,QLabel,QScrollArea,QTableWidget,
-    QTableWidgetItem,QHeaderView,QLineEdit,QMenu,QApplication,QSizePolicy)
+    QTableWidgetItem,QHeaderView,QLineEdit,QMenu,QApplication,QSizePolicy,QFrame)
 from vstacklens.desktop.ui_components import Card,TextTabs,label,action,top_aligned_card
 from vstacklens.desktop.widgets import PageHeader,status_badge
 from vstacklens.desktop.layout3a import FoldSection
 from vstacklens.desktop.layout3a2b import Layout3a2bMixin,RowForms,LOG_STEPS
 from vstacklens.desktop.presentation import ui_text
-from vstacklens.desktop.theme import COLORS
+from vstacklens.desktop.theme import COLORS, SIZES
 from vstacklens.application.logging_config import APP_VERSION,runtime_log_path,runtime_mode
 
 
@@ -56,6 +56,34 @@ def path_row(control):
 
 def scrolling(body):
     area=QScrollArea();area.setWidgetResizable(True);area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff);area.setWidget(body);area.setMinimumWidth(0);return area
+
+
+class CompatibilitySourceRow(QWidget):
+    """Use one row when both source badges fit, otherwise stack them."""
+
+    def __init__(self, *badges):
+        super().__init__()
+        self.badges = badges
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.box = QBoxLayout(QBoxLayout.LeftToRight, self)
+        self.box.setContentsMargins(0, 0, 0, 0)
+        self.box.setSpacing(6)
+        for badge in badges:
+            badge.setObjectName("compatibilitySource")
+            badge.setMinimumHeight(22)
+            self.box.addWidget(badge, alignment=Qt.AlignLeft | Qt.AlignVCenter)
+        self.box.addStretch(1)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.reflow()
+
+    def reflow(self):
+        required = sum(badge.sizeHint().width() for badge in self.badges)
+        required += self.box.spacing() * (len(self.badges) - 1)
+        direction = QBoxLayout.LeftToRight if required <= self.width() else QBoxLayout.TopToBottom
+        if self.box.direction() != direction:
+            self.box.setDirection(direction)
 
 
 class TaskSteps(QWidget):
@@ -149,30 +177,38 @@ class NovemberSpecialMixin:
         rb.setContentsMargins(0, 0, 0, 0)
         rb.setSpacing(12)
         self._nov_log_empty = Card()
-        self._nov_log_empty.box.setContentsMargins(18, 70, 18, 70)
         empty = label('选择日志包后开始分析', 'detail')
         empty.setAlignment(Qt.AlignCenter)
-        self._nov_log_empty.box.addWidget(empty)
-        rb.addWidget(self._nov_log_empty)
+        self._nov_log_empty.box.addWidget(empty, 1)
+        rb.addWidget(self._nov_log_empty, 1)
         self._nov_log_progress = Card('正在分析')
         self._nov_log_steps = TaskSteps(LOG_STEPS)
         self._nov_log_progress.box.addWidget(self._nov_log_steps)
         self.log_progress_bar.setTextVisible(False)
         self.log_progress_bar.setFixedHeight(6)
         self._nov_log_progress.box.addWidget(self.log_progress_bar)
-        rb.addWidget(self._nov_log_progress)
+        self._nov_log_progress.box.addStretch(1)
+        rb.addWidget(self._nov_log_progress, 1)
         self._nov_log_result = Card('分析结果')
-        self._nov_log_result.box.addWidget(self.log_stage_label)
-        self._nov_log_result.box.addWidget(self.log_status_label)
+        result_body = QWidget()
+        result_body.setObjectName('plainSurface')
+        result_layout = QVBoxLayout(result_body)
+        result_layout.setContentsMargins(0, 0, 6, 0)
+        result_layout.addWidget(self.log_stage_label)
+        result_layout.addWidget(self.log_status_label)
         self._nov_log_model_result = label('')
         self._nov_log_model_result.setWordWrap(True)
-        self._nov_log_result.box.addWidget(self._nov_log_model_result)
+        result_layout.addWidget(self._nov_log_model_result)
         self._nov_log_values={}
         for title in ('判断','证据','建议'):
             text = label('')
             text.setWordWrap(True)
             self._nov_log_values[title] = text
-            self._nov_log_result.box.addWidget(field(title, text))
+            result_layout.addWidget(field(title, text))
+        result_layout.addStretch(1)
+        self._nov_log_result_scroll = scrolling(result_body)
+        self._nov_log_result_scroll.setFrameShape(QFrame.NoFrame)
+        self._nov_log_result.box.addWidget(self._nov_log_result_scroll, 1)
         actions=QHBoxLayout()
         for title,button in [('打开 HTML',self.open_log_html_button),('打开 Word',self.open_log_word_button),
             ('打开目录',self.open_log_dir_button)]:
@@ -181,9 +217,9 @@ class NovemberSpecialMixin:
             actions.addWidget(button)
         actions.addStretch()
         self._nov_log_result.box.addLayout(actions)
-        rb.addWidget(self._nov_log_result)
-        rb.addStretch()
-        self._nov_log_columns.addWidget(scrolling(right), 1)
+        rb.addWidget(self._nov_log_result, 1)
+        right.setMinimumHeight(170)
+        self._nov_log_columns.addWidget(right, 1)
         more = QPushButton('更多')
         more.setObjectName('quietButton')
         menu = QMenu(more)
@@ -299,7 +335,7 @@ class NovemberSpecialMixin:
         self._nov_upgrade_columns.setSpacing(12)
         box.addLayout(self._nov_upgrade_columns, 1)
         config = Card()
-        config.setMaximumWidth(440)
+        config.setMaximumWidth(480)
         self._nov_upgrade_config = config
         config.box.addWidget(field('目标 ESXi 版本',self.upgrade_release_combo))
         self._nov_upgrade_modes = TextTabs(['连接 vCenter', '导入支持包'])
@@ -333,10 +369,13 @@ class NovemberSpecialMixin:
             ('本地文件', path_row(self.upgrade_hcl_path_input)), ('Client ID', self.upgrade_hcl_vcg_id_input),
             ('Client Secret', self.upgrade_hcl_vcg_secret_input)]:
             hform.addRow(title, control)
+        hform.setRowVisible(self.upgrade_hcl_mode_combo, self.upgrade_hcl_mode_combo.count() > 1)
+        self._nov_upgrade_hcl_sources = CompatibilitySourceRow(self.upgrade_vcg_badge, self.upgrade_vsan_badge)
+        hb.addWidget(self._nov_upgrade_hcl_sources)
+        hb.addWidget(self.upgrade_hcl_status_label)
         hb.addLayout(hform)
-        for control in (self.upgrade_vcg_badge, self.upgrade_vsan_badge, self.upgrade_hcl_status_label,
-            self.upgrade_hcl_import_status, self.upgrade_hcl_import_button):
-            hb.addWidget(control)
+        hb.addWidget(self.upgrade_hcl_import_status)
+        hb.addWidget(self.upgrade_hcl_import_button)
         self._nov_upgrade_hcl = FoldSection('兼容性数据', hcl)
         config.box.addWidget(self._nov_upgrade_hcl)
         self.upgrade_form=RowForms(self._nov_upgrade_form,hform)
@@ -345,7 +384,7 @@ class NovemberSpecialMixin:
         config.box.addWidget(self.upgrade_start_button)
         config.box.addStretch()
         self._nov_upgrade_input_scroll = scrolling(top_aligned_card(config))
-        self._nov_upgrade_input_scroll.setFixedWidth(440)
+        self._nov_upgrade_input_scroll.setFixedWidth(480)
         self._nov_upgrade_columns.addWidget(self._nov_upgrade_input_scroll, 0)
         right = QWidget()
         right.setObjectName('plainSurface')
@@ -368,7 +407,7 @@ class NovemberSpecialMixin:
         self._nov_upgrade_excluded_reason.hide()
         metrics.box.addWidget(self._nov_upgrade_excluded_reason)
         rb.addWidget(metrics)
-        result = Card('检查结果', tight=True)
+        result = Card('检查结果')
         result.header.addWidget(self.upgrade_stage_label)
         self.upgrade_open_html_button.setText('打开报告')
         result.header.addWidget(self.upgrade_open_html_button)
@@ -380,6 +419,9 @@ class NovemberSpecialMixin:
         self.upgrade_progress_bar.setFixedHeight(6)
         self.upgrade_progress_bar.setTextVisible(False)
         result.box.addWidget(self.upgrade_progress_bar)
+        self._nov_upgrade_waiting = label('等待检查', 'muted')
+        self._nov_upgrade_waiting.setAlignment(Qt.AlignCenter)
+        result.box.addWidget(self._nov_upgrade_waiting, 1)
         self._nov_upgrade_table = QTableWidget(0, 4)
         self._nov_upgrade_table.setHorizontalHeaderLabels(['设备', '检查项', '结果', '建议'])
         self._prepare_table(self._nov_upgrade_table)
@@ -387,8 +429,6 @@ class NovemberSpecialMixin:
         self._nov_upgrade_table.setMinimumHeight(220)
         result.box.addWidget(self._nov_upgrade_table, 1)
         rb.addWidget(result, 1)
-        rb.addStretch(0)
-        self._nov_upgrade_results_layout = rb
         self._nov_upgrade_columns.addWidget(scrolling(right), 1)
         self.upgrade_collection_combo.currentIndexChanged.connect(self._nov_upgrade_mode)
         self.upgrade_result_summary.textChanged.connect(self._queue_nov_special)
@@ -466,8 +506,9 @@ class NovemberSpecialMixin:
         self._nov_upgrade_failure.setText(
             ui_text(self.upgrade_failure_text.text() or self.upgrade_result_summary.toPlainText())
             if phase in {'failed', 'cancelled'} else '')
-        self._nov_upgrade_table.setVisible(
-            phase not in {'failed', 'cancelled'} or self.upgrade_result_tree.topLevelItemCount() > 0)
+        self._nov_upgrade_waiting.setVisible(phase == 'idle')
+        self._nov_upgrade_table.setVisible(phase != 'idle' and (
+            phase not in {'failed', 'cancelled'} or self.upgrade_result_tree.topLevelItemCount() > 0))
         self._nov_upgrade_table.clearSpans()
         self._nov_upgrade_table.setRowCount(0)
         translations = {'nic': '网卡', 'hba': '存储控制器', 'storage_controller': '存储控制器', 'controller': '存储控制器', 'disk': '磁盘',
@@ -488,31 +529,20 @@ class NovemberSpecialMixin:
                     '需处理'} else 'unknown'
                 self._nov_upgrade_table.setCellWidget(r, 2, status_badge(status, item.text(2)))
                 self._nov_upgrade_table.setRowHeight(r, 40)
-        table = self._nov_upgrade_table
-        waiting_for_start = phase == "idle" and not table.rowCount()
-        self._nov_upgrade_results_layout.setStretch(1, 0 if waiting_for_start else 1)
-        self._nov_upgrade_results_layout.setStretch(2, 1 if waiting_for_start else 0)
-        if waiting_for_start:
-            table.setRowCount(1)
-            table.setSpan(0, 0, 1, table.columnCount())
-            waiting = QTableWidgetItem("等待检查")
-            waiting.setFlags(Qt.ItemIsEnabled)
-            table.setItem(0, 0, waiting)
-            height = table.horizontalHeader().sizeHint().height() + table.rowHeight(0) + 2
-            table.setFixedHeight(height)
-        else:
-            table.setMaximumHeight(16777215)
-            table.setMinimumHeight(220)
-        dates = [
-            v.text().replace('更新时间', '').strip() for v in getattr(self, 'upgrade_hcl_timestamps', {}).values()
-            if v.text() and '未记录' not in v.text()]
-        self._nov_upgrade_hcl.title='兼容性数据'+(' · '+' / '.join(dict.fromkeys(dates)) if dates else '')
-        self._nov_upgrade_hcl.toggle.setText(
-            ('▾ ' if self._nov_upgrade_hcl.body.isVisible() else '▸ ') + self._nov_upgrade_hcl.title)
+
+    def _nov_set_upgrade_hcl_dates(self, dates):
+        stamps = ' / '.join(dict.fromkeys(filter(None, dates)))
+        section = self._nov_upgrade_hcl
+        section.title = '兼容性数据' + (' · ' + stamps if stamps else '')
+        section.toggle.setText(('› ' if section.body.isHidden() else '↓ ') + section.title)
+        self._nov_upgrade_hcl_sources.reflow()
 
     def _new_settings_page(self,legacy):
         buttons={b.text():b for b in legacy.findChildren(QPushButton)}
-        page, box, head = shell('系统设置', legacy)
+        from vstacklens.desktop.navigation_icons import NavigationDelegate
+        from vstacklens.desktop.november_lists import page_shell
+
+        page, box, head = page_shell('系统设置', legacy)
         self._nov_settings_page = page
         self._nov_autosave_ready = False
         self._nov_saved_label = label('', 'muted')
@@ -525,11 +555,16 @@ class NovemberSpecialMixin:
         row.setSpacing(16)
         nav = QListWidget()
         nav.setObjectName('settingsCategories')
-        nav.setSpacing(1)
+        nav.setSpacing(0)
         nav.setFixedWidth(150)
+        nav.setMouseTracking(True)
+        nav.setItemDelegate(NavigationDelegate(nav, grouped=False))
         nav.addItems(['界面与报告', '本地数据', '模型配置', '账号安全', '隐私', '关闭窗口'])
+        for index in range(nav.count()):
+            nav.item(index).setSizeHint(QSize(0, SIZES["navigation_row"]))
+        nav.setFixedHeight(nav.count() * SIZES["navigation_row"])
         self._nov_settings_stack = QStackedWidget()
-        row.addWidget(nav)
+        row.addWidget(nav, alignment=Qt.AlignTop)
         row.addWidget(self._nov_settings_stack, 1)
         box.addLayout(row, 1)
         nav.currentRowChanged.connect(self._nov_settings_stack.setCurrentIndex)
@@ -537,7 +572,9 @@ class NovemberSpecialMixin:
         for _ in range(6):
             c = Card()
             c.box.setAlignment(Qt.AlignTop)
-            self._nov_settings_stack.addWidget(scrolling(top_aligned_card(c)))
+            area = scrolling(top_aligned_card(c))
+            area.setFrameShape(QFrame.NoFrame)
+            self._nov_settings_stack.addWidget(area)
             cards.append(c)
         self._nov_theme_tabs = TextTabs(['深色', '浅色'])
         self._nov_theme_tabs.currentChanged.connect(
@@ -700,10 +737,14 @@ class NovemberSpecialMixin:
 
     def _nov_special_band(self,band):
         vertical=band in {'narrow','very_narrow','tiny'}
-        for name,card in (('_nov_log_columns','_nov_log_config'),('_nov_upgrade_columns','_nov_upgrade_config')):
-            if name in self.__dict__:
-                getattr(self,name).setDirection(QBoxLayout.TopToBottom if vertical else QBoxLayout.LeftToRight);getattr(self,card).setMaximumWidth(16777215 if vertical else 440)
-        for name in ('_nov_log_input_scroll','_nov_upgrade_input_scroll'):
-            if name in self.__dict__:
-                area=getattr(self,name);area.setMinimumWidth(0 if vertical else 440);area.setMaximumWidth(16777215 if vertical else 440)
+        for module, width in (("log", 440), ("upgrade", 480 if band == "wide" else 440)):
+            columns = self.__dict__.get(f"_nov_{module}_columns")
+            if columns is None:
+                continue
+            columns.setDirection(QBoxLayout.TopToBottom if vertical else QBoxLayout.LeftToRight)
+            maximum = 16777215 if vertical else width
+            getattr(self, f"_nov_{module}_config").setMaximumWidth(maximum)
+            area = getattr(self, f"_nov_{module}_input_scroll")
+            area.setMaximumWidth(maximum)
+            area.setMinimumWidth(0 if vertical else width)
         if '_nov_about_columns' in self.__dict__:self._nov_about_columns.setDirection(QBoxLayout.TopToBottom if vertical else QBoxLayout.LeftToRight)

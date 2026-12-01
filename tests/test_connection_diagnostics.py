@@ -365,7 +365,16 @@ def test_connection_failure_only_publishes_html_and_records_failed(tmp_path, mon
         assert window.inspection_tasks_table.cellWidget(0, 3).text() == '连接失败'
         window.go_to_module('report_center')
         pump(qt_application_lifetime, lambda: window._report_scan_worker is None, timeout=12)
-        assert any(window.report_list.item(row, 4).text() == '连接失败' for row in range(window.report_list.rowCount()))
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QLabel
+
+        table = window.report_list
+        row = next(row for row in range(table.rowCount())
+                   if window._report_items[table.item(row, 0).data(Qt.UserRole)].run_id == result.run_id)
+        assert table.item(row, 3).text() == '连接失败 · HTML'
+        badges = table.cellWidget(row, 3).findChildren(QLabel)
+        assert [badge.text() for badge in badges] == ['连接失败', 'HTML']
+        assert badges[0].property("pill") == "P1"
     finally:
         if not window._batch_closing:
             window._begin_exit()

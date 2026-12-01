@@ -1,6 +1,6 @@
 """Window frame shared by the November pages; scope comes from saved archives."""
 from PySide6.QtCore import Qt,QTimer
-from PySide6.QtWidgets import QFrame,QWidget,QHBoxLayout,QLabel,QPushButton,QMenu,QProgressBar,QSizePolicy
+from PySide6.QtWidgets import QFrame,QWidget,QHBoxLayout,QVBoxLayout,QLabel,QPushButton,QMenu,QProgressBar,QSizePolicy
 from vstacklens.desktop.theme import SIZES
 from vstacklens.desktop.ui_components import BandController,action,label,layout_band
 
@@ -10,23 +10,79 @@ class WorkbenchMixin:
         # November pages place their actions explicitly. The legacy sweep also
         # visits hidden compatibility panels and would move unrelated actions.
         return
-    def _build_workbench_bar(self):
-        frame=QFrame();frame.setObjectName('topBar');frame.setFixedHeight(48)
-        box=QHBoxLayout(frame);box.setContentsMargins(14,0,14,0);box.setSpacing(12)
-        brand=QLabel('VStackLens');brand.setObjectName('brandTitle');box.addWidget(brand)
-        line=QFrame();line.setObjectName('conclusionDivider');line.setFixedSize(1,22);box.addWidget(line)
-        self.environment_tabs_host=QWidget();self.environment_tabs_host.setObjectName('plainSurface');self.environment_tabs_layout=QHBoxLayout(self.environment_tabs_host);self.environment_tabs_layout.setContentsMargins(0,0,0,0);self.environment_tabs_layout.setSpacing(2);box.addWidget(self.environment_tabs_host)
-        self.environment_more=QPushButton('更多');self.environment_more.setObjectName('environmentTab');self.environment_more.setCheckable(True);self.environment_more.hide();box.addWidget(self.environment_more)
-        self.global_run_chip = QPushButton()
-        self.global_run_chip.setObjectName("outlineButton")
-        self.global_run_chip.setFixedHeight(30)
-        self.global_run_chip.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Fixed)
-        self.global_run_chip.clicked.connect(self._open_active_inspection)
+    def _build_sidebar_header(self, layout):
+        from vstacklens import __version__
+        from vstacklens.desktop.navigation_icons import navigation_icon
+
+        brand = QHBoxLayout()
+        mark = QLabel()
+        mark.setObjectName("brandMark")
+        mark.setFixedSize(32, 32)
+        mark.setAlignment(Qt.AlignCenter)
+        mark.setPixmap(navigation_icon("brand", size=20, color="#FFFFFF").pixmap(20, 20))
+        brand.addWidget(mark)
+        names = QVBoxLayout()
+        names.setSpacing(2)
+        title = QLabel("VStackLens")
+        title.setObjectName("brandTitle")
+        names.addWidget(title)
+        meta = QLabel(f"vSphere 巡检运维 · {__version__}")
+        meta.setObjectName("brandMeta")
+        names.addWidget(meta)
+        brand.addLayout(names, 1)
+        layout.addLayout(brand)
+        card = QFrame()
+        card.setObjectName("environmentCard")
+        body = QVBoxLayout(card)
+        body.setContentsMargins(6, 4, 6, 6)
+        body.setSpacing(3)
+        self.environment_picker = QPushButton()
+        self.environment_picker.setObjectName("environmentPicker")
+        self.environment_picker.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        body.addWidget(self.environment_picker)
+        from vstacklens.desktop.widgets import ElidingLabel
+        identity = QHBoxLayout()
+        identity.setContentsMargins(4, 0, 4, 0)
+        identity.setSpacing(5)
+        self.environment_meta = ElidingLabel("", plain_text=True)
+        self.environment_meta.setObjectName("sidebarEnvironmentMeta")
+        self.environment_version = label("", "muted")
+        self.environment_version.setObjectName("sidebarEnvironmentMeta")
+        identity.addWidget(self.environment_meta, 1)
+        identity.addWidget(self.environment_version, alignment=Qt.AlignRight)
+        body.addLayout(identity)
+        self.global_run_chip = action("", self._open_active_inspection, quiet=True)
+        self.global_run_chip.setObjectName("sidebarRunLink")
         self.global_run_chip.hide()
-        box.addWidget(self.global_run_chip)
-        box.addStretch(1);self.global_start_button=action('开始巡检',self._global_start,primary=True);box.addWidget(self.global_start_button)
-        self._environment_tab_signature=None
-        return frame
+        body.addWidget(self.global_run_chip, alignment=Qt.AlignLeft)
+        layout.addWidget(card)
+        self._environment_tab_signature = None
+
+    def _build_sidebar_footer(self, layout):
+        footer = QFrame()
+        footer.setObjectName("sidebarFooter")
+        row = QHBoxLayout(footer)
+        row.setContentsMargins(0, 0, 0, 0)
+        self.sidebar_theme_button = action("", self._toggle_sidebar_theme, quiet=True)
+        self.sidebar_theme_button.setObjectName("sidebarTheme")
+        self.sidebar_theme_button.setFixedHeight(SIZES["navigation_row"])
+        row.addWidget(self.sidebar_theme_button, 1)
+        layout.addWidget(footer)
+        self._sync_sidebar_theme()
+
+    def _sync_sidebar_theme(self):
+        from vstacklens.desktop.navigation_icons import navigation_icon
+        from vstacklens.desktop.theme import current_theme
+        control = self.__dict__.get("sidebar_theme_button")
+        if control is not None:
+            dark = current_theme() == "dark"
+            control.setText("切换浅色" if dark else "切换深色")
+            control.setIcon(navigation_icon("theme_light" if dark else "theme_dark"))
+
+    def _toggle_sidebar_theme(self):
+        data = "light" if self.ui_theme_combo.currentData() == "dark" else "dark"
+        self.ui_theme_combo.setCurrentIndex(self.ui_theme_combo.findData(data))
+        self._sync_sidebar_theme()
 
     def _init_workbench(self):
         self._ui_band = layout_band(self.pages.width() - 36)
@@ -57,7 +113,12 @@ class WorkbenchMixin:
 
     def _open_active_inspection(self):
         self._open_standard_inspection()
-        if self.__dict__.get('_deep_worker') is not None:self._nov_inspection_tabs.setCurrentIndex(1)
+        if self.__dict__.get('_bp_worker') is not None:
+            self._nov_inspection_tabs.setCurrentIndex(1)
+            self._deep_modes.setCurrentIndex(1)
+        elif self.__dict__.get('_deep_worker') is not None:
+            self._nov_inspection_tabs.setCurrentIndex(1)
+            self._deep_modes.setCurrentIndex(0)
 
     def _group_for_archive(self, environment_id, group_key=None):
         from vstacklens.application.environment_groups import select_environment_group
@@ -93,6 +154,9 @@ class WorkbenchMixin:
 
     def _clear_target_credentials(self):
         self.password_input.clear()
+        practice = self.__dict__.get("_bp_panel")
+        if practice is not None:
+            practice.password.clear()
         if hasattr(self, "_product_credentials"):
             self._clear_product_credentials()
         if self.__dict__.get("deep_password") is not None and self.__dict__.get("_deep_worker") is None:
@@ -162,7 +226,7 @@ class WorkbenchMixin:
         self._nov_history_stack.hide()
         self._nov_history_message.setText("请选择环境")
         self._nov_history_message.show()
-        self.global_start_button.setEnabled(False)
+        self.environment_picker.setFocus()
 
     def _adopt_result_group(self, result):
         from dataclasses import replace
@@ -236,92 +300,99 @@ class WorkbenchMixin:
         )
 
     def _sync_environment_tabs(self):
-        from PySide6.QtGui import QFont, QFontMetrics
-
-        if not hasattr(self, "environment_tabs_layout"):
+        from vstacklens.desktop.navigation_icons import COUNT_ROLE
+        if not hasattr(self, "environment_picker"):
             return
+        data = getattr(self, "_home_data", {}) or {}
+        count = (data.get("caliber") or {}).get("problem_count")
+        self.nav.item(self.nav_rows["risk_center"]).setData(COUNT_ROLE, count if count else None)
+        assets = getattr(self, "_asset_records", ())
+        self.nav.item(self.nav_rows["asset_center"]).setData(COUNT_ROLE, len(assets) if assets else None)
+
         entries = self._environment_tab_entries()
         selected_key = self.__dict__.get("_environment_group_key")
+        active = next((entry for entry in entries if (entry[0] == selected_key if entry[0] else entry[1] == self._environment_id)), None)
+        env = next((env for env in self._environment_archives if env.environment_id == self._environment_id), None)
+        product_id = self._product_scope_target_id
+        product = next((target for target in self._product_targets if target.target_id == product_id), None)
+        facts = data.get("facts") or {}
+        version = facts.get("version") if data.get("environment_id") == self._environment_id else None
+        version_caption = ""
+        if product:
+            title = product.name
+            identity = f"{product.product.upper()} · {product.host}"
+            tooltip = f"{product.customer_name} / {product.site_name} · {title} · {identity}"
+        else:
+            title = env.name if env else active[2] if active else "选择环境"
+            identity = env.address if env else ""
+            version_caption = f"vCenter {version}" if version else ""
+            tooltip = " / ".join(filter(None, [env.customer_name if env else "", active[2] if active else ""]))
+        available_width = max(100, self.sidebar.width() - 62)
+        self.environment_picker.setText("● " + self.environment_picker.fontMetrics().elidedText(title, Qt.ElideRight, available_width))
+        self.environment_picker.setToolTip(tooltip)
+        self.environment_meta.setText(identity)
+        self.environment_meta.setVisible(bool(identity))
+        self.environment_version.setText(version_caption)
+        self.environment_version.setVisible(bool(version_caption))
+        operations = self.__dict__.get("operations_page")
+        if operations is not None:
+            operations.sync_environment()
         signature = (entries, selected_key, self._environment_id, self._product_scope_target_id)
         if signature == self._environment_tab_signature:
             return
         self._environment_tab_signature = signature
-        while self.environment_tabs_layout.count():
-            item = self.environment_tabs_layout.takeAt(0)
-            if item.widget():
-                item.widget().hide()
-                item.widget().deleteLater()
-        self.environment_tab_buttons = {}
-        self.environment_group_buttons = {}
-        for key, target_id, title in entries[:4]:
-            button = QPushButton()
-            button.setObjectName("environmentTab")
-            button.setCheckable(True)
-            button.setAutoExclusive(True)
-            active = key == selected_key if key else target_id == self._environment_id
-            button.setChecked(active and self._product_scope_target_id is None)
-            button.setProperty("environmentId", target_id)
-            button.setProperty("environmentGroup", key)
-            font = QFont(button.font())
-            font.setBold(True)
-            metrics = QFontMetrics(font)
-            button.setText(metrics.elidedText(title, Qt.ElideRight, 168))
-            button.setToolTip(title)
-            button.setFixedHeight(48)
-            button.setMinimumWidth(metrics.horizontalAdvance(button.text()) + 28)
-            button.clicked.connect(
-                lambda _checked=False, target=target_id, token=key:
-                self._select_workbench_environment(target, group_key=token)
-            )
-            self.environment_tabs_layout.addWidget(button)
-            self.environment_group_buttons[key or target_id] = button
-            if target_id not in self.environment_tab_buttons or active:
-                self.environment_tab_buttons[target_id] = button
-        old_menu = self.environment_more.menu()
-        if old_menu is not None:
-            self.environment_more.setMenu(None)
-            old_menu.deleteLater()
-        self.environment_more.setVisible(len(entries) > 4)
-        self.environment_more.setChecked(False)
-        self.environment_more.setToolTip("")
-        if len(entries) > 4:
-            menu = QMenu(self.environment_more)
-            menu.setToolTipsVisible(True)
-            for key, target_id, title in entries[4:]:
-                entry = menu.addAction(title)
-                entry.setToolTip(title)
-                entry.setCheckable(True)
-                active = key == selected_key if key else target_id == self._environment_id
-                entry.setChecked(active and self._product_scope_target_id is None)
-                if entry.isChecked():
-                    self.environment_more.setChecked(True)
-                    self.environment_more.setToolTip(title)
-                entry.triggered.connect(
-                    lambda _checked=False, target=target_id, token=key:
-                    self._select_workbench_environment(target, group_key=token)
-                )
-            self.environment_more.setMenu(menu)
+        old = self.environment_picker.menu()
+        menu = QMenu(self.environment_picker)
+        self.environment_actions = {}
+        self.environment_group_actions = {}
+        for key, target_id, title in entries:
+            entry = menu.addAction(title)
+            entry.setToolTip(title)
+            entry.setCheckable(True)
+            entry.setChecked(active == (key, target_id, title) and not self._product_scope_target_id)
+            entry.setData((target_id, key))
+            entry.triggered.connect(lambda _checked=False, target=target_id, token=key:
+                                    self._select_workbench_environment(target, group_key=token))
+            self.environment_group_actions[key or target_id] = entry
+            if target_id not in self.environment_actions or entry.isChecked():
+                self.environment_actions[target_id] = entry
+        if not entries:
+            menu.addAction("登记环境", lambda: self._edit_environment(None))
+        if self._environment_id or product_id:
+            menu.addSeparator()
+            menu.addAction("取消环境限定", self._clear_environment_scope)
+        self.environment_picker.setMenu(menu)
+        if old is not None:
+            old.deleteLater()
         self._update_report_name_preview()
 
     def _update_global_run_chip(self):
-        if not hasattr(self, "global_start_button"):
+        if not hasattr(self, "global_run_chip"):
             return
+        from vstacklens.desktop.navigation_icons import RUNNING_ROLE
         active = self._inspection_is_running() or getattr(self, "worker", None) is not None
-        held = self.__dict__.get("_retired_group_scope")
-        waiting = held is not None and held[:2] == (self._workbench_db, self._environment_group_key)
-        self.global_start_button.setEnabled(not active and not waiting and not getattr(self, "_batch_closing", False))
-        self.global_run_chip.setVisible(active and getattr(self, "_active_module", "") != "inspection_center")
-        if self.__dict__.get("_deep_worker") is not None:
+        self.nav.item(self.nav_rows["inspection_center"]).setData(RUNNING_ROLE, active)
+        self.global_run_chip.setVisible(active)
+        practice = self.__dict__.get("_bp_panel")
+        if practice is not None:
+            practice.update_controls()
+        if self.__dict__.get("_bp_worker") is not None:
+            from vstacklens.desktop.bestpractice_ui import BEST_PRACTICE
+            caption = BEST_PRACTICE + "中"
+        elif self.__dict__.get("_deep_worker") is not None:
             caption = "深度巡检中"
         else:
             from vstacklens.desktop.standard_progress import STAGES
             steps = self.__dict__.get("_nov_steps")
             phase = steps.phase if steps is not None else 0
-            value = self.progress_bar.value() if hasattr(self, "progress_bar") else 0
+            value = self._nov_run_progress.value() if getattr(self, "_nov_progress_seen", False) else (
+                self.progress_bar.value() if hasattr(self, "progress_bar") else 0)
             caption = f"巡检中 {max(0, value)}% · {STAGES[phase]}"
         self.global_run_chip.setText(caption)
         self.global_run_chip.setToolTip(caption + "，点击返回巡检")
-        self.global_run_chip.setMinimumWidth(self.global_run_chip.sizeHint().width())
+        if "_v5_recent" in self.__dict__:
+            self._v5_sync_workspace()
+
 
     def _workbench_data_ready(self,result):
         self._home_cache_token = getattr(self, "_home_cache_token", 0) + 1

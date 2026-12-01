@@ -22,7 +22,7 @@ def test_archive_rename_updates_all_pickers_and_keeps_real_selection(tmp_path, q
         window._select_workbench_environment(first)
         wait_for_refresh(window, app)
         pump(app, lambda: window.deep_environment.currentData() == first)
-        assert window.environment_tab_buttons[first].toolTip() == first_address
+        assert window.environment_actions[first].toolTip() == first_address
         assert window.inspection_environment_combo.currentText() == first_address
         assert window.deep_environment.currentText() == first_address
         window.deep_password.setText("fixture-session-field")
@@ -39,9 +39,9 @@ def test_archive_rename_updates_all_pickers_and_keeps_real_selection(tmp_path, q
             assert combo.currentText() == first_title
             assert combo.itemText(combo.findData(other)) == other_title
             assert combo.itemData(combo.findData(first), Qt.ToolTipRole) == first_title
-        assert window.environment_tab_buttons[first].isChecked()
-        assert window.environment_tab_buttons[first].toolTip() == first_title
-        assert window.environment_tab_buttons[other].toolTip() == other_title
+        assert window.environment_actions[first].isChecked()
+        assert window.environment_actions[first].toolTip() == first_title
+        assert window.environment_actions[other].toolTip() == other_title
         assert window._nov_running_name.text() == first_title
         assert "虚拟化巡检-生产-" in window.report_title_input.text()
         assert first_address not in window.report_title_input.text()

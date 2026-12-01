@@ -308,7 +308,7 @@ def test_product_archive_entry_syncs_stable_customer_site_and_top_context(archiv
     assert target.customer_id == refs[ids[selected]].customer_id
     assert target.site_name == f"站点-{selected}"
     assert combo.currentData() == window._inspection_environment_id == parents[selected]
-    assert window.environment_tab_buttons[parents[selected]].isChecked()
+    assert window.environment_actions[parents[selected]].isChecked()
     assert window.customer_input.text() == "本次展示客户" and not window.customer_input.isReadOnly()
     assert not window.site_input.isVisible() and window.site_input.text() == target.site_name
     # A same-name, same-address target of another customer cannot join the run.

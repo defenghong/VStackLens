@@ -3,8 +3,9 @@ from collections import deque
 from datetime import datetime
 from time import monotonic
 
+from PySide6.QtCore import Signal
 from PySide6.QtGui import QFont
-from PySide6.QtWidgets import QHBoxLayout, QStackedWidget, QSizePolicy, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget
 
 from vstacklens.desktop.ui_components import label
 
@@ -28,30 +29,52 @@ def elapsed_text(seconds):
     return f"{minutes} 分 {seconds:02d} 秒" if minutes else f"{seconds} 秒"
 
 
-class CurrentPageStack(QStackedWidget):
-    """Allow the outer scroll area to size the current task stage independently."""
+class CurrentPageStack(QWidget):
+    """Keep each task stage alive, but size the workspace from the visible one."""
+
+    currentChanged = Signal(int)
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
-        self.currentChanged.connect(self.updateGeometry)
+        self._pages = []
+        self._current = -1
+        self._column = QVBoxLayout(self)
+        self._column.setContentsMargins(0, 0, 0, 0)
 
-    def sizeHint(self):
-        current = self.currentWidget()
-        return current.sizeHint() if current else super().sizeHint()
+    def addWidget(self, page):
+        index = len(self._pages)
+        self._pages.append(page)
+        page.setParent(self)
+        page.hide()
+        if self._current == -1:
+            self.setCurrentIndex(index)
+        return index
 
-    def minimumSizeHint(self):
-        current = self.currentWidget()
-        return current.minimumSizeHint() if current else super().minimumSizeHint()
+    def currentIndex(self):
+        return self._current
 
-    def hasHeightForWidth(self):
-        current = self.currentWidget()
-        return bool(current and current.hasHeightForWidth())
+    def currentWidget(self):
+        return self.widget(self._current)
 
-    def heightForWidth(self, width):
-        current = self.currentWidget()
-        if current and current.hasHeightForWidth():
-            return current.heightForWidth(width)
-        return self.sizeHint().height()
+    def widget(self, index):
+        return self._pages[index] if 0 <= index < len(self._pages) else None
+
+    def setCurrentIndex(self, index):
+        page = self.widget(index)
+        if page is None or index == self._current:
+            return
+        previous = self.currentWidget()
+        if previous is not None:
+            self._column.removeWidget(previous)
+            previous.hide()
+        self._current = index
+        self._column.addWidget(page)
+        vertical = QSizePolicy.Expanding if page.sizePolicy().verticalPolicy() == QSizePolicy.Expanding else QSizePolicy.Maximum
+        self.setSizePolicy(QSizePolicy.Expanding, vertical)
+        page.show()
+        self.updateGeometry()
+        self.currentChanged.emit(index)
 
 
 class StandardStages(QWidget):

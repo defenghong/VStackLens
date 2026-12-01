@@ -56,6 +56,11 @@ class Operation:
     direction: str = "execute"
 
 
+class MaintenanceExitNotReady(ValueError):
+    def __init__(self):
+        super().__init__("第 13 步尚未完成并单独确认，不能退出维护模式。未发出写调用。")
+
+
 class OperationError(RuntimeError):
     def __init__(self, raw: str, explanation: str, task: str = "模拟任务"):
         super().__init__(raw)

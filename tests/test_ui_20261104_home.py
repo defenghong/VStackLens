@@ -16,9 +16,9 @@ def test_home_consumes_one_model_and_preserves_unknown_columns(tmp_path,qt_appli
     original=deepcopy(model['caliber'])
     service=make_service(tmp_path/'profile','light');w=MainWindow(service=service,auth_service=service.theme_test_auth);w.show();qt_application_lifetime.processEvents()
     w.home_page.set_model(model);w.home_page.apply_band('wide');qt_application_lifetime.processEvents()
-    assert w.home_page.name.text()=='样本环境'
+    assert w.home_page.name.text()=='样本环境 · 环境态势'
     assert not w.home_page.host_table.isColumnHidden(3)
-    w.home_page.apply_band('narrow');assert w.home_page.host_table.isColumnHidden(3)
+    w.home_page.apply_band('narrow');assert w.home_page.host_table.horizontalHeaderItem(3).text() == 'CPU'
     assert w.home_page.model['caliber']==original
     w.home_page.set_model({'has_data':False,'environment_name':'新环境','environment_id':'other'});assert '新环境' in w.home_page.empty_title.text()
     w._begin_exit();qt_application_lifetime.processEvents()
@@ -37,3 +37,14 @@ def test_missing_vm_facts_do_not_become_zero_in_overview():
     model=build_from_records([{'object_type':'VirtualMachine','object_name':'vm','object_key':'vm','properties':{}}])
     assert model['vm_stats']['iso'] is None and model['vm_stats']['snapshots'] is None
     assert model['vm_stats']['running'] is None
+
+def test_home_model_skips_null_and_empty_inventory_paths():
+    entries = [
+        {"object_type": "vCenter", "object_key": "vc", "object_name": "vc", "path": None, "properties": {}},
+        {"object_type": "VirtualMachine", "object_key": "vm", "object_name": "vm", "path": "", "properties": {}},
+        {"object_type": "HostSystem", "object_key": "host", "object_name": "host",
+         "path": "root / existing-dc / host", "properties": {}},
+    ]
+    model = _home_sections(build_from_records(entries))
+    assert model["facts"]["datacenters"] == "existing-dc"
+    assert len(model["records"]) == 3

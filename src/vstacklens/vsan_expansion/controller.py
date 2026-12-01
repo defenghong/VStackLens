@@ -7,6 +7,7 @@ from uuid import uuid4
 
 from .checks import cluster_checks, host_checks
 from .model import Finding, Snapshot, digest, now
+from .read_status import ReadFailure, comparable_read_value, note_auxiliary_failures, require_read, unread_auxiliary
 from .planning import build_plan, future_steps, manual_steps, network_template, validate_plan
 from .planning.preparation import (RECOMMENDED, PARTIES, manual_fingerprint, automatic_state, checklist, missing_required, address_table)
 from .store import Repository
@@ -24,6 +25,7 @@ class Controller:
         self.confirmations: dict = {}
         self.manual_states: dict = {}
         self.needs_refresh = False
+        self.read_failure = ""
         self.drift: list[dict] = []
         self.record_id = uuid4().hex
         self.saved_path: Path | None = None
@@ -96,16 +98,23 @@ class Controller:
         self._execution_event_count = 0
         self._execution_step_signatures = {}
         self.needs_refresh = False
+        self.read_failure = ""
         self.drift = []
         self.evaluate()
         self._event("首次读取", {"origin": snapshot.origin, "snapshot": snapshot.to_dict(), "findings": [f.to_dict() for f in self.findings], "plan": self.plan})
 
     def evaluate(self) -> list[Finding]:
-        if not self.snapshot:
+        if not self.snapshot or self.read_failure:
             self.findings = []
             return []
+        try:
+            require_read(self.snapshot)
+        except ReadFailure as exc:
+            self.stop_on_read_failure(str(exc))
+            return []
         template = network_template(self.snapshot, self.plan.get("template_host", ""))
-        self.findings = [*cluster_checks(self.snapshot), *host_checks(self.snapshot, template), *validate_plan(self.snapshot, self.plan)]
+        findings = [*cluster_checks(self.snapshot), *host_checks(self.snapshot, template), *validate_plan(self.snapshot, self.plan)]
+        self.findings = note_auxiliary_failures(self.snapshot, findings)
         valid = {f.code: f.fingerprint for f in self.findings if f.grade == "confirm"}
         invalidated = [code for code, row in self.confirmations.items() if valid.get(code) != row.get("fingerprint")]
         for code in invalidated:
@@ -123,7 +132,19 @@ class Controller:
                 self.manual_states[task["id"]] = automatic
         return self.findings
 
+    def stop_on_read_failure(self, message):
+        self.read_failure = message
+        self.needs_refresh = True
+        self.findings = []
+        self.drift = []
+
     def recheck(self, snapshot: Snapshot, item_code: str | None = None) -> None:
+        try:
+            require_read(snapshot)
+        except ReadFailure as exc:
+            self.stop_on_read_failure(str(exc))
+            self._event("重新读取未完成", exc.to_error())
+            raise
         previous = self.snapshot
         if previous:
             for key, field in (("vc.about", "instance_uuid"), ("cluster.identity", "id")):
@@ -143,14 +164,18 @@ class Controller:
                 raise ValueError("新主机硬件身份发生变化，请新建方案")
         if previous:
             self.drift = []
+            unread = unread_auxiliary(previous, snapshot)
             for key in sorted(set(previous.reads) | set(snapshot.reads)):
-                old, new = previous.reads.get(key), snapshot.reads.get(key)
-                old_value = {"value": old.value, "status": old.status, "error": old.error} if old else None
-                new_value = {"value": new.value, "status": new.status, "error": new.error} if new else None
+                if not previous.known(key) or not snapshot.known(key):
+                    continue
+                old, new = previous.reads[key], snapshot.reads[key]
+                old_value = {"value": comparable_read_value(key, old.value, unread), "status": old.status, "error": old.error}
+                new_value = {"value": comparable_read_value(key, new.value, unread), "status": new.status, "error": new.error}
                 if old_value != new_value:
                     self.drift.append({"source": key, "changes": self._differences(old_value, new_value)})
         self.snapshot = snapshot
         self.needs_refresh = False
+        self.read_failure = ""
         self.evaluate()
         self._event("重新检查" + (f" {item_code}" if item_code else "全部"), {"snapshot": snapshot.to_dict(), "findings": [f.to_dict() for f in self.findings], "drift": self.drift})
 

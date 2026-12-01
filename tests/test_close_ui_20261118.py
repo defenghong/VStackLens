@@ -85,6 +85,8 @@ def _select_report(window, run_id):
 
 @pytest.mark.parametrize("entry", ["history_compare", "report_center"])
 def test_report_regeneration_runs_once_and_refreshes_both_views(report_window, monkeypatch, entry):
+    from PySide6.QtWidgets import QPushButton
+
     window, app, db, output, archive = report_window
     calls = []
     entered = threading.Event()
@@ -117,9 +119,16 @@ def test_report_regeneration_runs_once_and_refreshes_both_views(report_window, m
     window.go_to_module("report_center")
     _wait(app, lambda: window._report_scan_worker is None)
     _select_report(window, "old-a")
-    report_button = window._nov_regenerate_report_button
+    row = window.report_list.currentRow()
+    report_button = window.report_list.cellWidget(row, 4).findChild(QPushButton)
+    assert report_button.text() == "重新生成"
     assert report_button.isVisible() and report_button.isEnabled()
+    assert window._nov_report_scroll.isHidden()
+    window._v5_toggle_report_details()
+    assert window._nov_report_regeneration_notice.isVisible()
     assert "文件已不在原位置" in window._nov_report_regeneration_notice.text()
+    window._v5_toggle_report_details()
+    assert window._nov_report_scroll.isHidden()
     assert "replacement" not in {item.run_id for item in window._report_items}
     if entry == "report_center":
         _capture(window, app, "UF-03-报告中心.png")
@@ -129,7 +138,7 @@ def test_report_regeneration_runs_once_and_refreshes_both_views(report_window, m
     try:
         QTest.mouseClick(chosen, Qt.LeftButton)
         _wait(app, entered.is_set)
-        assert not history_button.isEnabled() and not report_button.isEnabled()
+        assert not history_button.isEnabled() and not window._nov_regenerate_report_button.isEnabled()
         QTest.mouseClick(chosen, Qt.LeftButton)
         assert len(calls) == 1
         assert calls[0][:2] == ("old-a", None) and calls[0][2] != gui_thread
@@ -145,9 +154,14 @@ def test_report_regeneration_runs_once_and_refreshes_both_views(report_window, m
     _wait(app, lambda: window._report_scan_worker is None)
     _select_report(window, "old-a")
     assert window._selected_report_item().report_path == new_report
-    assert window.open_selected_report_button.isEnabled()
-    window.open_selected_report_button.click()
+    opener = window.report_list.cellWidget(window.report_list.currentRow(), 4).findChild(QPushButton)
+    assert opener.isVisible() and opener.isEnabled() and opener.text() == "打开"
+    [open_html] = (action for action in opener.menu().actions() if action.text() == "打开 HTML")
+    open_html.trigger()
     assert opened == [new_report, new_report]
+    if window._nov_report_scroll.isHidden():
+        window._v5_toggle_report_details()
+    assert window._nov_report_regeneration_notice.isVisible()
     assert window._nov_report_regeneration_notice.text() == "已重新生成到 " + str(output)
     if entry == "report_center":
         _capture(window, app, "UF-03-生成成功.png")

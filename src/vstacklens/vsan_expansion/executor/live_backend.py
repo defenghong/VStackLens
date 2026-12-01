@@ -27,7 +27,9 @@ from .insurance import require_allowed, normalize_address
 from .operations import Operation, OperationError, WHITELIST, UNDO_WHITELIST, TASK_TIMEOUTS
 from .simulation import SimulatedEnvironment
 from .progress_checks import membership_state
-from .fingerprints import configuration_fingerprint
+from .fingerprints import comparison_states
+from .maintenance import MAINTENANCE_REQUIRED, require_maintenance, requires_maintenance
+from ..read_status import EXECUTION_EVIDENCE, READ_FAILED, RETRY_DELAY_SECONDS, ReadFailure, read_issue, require_read
 
 
 SDK_ALIAS = {
@@ -45,6 +47,10 @@ SDK_ALIAS = {
     "VsanVcClusterHealthSystem.VsanQueryVcClusterHealthSummary": "QueryClusterHealthSummary",
     "ComputeResource.Destroy_Task": "Destroy",
 }
+
+
+def _dns_name(values):
+    return {key: (values or {}).get(key) for key in ("hostname", "domain")}
 
 
 def _frozen(value):
@@ -236,12 +242,16 @@ class LiveBackend:
     def _read_network(self, snapshot, host):
         self.reader._si, self.reader._content = self.handles.get("si"), self.handles.get("content")
         self.reader._dvs_indexes(snapshot)
-        hints = query(host.configManager.networkSystem, "QueryNetworkHint")
-        snapshot.put("new.network", self.reader._network(host, hints), "真实定点 HostSystem.config.network + QueryNetworkHint")
+        require_read(snapshot)
+        hints = self._read_evidence("new.neighbors", lambda: query(host.configManager.networkSystem, "QueryNetworkHint"))
+        snapshot.put("new.network", self._read_evidence("new.network", lambda: self.reader._network(host, hints)),
+                     "真实定点 HostSystem.config.network + QueryNetworkHint")
 
     def _read_times(self, snapshot, host):
-        snapshot.put("new.time", plain(query(host.configManager.dateTimeSystem, "QueryDateTime")), "真实定点 QueryDateTime")
-        snapshot.put("vc.time", plain(query(self.handles["si"], "CurrentTime")), "真实定点 CurrentTime")
+        snapshot.put("new.time", self._read_evidence("new.time", lambda: plain(query(host.configManager.dateTimeSystem, "QueryDateTime"))),
+                     "真实定点 QueryDateTime")
+        snapshot.put("vc.time", self._read_evidence("vc.time", lambda: plain(query(self.handles["si"], "CurrentTime"))),
+                     "真实定点 CurrentTime")
 
     def _read_assigned_license(self, host):
         assigned = [] if self._detached else query(self.handles["license"], "QueryAssignedLicenses", entityId=identifier(host))
@@ -250,10 +260,7 @@ class LiveBackend:
 
     def _refresh_native(self, step):
         if step == 15:
-            fresh = LiveReader(self.credentials).read(self.plan["target"]["id"], self.plan["new_host"], self.new_password)
-            if "read.failed" in fresh.failures or fresh.get("new.connection", {}).get("connected") is not True:
-                raise OperationError("LiveAcceptanceReadFailed", "退出维护后验收读取失败，不能沿用扩容前容量或策略合规缓存")
-            return fresh
+            return self._read_full_environment(focused=True)
         host = self._native_host()
         if host is None:
             host = query(self.handles["content"].searchIndex, "FindByUuid", uuid=self.scope, vmSearch=False)
@@ -263,13 +270,14 @@ class LiveBackend:
             # only data; step 2 still verifies its certificate and plan identity.
             return self._snapshot
         s = self.read()
-        s.put("new.identity", identity(host), "真实定点 HostSystem identity")
-        s.put("new.runtime", runtime(host), "真实定点 HostSystem.runtime/config.lockdownMode/vm")
-        s.put("new.base", base(host), "真实定点 HostSystem.config.network/dateTimeInfo/service")
+        s.put("new.identity", self._read_evidence("new.identity", lambda: identity(host)), "真实定点 HostSystem identity")
+        s.put("new.runtime", self._read_evidence("new.runtime", lambda: runtime(host)), "真实定点 HostSystem.runtime/config.lockdownMode/vm")
+        s.put("new.base", self._read_evidence("new.base", lambda: base(host)), "真实定点 HostSystem.config.network/dateTimeInfo/service")
         self._read_network(s, host)
         self._read_times(s, host)
-        s.put("new.vsan", self.reader._host_vsan(host), "真实定点 QueryHostStatus")
-        s.put("new.disk_groups", groups(field(host.config, "vsanHostConfig.storageInfo.diskMapping", [])), "真实定点 vSAN diskMapping")
+        s.put("new.vsan", self._read_evidence("new.vsan", lambda: self.reader._host_vsan(host)), "真实定点 QueryHostStatus")
+        s.put("new.disk_groups", self._read_evidence("new.disk_groups", lambda: groups(field(host.config, "vsanHostConfig.storageInfo.diskMapping", []))),
+              "真实定点 vSAN diskMapping")
         parent = host.parent
         own = deepcopy(s.get("new.ownership", {}))
         cluster_parent = isinstance(parent, vim.ClusterComputeResource)
@@ -277,7 +285,7 @@ class LiveBackend:
         own.update(owner="none" if self._detached else "this", inventory_host_id="" if self._detached else identifier(host), cluster_id=identifier(parent) if cluster_parent else "",
                    location="target_cluster" if identifier(parent) == self.plan["target"]["id"] else "other_cluster" if cluster_parent and cluster_vm_count else "empty_cluster" if cluster_parent else "standalone", cluster_vm_count=cluster_vm_count,
                    fault_domain=field(host.config, "vsanHostConfig.faultDomainInfo.name", ""))
-        assigned_license = self._read_assigned_license(host)
+        assigned_license = self._read_evidence("new.esxi_license", lambda: self._read_assigned_license(host))
         if assigned_license is not None:
             own["esxi_license_id"] = assigned_license
         s.put("new.ownership", own, "真实定点 host.parent + QueryAssignedLicenses")
@@ -288,7 +296,10 @@ class LiveBackend:
                 if type(exc).__name__.lower() not in ("notsupported", "methodnotfound"):
                     raise
                 boot = None
-            s.put("new.disks", self.reader._disks(host, boot), "真实定点 QueryDisksForVsan/RetrieveDiskPartitionInfo/QueryBootDevices")
+            def disks():
+                return self.reader._disks(host, boot)
+
+            s.put("new.disks", self._read_evidence("new.disks", disks), "真实定点 QueryDisksForVsan/RetrieveDiskPartitionInfo/QueryBootDevices")
         if step >= 11:
             settings = deepcopy(s.get("cluster.settings", {}))
             settings["fault_domains"] = self._fresh_fault_domains()
@@ -308,13 +319,53 @@ class LiveBackend:
                 s.put("cluster." + key, row, "健康重测应答不确定后的只读缓存核实")
         return s
 
-    def refresh_before_step(self, number):
-        self._connect()
-        self._last_refreshed = number
+    def _read_evidence(self, key, callback):
+        """Retry just the indicated read, independently of SDK writes."""
         try:
-            fresh = self._refresh_hook(number, self.read()) if self._refresh_hook else self._refresh_native(number)
+            return callback()
+        except Exception:
+            self.sleep(RETRY_DELAY_SECONDS)
+        try:
+            return callback()
+        except Exception as exc:
+            reason = clean(f"{type(exc).__name__}: {exc}", self._secrets)
+            raise ReadFailure([read_issue(self._snapshot, key, reason)]) from None
+
+    def _read_with_hook(self, number, *, full_read=False):
+        previous = self._snapshot
+
+        def fetch():
+            fresh = self._refresh_hook(number, self.read())
             if not isinstance(fresh, Snapshot):
                 raise ValueError("真实定点刷新未返回 Snapshot")
+            require_read(fresh, EXECUTION_EVIDENCE, focused=not full_read, previous=previous)
+            return fresh
+
+        try:
+            return fetch()
+        except (ReadFailure, OSError):
+            self.sleep(RETRY_DELAY_SECONDS)
+            try:
+                return fetch()
+            except OSError as exc:
+                reason = clean(f"{type(exc).__name__}: {exc}", self._secrets)
+                raise ReadFailure([read_issue(self._snapshot, "new.connection", reason)]) from None
+
+    def _read_full_environment(self, *, focused=False):
+        reader = LiveReader(self.credentials, timeout=getattr(self.reader, "timeout", 15), sleep=self.sleep)
+        fresh = reader.read(self.plan["target"]["id"], self.plan["new_host"], self.new_password)
+        require_read(fresh, EXECUTION_EVIDENCE, focused=focused)
+        return fresh
+
+    def refresh_before_step(self, number, *, full_read=False):
+        self._connect()
+        self._last_refreshed = number
+        previous = self._snapshot
+        try:
+            fresh = self._read_with_hook(number, full_read=full_read) if self._refresh_hook else self._refresh_native(number)
+            if not isinstance(fresh, Snapshot):
+                raise ValueError("真实定点刷新未返回 Snapshot")
+            require_read(fresh, EXECUTION_EVIDENCE, focused=not full_read, previous=previous)
             if fresh.get("new.identity", {}).get("uuid") != self.scope or fresh.get("vc.about", {}).get("instance_uuid") != self.initial.get("vc.about", {}).get("instance_uuid") or fresh.get("cluster.identity", {}).get("id") != self.plan["target"]["id"]:
                 raise OperationError("LiveReadbackIdentityMismatch", "读回身份与核准方案不一致")
             self._snapshot = fresh
@@ -325,6 +376,8 @@ class LiveBackend:
                     self.health_retest_verified = True
             require_allowed(fresh, self.registry)
             return self.read()
+        except ReadFailure:
+            raise
         except Exception as exc:
             raise self._error(exc)
 
@@ -343,13 +396,14 @@ class LiveBackend:
         cluster_id = identifier(parent) if isinstance(parent, vim.ClusterComputeResource) else ""
         if cluster_id != (owner.get("cluster_id") or "") or identifier(host) != owner.get("inventory_host_id"):
             raise OperationError("LiveReadbackIdentityMismatch", "局部读回时发现新主机归属变化")
-        snapshot.put("new.runtime", runtime(host), "真实定点新主机运行状态")
+        snapshot.put("new.runtime", self._read_evidence("new.runtime", lambda: runtime(host)), "真实定点新主机运行状态")
         if op.step in (4, 5):
-            snapshot.put("new.base", base(host), "真实定点 DNS／NTP／服务读回")
+            snapshot.put("new.base", self._read_evidence("new.base", lambda: base(host)), "真实定点 DNS／NTP／服务读回")
             if op.step == 5:
                 self._read_times(snapshot, host)
         elif op.step == 6:
-            snapshot.put("new.ownership", {**owner, "esxi_license_id": self._read_assigned_license(host)},
+            assignment = self._read_evidence("new.esxi_license", lambda: self._read_assigned_license(host))
+            snapshot.put("new.ownership", {**owner, "esxi_license_id": assignment},
                          "真实定点许可分配读回")
         elif op.step in (7, 8):
             self._read_network(snapshot, host)
@@ -597,6 +651,12 @@ class LiveBackend:
             raise OperationError("LivePermissionDenied: no SDK builder", "没有批准的真实调用构造器")
         return native, SDK_ALIAS.get(name, name.rsplit(".", 1)[-1]), kwargs
 
+    def _check_write_maintenance(self, op):
+        if requires_maintenance(op.step, op.direction):
+            host = self._native_host()
+            in_maintenance = self._read_evidence("new.runtime", lambda: host.runtime.inMaintenanceMode)
+            require_maintenance(in_maintenance)
+
     def _gate(self, op, native, alias, kwargs):
         require_allowed(self._snapshot, self.registry)
         self._check_server_identity()
@@ -618,6 +678,7 @@ class LiveBackend:
             actual = {p.pnicDevice for p in field(members[0], "backing.pnicSpec", [])}
             if actual & forbidden or direction == "execute" and actual != selected:
                 raise OperationError("LivePermissionDenied: management or unplanned vDS uplinks", "vDS 上联包含管理网卡或不是方案指定范围")
+        self._check_write_maintenance(op)
         return True
 
     def _invoke(self, op, native, alias, kwargs):
@@ -628,6 +689,14 @@ class LiveBackend:
             self.health_retests = 1
             self._health_requested_at = requested_at
             self.event_callback({"stage": "health_retest_reserved", "step": 13, "requested_at": self._health_requested_at})
+            try:
+                # Saving the reservation can take time. Check again just
+                # before dispatching this one-time write.
+                self._check_write_maintenance(op)
+            except (OperationError, ReadFailure):
+                self.health_retests = 0
+                self._health_requested_at = None
+                raise
         return getattr(native, alias)(**kwargs)
 
     def _timeout(self, op):
@@ -714,6 +783,41 @@ class LiveBackend:
             return s.get("new.ownership", {}).get("owner") == "none"
         return False
 
+    def _undo_hostname_evidence(self, expected, before, current):
+        prior = _dns_name(before.get("new.base", {})) if before is not None else None
+        vcenter = _dns_name(current.get("new.base", {})) if current is not None else None
+        direct, reason = None, ""
+        try:
+            direct = _dns_name(self.reader.read_actual_hostname(self.plan["new_host"], self.new_password, self.scope))
+            if not direct["hostname"] or not isinstance(direct["domain"], str):
+                raise ValueError("直连未取得完整主机名和域名")
+        except Exception as exc:
+            direct = None
+            reason = clean(f"{type(exc).__name__}: {exc}", self._secrets)
+        expected = _dns_name(expected)
+        if any(value is not None and value["hostname"] and isinstance(value["domain"], str) and value != expected
+               for value in (direct, vcenter)):
+            status = "不一致"
+        elif direct == expected and vcenter == expected and direct["hostname"]:
+            status = "已恢复"
+        else:
+            status = "未能核实"
+        return clean({"status": status, "expected": expected, "vcenter_before": prior, "vcenter_after": vcenter,
+                      "vcenter_source": "vCenter HostSystem.config.network.dnsConfig",
+                      "direct": direct, "direct_source": "ESXi 直连 esxcli system hostname get",
+                      "direct_error": reason, "hostd_refresh": "未执行",
+                      "vcenter_changes": _leaf_differences(vcenter, prior, "new.base") if prior and vcenter else []},
+                     self._secrets)
+
+    @staticmethod
+    def _require_undo_hostname(evidence):
+        if evidence["status"] == "已恢复":
+            return
+        raw = "LiveUndoHostnameMismatch" if evidence["status"] == "不一致" else "LiveUndoHostnameUnverified"
+        error = OperationError(raw, f"撤销主机名{evidence['status']}。请在 ESXi 核对实际名称，必要时按现场流程刷新，再读回并续撤。")
+        error.hostname_verification = evidence
+        raise error
+
     def apply(self, op):
         kind = op.target.get("type", "")
         display = self._snapshot.get("new.identity", {}).get("name")
@@ -729,11 +833,15 @@ class LiveBackend:
         self.event_callback({"stage": "before_call", "entry": clean(deepcopy(entry), self._secrets)})
         start = self.clock()
         before = self.read()
+        verify_hostname = (op.direction == "undo" and op.method == "HostNetworkSystem.UpdateDnsConfig"
+                           and _dns_name(before.get("new.base")) != _dns_name(op.parameters["base"]))
         try:
             self.refresh_before_step(op.step)
-            if self._scoped_readback and configuration_fingerprint(before) != configuration_fingerprint(self._snapshot):
-                self._snapshot = before
-                raise OperationError("LiveReadbackStateChanged", "下一次完整读回发现其他现状变化，本子步骤未发写。请继续重新核对。")
+            if self._scoped_readback:
+                expected, current = comparison_states(before, self._snapshot)
+                if expected != current:
+                    self._snapshot = before
+                    raise OperationError("LiveReadbackStateChanged", "下一次完整读回发现其他现状变化，本子步骤未发写。请继续重新核对。")
             self._scoped_readback = False
             existing = next((p for p in self.pending_tasks if p["status"] == "running" and p["operation"] == clean(asdict(op), self._secrets)), None)
             if existing:
@@ -743,6 +851,9 @@ class LiveBackend:
                         raise OperationError("LiveTaskStillRunning", "原任务仍在运行或读回未核实，禁止重复发写", existing["task_id"])
                 self.refresh_before_step(op.step)
                 if self._matched(op):
+                    if verify_hostname:
+                        entry["hostname_verification"] = self._undo_hostname_evidence(op.parameters["base"], before, self._snapshot)
+                        self._require_undo_hostname(entry["hostname_verification"])
                     existing["status"] = "completed"
                     entry.update(status="completed", reused_pending_task=True, task_id=existing["task_id"])
                     return {"status": "completed", "task": existing["task_id"], "readback_attempts": 1, "reused_pending_task": True}
@@ -768,29 +879,47 @@ class LiveBackend:
             attempts = 0
             while True:
                 attempts += 1
-                scoped = self._readback_operation(op)
-                if self._matched(op):
+                try:
+                    scoped = self._readback_operation(op)
+                except (ReadFailure, OperationError) as exc:
+                    if verify_hostname:
+                        evidence = self._undo_hostname_evidence(op.parameters["base"], before, None)
+                        evidence["vcenter_error"] = clean(str(exc), self._secrets)
+                        entry["hostname_verification"] = evidence
+                        if isinstance(exc, OperationError):
+                            exc.hostname_verification = evidence
+                    raise
+                matched = self._matched(op)
+                expired = self.clock() >= deadline
+                if verify_hostname and (matched or expired):
+                    entry["hostname_verification"] = self._undo_hostname_evidence(op.parameters["base"], before, self._snapshot)
+                    self._require_undo_hostname(entry["hostname_verification"])
+                if matched:
                     self._scoped_readback = scoped
                     break
-                if self.clock() >= deadline:
+                if expired:
                     raise OperationError("LiveReadbackMismatch", "真实读回与方案不一致，传播等待约 30 秒后仍未核实；保留现场", entry.get("task_id", "同步调用"))
                 self.sleep(min(self.poll_interval, max(0, deadline - self.clock())))
                 self.event_callback({"stage": "readback_wait", "attempt": attempts, "step": op.step, "substep": op.substep})
             entry.update(status="completed", completed_at=now(), readback_attempts=attempts, timeout_readback_success=timed_out, readback={"matched": True})
             self._remember_created(op, before)
             return {"status": "completed", "task": entry.get("task_id", "同步调用"), "readback_attempts": attempts, "timeout_readback_success": timed_out}
+        except ReadFailure as exc:
+            entry.update(status="failed", error=READ_FAILED, explanation=str(exc), completed_at=now())
+            raise
         except Exception as exc:
             error = self._error(exc)
-            if not self._session_broken and error.raw != "LiveReadbackStateChanged":
+            if not self._session_broken and error.raw != "LiveReadbackStateChanged" and not getattr(error, "hostname_verification", None):
                 try:
                     self.refresh_before_step(op.step)
                 except Exception:
                     pass
-            entry.update(status="rejected" if "PermissionDenied" in error.raw else "failed", error=error.raw, explanation=error.explanation, completed_at=now())
+            rejected = "PermissionDenied" in error.raw or error.raw == MAINTENANCE_REQUIRED
+            entry.update(status="rejected" if rejected else "failed", error=error.raw, explanation=error.explanation, completed_at=now())
             raise error
         finally:
             entry["elapsed_seconds"] = round(self.clock() - start, 3)
-            entry["changes"] = clean(SimulatedEnvironment.diff(before, self._snapshot), self._secrets)
+            entry["changes"] = [] if entry.get("error") == MAINTENANCE_REQUIRED else clean(SimulatedEnvironment.diff(before, self._snapshot), self._secrets)
 
     def _remember_created(self, op, before):
         if getattr(op, "direction", "execute") != "execute":
@@ -813,12 +942,10 @@ class LiveBackend:
     def refresh_reconfirmation(self, step):
         """Recheck all current risks, including health/HA not in point reads."""
         if self._refresh_hook:
-            return self.refresh_before_step(step)
-        self._connect()
+            return self.refresh_before_step(step, full_read=True)
+        require_allowed(self._snapshot, self.registry)
         self._last_refreshed = step
-        fresh = LiveReader(self.credentials).read(self.plan["target"]["id"], self.plan["new_host"], self.new_password)
-        if any(key in fresh.failures for key in ("read.failed", "read.cancelled")) or fresh.get("new.connection", {}).get("connected") is not True:
-            raise OperationError("LiveReconfirmationReadFailed", "重新核查全量读取失败，保留现场；请恢复读取后再次核查")
+        fresh = self._read_full_environment()
         if fresh.get("vc.about", {}).get("instance_uuid") != self.initial.get("vc.about", {}).get("instance_uuid") or fresh.get("new.identity", {}).get("uuid") != self.scope or fresh.get("cluster.identity", {}).get("id") != self.plan["target"]["id"]:
             raise OperationError("LiveReconfirmationIdentityMismatch", "重新核查的目标身份变化，禁止继续")
         require_allowed(fresh, self.registry)
@@ -827,13 +954,10 @@ class LiveBackend:
 
     def enter_final_checks(self):
         if self._refresh_hook:
-            self.refresh_before_step(10)
+            self.refresh_before_step(10, full_read=True)
         else:
             # Full precheck is intentionally only performed at the final gate.
-            fresh_reader = LiveReader(self.credentials)
-            fresh = fresh_reader.read(self.plan["target"]["id"], self.plan["new_host"], self.new_password)
-            if "read.failed" in fresh.failures or "read.cancelled" in fresh.failures or fresh.get("new.connection", {}).get("connected") is not True:
-                raise OperationError("LiveFinalReadFailed: " + ", ".join(fresh.failures), "最终检查存在读取失败，不能以旧缓存继续")
+            fresh = self._read_full_environment()
             if fresh.get("vc.about", {}).get("instance_uuid") != self.initial.get("vc.about", {}).get("instance_uuid") or fresh.get("new.identity", {}).get("uuid") != self.scope or fresh.get("cluster.identity", {}).get("id") != self.plan["target"]["id"]:
                 raise OperationError("LiveFinalIdentityMismatch", "最终全量读取的身份与已核准执行目标不一致，未发送网络探测")
             require_allowed(fresh, self.registry)
@@ -904,7 +1028,12 @@ class LiveBackend:
             observed, expected = (observed or {}).get("maintenance"), (expected or {}).get("maintenance")
             restored = (restored or {}).get("maintenance")
         if observed == restored:
-            return {"undo_method": "真实读回确认该步已撤销，未重复写", "changes": [], "already_restored": True}
+            result = {"undo_method": "真实读回确认该步已撤销，未重复写", "changes": [], "already_restored": True}
+            if step == 4 and _dns_name(restored) != _dns_name(expected):
+                evidence = self._undo_hostname_evidence(restored, None, self._snapshot)
+                self._require_undo_hostname(evidence)
+                result["hostname_verification"] = evidence
+            return result
         if observed != expected:
             error = OperationError("LiveUndoConflict: " + path, "当前配置与记录改后值不一致，可能已被人工修改；请逐项核对，不会强制撤销")
             error.differences = clean(_leaf_differences(observed, expected, path), self._secrets)

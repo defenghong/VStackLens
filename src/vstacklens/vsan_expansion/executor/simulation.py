@@ -5,13 +5,25 @@ from copy import deepcopy
 from dataclasses import asdict
 
 from ..model import Snapshot, clean, digest, now
+from ..read_status import comparable_read_value
 from .fingerprints import ordered_network
+from .maintenance import MAINTENANCE_REQUIRED, require_maintenance, requires_maintenance
 from .operations import Operation, OperationError, WHITELIST
 
 
 def state_fingerprint(snapshot: Snapshot) -> str:
-    return digest({k: {"value": ordered_network(v.value) if k.endswith(".network") else v.value,
-                       "status": v.status, "error": v.error} for k, v in snapshot.reads.items()})
+    return digest(simulation_state(snapshot))
+
+
+def simulation_state(snapshot: Snapshot, unread=frozenset()) -> dict:
+    result = {}
+    for key, row in snapshot.reads.items():
+        if key in unread:
+            continue
+        value = comparable_read_value(key, row.value, unread)
+        result[key] = {"value": ordered_network(value) if key.endswith(".network") else value,
+                       "status": row.status, "error": row.error}
+    return result
 
 
 class SimulatedEnvironment:
@@ -25,7 +37,7 @@ class SimulatedEnvironment:
         if not self.scope:
             raise ValueError("模拟环境缺少新主机身份")
         self.fault = fault or ""
-        if self.fault not in ("", "network-failure", "diskgroup-failure", "readback-mismatch", "timeout-added", "host-disconnected", "mtu", "final-confirm", "disk-changed", "health-red") and not self.fault.startswith("step:"):
+        if self.fault not in ("", "network-failure", "diskgroup-failure", "readback-mismatch", "timeout-added", "host-disconnected", "mtu", "final-confirm", "disk-changed", "health-red", "maintenance-lost-step8") and not self.fault.startswith("step:"):
             raise ValueError("未知模拟故障：" + self.fault)
         self.faults_fired: set[str] = set()
         self.log: list[dict] = []
@@ -39,6 +51,8 @@ class SimulatedEnvironment:
         sources = {c["source"] for entry in self.log if entry["step"] == step for c in entry.get("changes", []) if c["source"].startswith("new.")}
         if sources and all(self.snapshot.get(key) == before.get(key) for key in sources):
             return {"undo_method": "模拟读回已撤销，无重复写", "changes": [], "already_restored": True}
+        if requires_maintenance(step, "undo"):
+            require_maintenance(self.snapshot.get("new.runtime", {}).get("maintenance"))
         return self.restore_simulation(before, step, operator, after=after)
 
     def enter_final_checks(self):
@@ -144,11 +158,18 @@ class SimulatedEnvironment:
             raise OperationError("SimulatedPermissionDenied: health retest limited to once", "仅第 13 步允许一次模拟健康复测")
 
     def apply(self, op: Operation) -> dict:
+        if (self.fault == "maintenance-lost-step8" and op.step == 8 and self.fault not in self.faults_fired
+                and any(entry["step"] == 8 and entry["status"] == "completed" for entry in self.log)):
+            self.faults_fired.add(self.fault)
+            self.snapshot.get("new.runtime")["maintenance"] = False
+            self.external_events.append({"at": now(), "step": 8, "event": "模拟人工在两次写调用之间退出维护模式"})
         before = self.read()
         entry = {"at": now(), **asdict(op), "status": "running", "task": f"sim-{len(self.log) + 1}"}
         self.log.append(entry)
         try:
             self._guard(op)
+            if requires_maintenance(op.step, op.direction):
+                require_maintenance(self.snapshot.get("new.runtime", {}).get("maintenance"))
             if self.fault.startswith("step:") and self.fault not in self.faults_fired:
                 parts = self.fault.split(":", 2)
                 if len(parts) >= 2 and parts[1] == str(op.step) and (len(parts) < 3 or op.substep.startswith(parts[2])):
@@ -176,7 +197,8 @@ class SimulatedEnvironment:
             entry.update(status="completed", completed_at=now())
             return {"task": entry["task"], "status": "completed"}
         except OperationError as exc:
-            entry.update(status="rejected" if "PermissionDenied" in exc.raw else "failed", error=exc.raw, explanation=exc.explanation, completed_at=now())
+            rejected = "PermissionDenied" in exc.raw or exc.raw == MAINTENANCE_REQUIRED
+            entry.update(status="rejected" if rejected else "failed", error=exc.raw, explanation=exc.explanation, completed_at=now())
             raise
         finally:
             entry["changes"] = self.diff(before, self.snapshot)

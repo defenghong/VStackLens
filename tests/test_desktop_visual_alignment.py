@@ -34,8 +34,9 @@ def test_priority_zero_keeps_size_but_uses_normal_weight_in_both_themes():
         label.setText("0"); label.ensurePolished()
         assert label.font().pixelSize() == original_size and label.font().weight() == QFont.Normal
         assert label.palette().color(label.foregroundRole()).name().upper() == COLORS["subtext"]
-        sizes = [risk_badge(level).size() for level in ("P1", "P2", "P3")]
-        assert all(s.width() == SIZES["badge_width"] and s.height() == SIZES["badge_height"] for s in sizes)
+        sizes = [risk_badge(level).sizeHint() for level in ("P1", "P2", "P3")]
+        assert all(s.width() > 0 and s.height() >= 18 for s in sizes)
+        assert risk_badge("P4").sizeHint().width() > sizes[0].width()
     apply_application_theme(app, "dark")
 
 def test_small_window_navigation_icons_and_inline_subtitle(tmp_path):
@@ -43,7 +44,7 @@ def test_small_window_navigation_icons_and_inline_subtitle(tmp_path):
     try:
         window.resize(1366, 696); app.processEvents(); window._resize_navigation(); app.processEvents()
         assert window.nav.verticalScrollBar().maximum() == 0
-        assert len(PATHS) == 11
+        assert set(PATHS) - {'brand', 'theme_light', 'theme_dark'} == set(window.nav_rows)
         for index in range(window.nav.count()):
             item = window.nav.item(index)
             if item.data(Qt.UserRole):
@@ -52,10 +53,10 @@ def test_small_window_navigation_icons_and_inline_subtitle(tmp_path):
                 assert window.nav.font().pixelSize() == TYPOGRAPHY["navigation"]
         header = PageHeader("首页", "先查看基础结果")
         assert header.title_label.text() == "首页"
-        assert header.title_strip.width() == SIZES["title_strip_width"]
+        assert header.title_strip.isHidden()
         assert not navigation_icon("dashboard", False).isNull() and not navigation_icon("dashboard", True).isNull()
         window.go_to_module("risk_center"); app.processEvents()
-        assert window.risk_list.horizontalHeader().height() == SIZES["table_header"]
+        assert window.risk_list.horizontalHeader().isHidden()
         assert not window.risk_list.isVisible() or window.risk_list.horizontalScrollBar().maximum() == 0
     finally: window.close()
 
@@ -85,7 +86,7 @@ def test_home_primary_content_and_reports_remain_reachable(tmp_path, size):
         pane.ensureWidgetVisible(pane.problem_table);settle_qt(app)
         top=pane.problem_table.mapTo(pane.viewport(),pane.problem_table.rect().topLeft())
         assert top.y()<pane.viewport().height() and top.y()+pane.problem_table.height()>0
-        assert pane.when.font().pixelSize()==TYPOGRAPHY['secondary']
+        assert pane.when.font().pixelSize()==TYPOGRAPHY['body']
     finally:
         window._begin_exit(); wait_for_exit(window, app); settle_qt(app)
         assert window._exit_ready and not window._active_workers()

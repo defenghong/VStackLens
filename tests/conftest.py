@@ -1,12 +1,54 @@
 """Keep Qt's native application alive and release each test's native windows."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 import gc
-import os
 import ipaddress
+import logging
+import os
+from pathlib import Path
 import socket
+from tempfile import TemporaryDirectory
 
 import pytest
+
+
+@contextmanager
+def _application_profile(parent, *, log_root=None):
+    with TemporaryDirectory(prefix="profile-", dir=parent) as directory:
+        root = Path(directory)
+        local, roaming = root / "local", root / "roaming"
+        local.mkdir()
+        roaming.mkdir()
+        with pytest.MonkeyPatch.context() as environment:
+            environment.setenv("LOCALAPPDATA", str(local))
+            environment.setenv("APPDATA", str(roaming))
+            environment.setenv("XDG_DATA_HOME", str(local))
+            yield
+        # RotatingFileHandler keeps Windows log files open after a test.
+        logger = logging.getLogger("vstacklens")
+        log_roots = (root,) if log_root is None else (root, log_root)
+        for handler in logger.handlers[:]:
+            if isinstance(handler, logging.FileHandler) and any(
+                Path(handler.baseFilename).is_relative_to(log_dir) for log_dir in log_roots
+            ):
+                logger.removeHandler(handler)
+                handler.close()
+
+
+@pytest.fixture(scope="session", autouse=True)
+def session_app_data(tmp_path_factory):
+    """Protect session fixtures, including the shared Qt application."""
+    with _application_profile(tmp_path_factory.getbasetemp()):
+        yield
+
+
+@pytest.fixture(autouse=True)
+def isolated_app_data(tmp_path, tmp_path_factory):
+    """Give each test a disposable application profile."""
+    # Some tests expect their own tmp_path to remain completely empty.
+    with _application_profile(tmp_path_factory.getbasetemp(), log_root=tmp_path):
+        yield
 
 
 @pytest.fixture(autouse=True)
@@ -45,7 +87,7 @@ def offline_network_only(monkeypatch):
 
 
 @pytest.fixture(scope="session", autouse=True)
-def qt_application_lifetime():
+def qt_application_lifetime(session_app_data):
     try:
         from PySide6.QtWidgets import QApplication
     except ImportError:
@@ -60,7 +102,7 @@ def qt_application_lifetime():
 
 
 @pytest.fixture(autouse=True)
-def release_test_windows(qt_application_lifetime, monkeypatch):
+def release_test_windows(qt_application_lifetime, isolated_app_data, monkeypatch):
     app = qt_application_lifetime
     if app is None:
         yield

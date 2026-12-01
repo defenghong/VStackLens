@@ -1,0 +1,1004 @@
+{
+  "schema_version": "bp-1",
+  "meta": {
+    "run_id": "offline-bp-sample",
+    "report_name": "测试客户虚拟化巡检-测试环境（最佳实践）",
+    "environment_name": "测试环境",
+    "customer_name": "测试客户",
+    "vcenter": "192.0.2.10",
+    "vcenter_version": "8.0 U3",
+    "collected_at": "2026-11-30T02:00:00Z",
+    "tool_version": "开发验证版",
+    "rulepack_version": "1.0",
+    "rule_count": 9
+  },
+  "inventory_overview": {
+    "vcenters": 1,
+    "clusters": 2,
+    "hosts": 4,
+    "vms": 33,
+    "datastores": 2,
+    "vsan_clusters": 0
+  },
+  "summary": {
+    "checked": 8,
+    "passed": 3,
+    "failed": 3,
+    "not_applicable": 1,
+    "unavailable": 1,
+    "by_level": {
+      "P1": 1,
+      "P2": 1,
+      "P3": 1
+    },
+    "by_category": {
+      "network": {
+        "passed": 1,
+        "failed": 1,
+        "unavailable": 0,
+        "checked": 2
+      },
+      "host": {
+        "passed": 0,
+        "failed": 0,
+        "unavailable": 1,
+        "checked": 1
+      },
+      "cluster": {
+        "passed": 1,
+        "failed": 0,
+        "unavailable": 0,
+        "checked": 1
+      },
+      "storage": {
+        "passed": 0,
+        "failed": 1,
+        "unavailable": 0,
+        "checked": 1
+      },
+      "vm": {
+        "passed": 0,
+        "failed": 1,
+        "unavailable": 0,
+        "checked": 1
+      },
+      "vcenter": {
+        "passed": 1,
+        "failed": 0,
+        "unavailable": 0,
+        "checked": 1
+      },
+      "vsan": {
+        "passed": 0,
+        "failed": 0,
+        "unavailable": 0,
+        "checked": 1
+      },
+      "hardening": {
+        "checked": 1,
+        "passed": 0,
+        "failed": 1,
+        "unavailable": 0
+      }
+    }
+  },
+  "categories": [
+    {
+      "key": "network",
+      "name_zh": "网络",
+      "items": [
+        {
+          "rule_id": "VSL-BP-001",
+          "title_zh": "管理端口组上联冗余不足",
+          "check_zh": "核对本次采集的配置与运行状态",
+          "expected_zh": "配置应满足该用途的冗余与一致性要求",
+          "status": "failed",
+          "level": "P2",
+          "failed_count": 1,
+          "checked_count": 1,
+          "objects": [
+            {
+              "object_type": "HostSystem",
+              "object_name": "192.0.2.21",
+              "object_path": "测试环境/集群甲",
+              "status": "failed",
+              "observed": "活动 vmnic0，备用为空",
+              "detail_zh": "管理端口组仅有一个有效上联。"
+            }
+          ],
+          "impact_zh": "单上联故障可能中断该端口组承载的流量。",
+          "advice_zh": "补齐备用上联，并核对交换机配置。",
+          "steps_zh": [
+            "在管理界面核对所列对象的配置。",
+            "按环境设计调整配置后重新巡检。"
+          ],
+          "references": [
+            {
+              "title": "vSphere Networking 网络最佳实践",
+              "url": "https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/vsphere/8-0/vsphere-networking-8-0.html"
+            }
+          ]
+        },
+        {
+          "rule_id": "VSL-BP-013",
+          "title_zh": "VMkernel MTU 不大于交换机 MTU",
+          "check_zh": "核对本次采集的配置与运行状态",
+          "expected_zh": "配置应满足该用途的冗余与一致性要求",
+          "status": "passed",
+          "level": null,
+          "failed_count": 0,
+          "checked_count": 1,
+          "objects": [],
+          "impact_zh": "配置需要结合所列对象的用途复核。",
+          "advice_zh": "按明细核对配置，安排适当窗口处理。",
+          "steps_zh": [
+            "在管理界面核对所列对象的配置。",
+            "按环境设计调整配置后重新巡检。"
+          ],
+          "references": [
+            {
+              "title": "vSphere Networking 网络最佳实践",
+              "url": "https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/vsphere/8-0/vsphere-networking-8-0.html"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "key": "host",
+      "name_zh": "主机",
+      "items": [
+        {
+          "rule_id": "VSL-BP-101",
+          "title_zh": "NTP 未运行",
+          "check_zh": "核对本次采集的配置与运行状态",
+          "expected_zh": "配置应满足该用途的冗余与一致性要求",
+          "status": "unavailable",
+          "level": null,
+          "failed_count": 0,
+          "checked_count": 1,
+          "objects": [
+            {
+              "object_type": "HostSystem",
+              "object_name": "192.0.2.22",
+              "object_path": null,
+              "status": "unavailable",
+              "observed": null,
+              "detail_zh": "读取 NTP 服务被拒绝，请补充读取权限。"
+            }
+          ],
+          "impact_zh": "配置需要结合所列对象的用途复核。",
+          "advice_zh": "按明细核对配置，安排适当窗口处理。",
+          "steps_zh": [
+            "在管理界面核对所列对象的配置。",
+            "按环境设计调整配置后重新巡检。"
+          ],
+          "references": [
+            {
+              "title": "vSphere Networking 网络最佳实践",
+              "url": "https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/vsphere/8-0/vsphere-networking-8-0.html"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "key": "cluster",
+      "name_zh": "集群",
+      "items": [
+        {
+          "rule_id": "VSL-BP-201",
+          "title_zh": "集群 HA 配置",
+          "check_zh": "核对本次采集的配置与运行状态",
+          "expected_zh": "配置应满足该用途的冗余与一致性要求",
+          "status": "passed",
+          "level": null,
+          "failed_count": 0,
+          "checked_count": 1,
+          "objects": [],
+          "impact_zh": "配置需要结合所列对象的用途复核。",
+          "advice_zh": "按明细核对配置，安排适当窗口处理。",
+          "steps_zh": [
+            "在管理界面核对所列对象的配置。",
+            "按环境设计调整配置后重新巡检。"
+          ],
+          "references": [
+            {
+              "title": "vSphere Networking 网络最佳实践",
+              "url": "https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/vsphere/8-0/vsphere-networking-8-0.html"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "key": "storage",
+      "name_zh": "存储",
+      "items": [
+        {
+          "rule_id": "VSL-BP-306",
+          "title_zh": "数据存储不可访问",
+          "check_zh": "核对本次采集的配置与运行状态",
+          "expected_zh": "配置应满足该用途的冗余与一致性要求",
+          "status": "failed",
+          "level": "P1",
+          "failed_count": 1,
+          "checked_count": 1,
+          "objects": [
+            {
+              "object_type": "Datastore",
+              "object_name": "业务存储甲",
+              "object_path": "集群甲",
+              "status": "failed",
+              "observed": false,
+              "detail_zh": "采集到可访问状态为否。"
+            }
+          ],
+          "impact_zh": "配置需要结合所列对象的用途复核。",
+          "advice_zh": "按明细核对配置，安排适当窗口处理。",
+          "steps_zh": [
+            "在管理界面核对所列对象的配置。",
+            "按环境设计调整配置后重新巡检。"
+          ],
+          "references": [
+            {
+              "title": "vSphere Networking 网络最佳实践",
+              "url": "https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/vsphere/8-0/vsphere-networking-8-0.html"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "key": "vm",
+      "name_zh": "虚拟机",
+      "items": [
+        {
+          "rule_id": "VSL-BP-406",
+          "title_zh": "虚拟机 CPU 存在资源限制",
+          "check_zh": "核对本次采集的配置与运行状态",
+          "expected_zh": "配置应满足该用途的冗余与一致性要求",
+          "status": "failed",
+          "level": "P3",
+          "failed_count": 33,
+          "checked_count": 33,
+          "objects": [
+            {
+              "object_type": "VirtualMachine",
+              "object_name": "业务虚拟机-01",
+              "object_path": "测试环境/业务集群/主机-2",
+              "status": "failed",
+              "observed": {
+                "cpu_limit_mhz": 2000
+              },
+              "detail_zh": "CPU 上限为 2000 MHz，请核对是否仍有业务限速需求。"
+            },
+            {
+              "object_type": "VirtualMachine",
+              "object_name": "业务虚拟机-02",
+              "object_path": "测试环境/业务集群/主机-3",
+              "status": "failed",
+              "observed": {
+                "cpu_limit_mhz": 2000
+              },
+              "detail_zh": "CPU 上限为 2000 MHz，请核对是否仍有业务限速需求。"
+            },
+            {
+              "object_type": "VirtualMachine",
+              "object_name": "业务虚拟机-03",
+              "object_path": "测试环境/业务集群/主机-4",
+              "status": "failed",
+              "observed": {
+                "cpu_limit_mhz": 2000
+              },
+              "detail_zh": "CPU 上限为 2000 MHz，请核对是否仍有业务限速需求。"
+            },
+            {
+              "object_type": "VirtualMachine",
+              "object_name": "业务虚拟机-04",
+              "object_path": "测试环境/业务集群/主机-1",
+              "status": "failed",
+              "observed": {
+                "cpu_limit_mhz": 2000
+              },
+              "detail_zh": "CPU 上限为 2000 MHz，请核对是否仍有业务限速需求。"
+            },
+            {
+              "object_type": "VirtualMachine",
+              "object_name": "业务虚拟机-05",
+              "object_path": "测试环境/业务集群/主机-2",
+              "status": "failed",
+              "observed": {
+                "cpu_limit_mhz": 2000
+              },
+              "detail_zh": "CPU 上限为 2000 MHz，请核对是否仍有业务限速需求。"
+            },
+            {
+              "object_type": "VirtualMachine",
+              "object_name": "业务虚拟机-06",
+              "object_path": "测试环境/业务集群/主机-3",
+              "status": "failed",
+              "observed": {
+                "cpu_limit_mhz": 2000
+              },
+              "detail_zh": "CPU 上限为 2000 MHz，请核对是否仍有业务限速需求。"
+            },
+            {
+              "object_type": "VirtualMachine",
+              "object_name": "业务虚拟机-07",
+              "object_path": "测试环境/业务集群/主机-4",
+              "status": "failed",
+              "observed": {
+                "cpu_limit_mhz": 2000
+              },
+              "detail_zh": "CPU 上限为 2000 MHz，请核对是否仍有业务限速需求。"
+            },
+            {
+              "object_type": "VirtualMachine",
+              "object_name": "业务虚拟机-08",
+              "object_path": "测试环境/业务集群/主机-1",
+              "status": "failed",
+              "observed": {
+                "cpu_limit_mhz": 2000
+              },
+              "detail_zh": "CPU 上限为 2000 MHz，请核对是否仍有业务限速需求。"
+            },
+            {
+              "object_type": "VirtualMachine",
+              "object_name": "业务虚拟机-09",
+              "object_path": "测试环境/业务集群/主机-2",
+              "status": "failed",
+              "observed": {
+                "cpu_limit_mhz": 2000
+              },
+              "detail_zh": "CPU 上限为 2000 MHz，请核对是否仍有业务限速需求。"
+            },
+            {
+              "object_type": "VirtualMachine",
+              "object_name": "业务虚拟机-10",
+              "object_path": "测试环境/业务集群/主机-3",
+              "status": "failed",
+              "observed": {
+                "cpu_limit_mhz": 2000
+              },
+              "detail_zh": "CPU 上限为 2000 MHz，请核对是否仍有业务限速需求。"
+            },
+            {
+              "object_type": "VirtualMachine",
+              "object_name": "业务虚拟机-11",
+              "object_path": "测试环境/业务集群/主机-4",
+              "status": "failed",
+              "observed": {
+                "cpu_limit_mhz": 2000
+              },
+              "detail_zh": "CPU 上限为 2000 MHz，请核对是否仍有业务限速需求。"
+            },
+            {
+              "object_type": "VirtualMachine",
+              "object_name": "业务虚拟机-12",
+              "object_path": "测试环境/业务集群/主机-1",
+              "status": "failed",
+              "observed": {
+                "cpu_limit_mhz": 2000
+              },
+              "detail_zh": "CPU 上限为 2000 MHz，请核对是否仍有业务限速需求。"
+            },
+            {
+              "object_type": "VirtualMachine",
+              "object_name": "业务虚拟机-13",
+              "object_path": "测试环境/业务集群/主机-2",
+              "status": "failed",
+              "observed": {
+                "cpu_limit_mhz": 2000
+              },
+              "detail_zh": "CPU 上限为 2000 MHz，请核对是否仍有业务限速需求。"
+            },
+            {
+              "object_type": "VirtualMachine",
+              "object_name": "业务虚拟机-14",
+              "object_path": "测试环境/业务集群/主机-3",
+              "status": "failed",
+              "observed": {
+                "cpu_limit_mhz": 2000
+              },
+              "detail_zh": "CPU 上限为 2000 MHz，请核对是否仍有业务限速需求。"
+            },
+            {
+              "object_type": "VirtualMachine",
+              "object_name": "业务虚拟机-15",
+              "object_path": "测试环境/业务集群/主机-4",
+              "status": "failed",
+              "observed": {
+                "cpu_limit_mhz": 2000
+              },
+              "detail_zh": "CPU 上限为 2000 MHz，请核对是否仍有业务限速需求。"
+            },
+            {
+              "object_type": "VirtualMachine",
+              "object_name": "业务虚拟机-16",
+              "object_path": "测试环境/业务集群/主机-1",
+              "status": "failed",
+              "observed": {
+                "cpu_limit_mhz": 2000
+              },
+              "detail_zh": "CPU 上限为 2000 MHz，请核对是否仍有业务限速需求。"
+            },
+            {
+              "object_type": "VirtualMachine",
+              "object_name": "业务虚拟机-17",
+              "object_path": "测试环境/业务集群/主机-2",
+              "status": "failed",
+              "observed": {
+                "cpu_limit_mhz": 2000
+              },
+              "detail_zh": "CPU 上限为 2000 MHz，请核对是否仍有业务限速需求。"
+            },
+            {
+              "object_type": "VirtualMachine",
+              "object_name": "业务虚拟机-18",
+              "object_path": "测试环境/业务集群/主机-3",
+              "status": "failed",
+              "observed": {
+                "cpu_limit_mhz": 2000
+              },
+              "detail_zh": "CPU 上限为 2000 MHz，请核对是否仍有业务限速需求。"
+            },
+            {
+              "object_type": "VirtualMachine",
+              "object_name": "业务虚拟机-19",
+              "object_path": "测试环境/业务集群/主机-4",
+              "status": "failed",
+              "observed": {
+                "cpu_limit_mhz": 2000
+              },
+              "detail_zh": "CPU 上限为 2000 MHz，请核对是否仍有业务限速需求。"
+            },
+            {
+              "object_type": "VirtualMachine",
+              "object_name": "业务虚拟机-20",
+              "object_path": "测试环境/业务集群/主机-1",
+              "status": "failed",
+              "observed": {
+                "cpu_limit_mhz": 2000
+              },
+              "detail_zh": "CPU 上限为 2000 MHz，请核对是否仍有业务限速需求。"
+            },
+            {
+              "object_type": "VirtualMachine",
+              "object_name": "业务虚拟机-21",
+              "object_path": "测试环境/业务集群/主机-2",
+              "status": "failed",
+              "observed": {
+                "cpu_limit_mhz": 2000
+              },
+              "detail_zh": "CPU 上限为 2000 MHz，请核对是否仍有业务限速需求。"
+            },
+            {
+              "object_type": "VirtualMachine",
+              "object_name": "业务虚拟机-22",
+              "object_path": "测试环境/业务集群/主机-3",
+              "status": "failed",
+              "observed": {
+                "cpu_limit_mhz": 2000
+              },
+              "detail_zh": "CPU 上限为 2000 MHz，请核对是否仍有业务限速需求。"
+            },
+            {
+              "object_type": "VirtualMachine",
+              "object_name": "业务虚拟机-23",
+              "object_path": "测试环境/业务集群/主机-4",
+              "status": "failed",
+              "observed": {
+                "cpu_limit_mhz": 2000
+              },
+              "detail_zh": "CPU 上限为 2000 MHz，请核对是否仍有业务限速需求。"
+            },
+            {
+              "object_type": "VirtualMachine",
+              "object_name": "业务虚拟机-24",
+              "object_path": "测试环境/业务集群/主机-1",
+              "status": "failed",
+              "observed": {
+                "cpu_limit_mhz": 2000
+              },
+              "detail_zh": "CPU 上限为 2000 MHz，请核对是否仍有业务限速需求。"
+            },
+            {
+              "object_type": "VirtualMachine",
+              "object_name": "业务虚拟机-25",
+              "object_path": "测试环境/业务集群/主机-2",
+              "status": "failed",
+              "observed": {
+                "cpu_limit_mhz": 2000
+              },
+              "detail_zh": "CPU 上限为 2000 MHz，请核对是否仍有业务限速需求。"
+            },
+            {
+              "object_type": "VirtualMachine",
+              "object_name": "业务虚拟机-26",
+              "object_path": "测试环境/业务集群/主机-3",
+              "status": "failed",
+              "observed": {
+                "cpu_limit_mhz": 2000
+              },
+              "detail_zh": "CPU 上限为 2000 MHz，请核对是否仍有业务限速需求。"
+            },
+            {
+              "object_type": "VirtualMachine",
+              "object_name": "业务虚拟机-27",
+              "object_path": "测试环境/业务集群/主机-4",
+              "status": "failed",
+              "observed": {
+                "cpu_limit_mhz": 2000
+              },
+              "detail_zh": "CPU 上限为 2000 MHz，请核对是否仍有业务限速需求。"
+            },
+            {
+              "object_type": "VirtualMachine",
+              "object_name": "业务虚拟机-28",
+              "object_path": "测试环境/业务集群/主机-1",
+              "status": "failed",
+              "observed": {
+                "cpu_limit_mhz": 2000
+              },
+              "detail_zh": "CPU 上限为 2000 MHz，请核对是否仍有业务限速需求。"
+            },
+            {
+              "object_type": "VirtualMachine",
+              "object_name": "业务虚拟机-29",
+              "object_path": "测试环境/业务集群/主机-2",
+              "status": "failed",
+              "observed": {
+                "cpu_limit_mhz": 2000
+              },
+              "detail_zh": "CPU 上限为 2000 MHz，请核对是否仍有业务限速需求。"
+            },
+            {
+              "object_type": "VirtualMachine",
+              "object_name": "业务虚拟机-30",
+              "object_path": "测试环境/业务集群/主机-3",
+              "status": "failed",
+              "observed": {
+                "cpu_limit_mhz": 2000
+              },
+              "detail_zh": "CPU 上限为 2000 MHz，请核对是否仍有业务限速需求。"
+            },
+            {
+              "object_type": "VirtualMachine",
+              "object_name": "业务虚拟机-31",
+              "object_path": "测试环境/业务集群/主机-4",
+              "status": "failed",
+              "observed": {
+                "cpu_limit_mhz": 2000
+              },
+              "detail_zh": "CPU 上限为 2000 MHz，请核对是否仍有业务限速需求。"
+            },
+            {
+              "object_type": "VirtualMachine",
+              "object_name": "业务虚拟机-32",
+              "object_path": "测试环境/业务集群/主机-1",
+              "status": "failed",
+              "observed": {
+                "cpu_limit_mhz": 2000
+              },
+              "detail_zh": "CPU 上限为 2000 MHz，请核对是否仍有业务限速需求。"
+            },
+            {
+              "object_type": "VirtualMachine",
+              "object_name": "业务虚拟机-33",
+              "object_path": "测试环境/业务集群/主机-2",
+              "status": "failed",
+              "observed": {
+                "cpu_limit_mhz": 2000
+              },
+              "detail_zh": "CPU 上限为 2000 MHz，请核对是否仍有业务限速需求。"
+            }
+          ],
+          "impact_zh": "配置需要结合所列对象的用途复核。",
+          "advice_zh": "按明细核对配置，安排适当窗口处理。",
+          "steps_zh": [
+            "在管理界面核对所列对象的配置。",
+            "按环境设计调整配置后重新巡检。"
+          ],
+          "references": [
+            {
+              "title": "vSphere Networking 网络最佳实践",
+              "url": "https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/vsphere/8-0/vsphere-networking-8-0.html"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "key": "vcenter",
+      "name_zh": "vCenter",
+      "items": [
+        {
+          "rule_id": "VSL-BP-501",
+          "title_zh": "vCenter 文件备份",
+          "check_zh": "核对本次采集的配置与运行状态",
+          "expected_zh": "配置应满足该用途的冗余与一致性要求",
+          "status": "passed",
+          "level": null,
+          "failed_count": 0,
+          "checked_count": 1,
+          "objects": [],
+          "impact_zh": "配置需要结合所列对象的用途复核。",
+          "advice_zh": "按明细核对配置，安排适当窗口处理。",
+          "steps_zh": [
+            "在管理界面核对所列对象的配置。",
+            "按环境设计调整配置后重新巡检。"
+          ],
+          "references": [
+            {
+              "title": "vSphere Networking 网络最佳实践",
+              "url": "https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/vsphere/8-0/vsphere-networking-8-0.html"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "key": "vsan",
+      "name_zh": "vSAN",
+      "items": [
+        {
+          "rule_id": "VSL-BP-601",
+          "title_zh": "非 vSAN 集群的 vSAN 服务检查",
+          "check_zh": "核对本次采集的配置与运行状态",
+          "expected_zh": "配置应满足该用途的冗余与一致性要求",
+          "status": "not_applicable",
+          "level": null,
+          "failed_count": 0,
+          "checked_count": 1,
+          "objects": [],
+          "impact_zh": "配置需要结合所列对象的用途复核。",
+          "advice_zh": "按明细核对配置，安排适当窗口处理。",
+          "steps_zh": [
+            "在管理界面核对所列对象的配置。",
+            "按环境设计调整配置后重新巡检。"
+          ],
+          "references": [
+            {
+              "title": "vSphere Networking 网络最佳实践",
+              "url": "https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/vsphere/8-0/vsphere-networking-8-0.html"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "key": "hardening",
+      "name_zh": "安全加固",
+      "items": [
+        {
+          "rule_id": "VSL-BP-724",
+          "title_zh": "限制虚拟机控制台连接数",
+          "object_type": "VirtualMachine",
+          "status": "failed",
+          "level": "P3",
+          "checked_count": 2,
+          "failed_count": 1,
+          "check_zh": "核对虚拟机控制台连接数设置。",
+          "expected_zh": "该版本指南建议限制为 1 个连接。",
+          "impact_zh": "共享控制台可增加并发访问风险。",
+          "advice_zh": "先核对业务是否需要共享控制台。",
+          "steps_zh": [
+            "核对 RemoteDisplay.maxConnections。"
+          ],
+          "references": [],
+          "objects": [
+            {
+              "object_type": "VirtualMachine",
+              "object_name": "参考加固虚拟机",
+              "status": "failed",
+              "observed": {
+                "当前值": "未设置（默认 -1）",
+                "推荐值": 1
+              },
+              "detail_zh": "高于指南参考值。"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "network_overview": [
+    {
+      "host": "192.0.2.21",
+      "cluster": "集群甲",
+      "pnics": [
+        {
+          "device": "vmnic0",
+          "speed_mb": 10000,
+          "link": "up",
+          "switch": "vSwitch0",
+          "driver": "ixgben 1.19.0.0",
+          "firmware": null
+        },
+        {
+          "device": "vmnic1",
+          "speed_mb": null,
+          "link": "down",
+          "switch": null,
+          "driver": null,
+          "firmware": null
+        }
+      ],
+      "switches": [
+        {
+          "name": "vSwitch0",
+          "type": "标准交换机",
+          "mtu": 1500,
+          "uplinks": [
+            "vmnic0"
+          ],
+          "teaming": {
+            "policy": "loadbalance_srcid",
+            "active": [
+              "vmnic0"
+            ],
+            "standby": [],
+            "notify_switches": true,
+            "failback": true,
+            "failure_detection": "链路状态"
+          }
+        }
+      ],
+      "portgroups": [
+        {
+          "name": "管理网络",
+          "switch": "vSwitch0",
+          "vlan": 10
+        }
+      ],
+      "vmks": [
+        {
+          "device": "vmk0",
+          "portgroup": "管理网络",
+          "ip": "192.0.2.21",
+          "netmask": "255.255.255.0",
+          "gateway": "192.0.2.1",
+          "mtu": 1500,
+          "netstack": "defaultTcpipStack",
+          "services": [
+            "management"
+          ]
+        },
+        {
+          "device": "vmk1",
+          "portgroup": null,
+          "ip": null,
+          "netmask": null,
+          "gateway": null,
+          "mtu": null,
+          "netstack": null,
+          "services": []
+        }
+      ]
+    },
+    {
+      "host": "192.0.2.22",
+      "cluster": "集群甲",
+      "pnics": [
+        {
+          "device": "vmnic0",
+          "speed_mb": 10000,
+          "link": "up",
+          "switch": "vSwitch0",
+          "driver": "ixgben 1.19.0.0",
+          "firmware": null
+        },
+        {
+          "device": "vmnic1",
+          "speed_mb": null,
+          "link": "down",
+          "switch": null,
+          "driver": null,
+          "firmware": null
+        }
+      ],
+      "switches": [
+        {
+          "name": "vSwitch0",
+          "type": "标准交换机",
+          "mtu": 1500,
+          "uplinks": [
+            "vmnic0"
+          ],
+          "teaming": {
+            "policy": "loadbalance_srcid",
+            "active": [
+              "vmnic0"
+            ],
+            "standby": [],
+            "notify_switches": true,
+            "failback": true,
+            "failure_detection": "链路状态"
+          }
+        }
+      ],
+      "portgroups": [
+        {
+          "name": "管理网络",
+          "switch": "vSwitch0",
+          "vlan": 10
+        }
+      ],
+      "vmks": [
+        {
+          "device": "vmk0",
+          "portgroup": "管理网络",
+          "ip": "192.0.2.22",
+          "netmask": "255.255.255.0",
+          "gateway": "192.0.2.1",
+          "mtu": 1500,
+          "netstack": "defaultTcpipStack",
+          "services": [
+            "management"
+          ]
+        },
+        {
+          "device": "vmk1",
+          "portgroup": null,
+          "ip": null,
+          "netmask": null,
+          "gateway": null,
+          "mtu": null,
+          "netstack": null,
+          "services": []
+        }
+      ]
+    },
+    {
+      "host": "192.0.2.23",
+      "cluster": "集群乙",
+      "pnics": [
+        {
+          "device": "vmnic0",
+          "speed_mb": 10000,
+          "link": "up",
+          "switch": "vSwitch0",
+          "driver": "ixgben 1.19.0.0",
+          "firmware": null
+        },
+        {
+          "device": "vmnic1",
+          "speed_mb": null,
+          "link": "down",
+          "switch": null,
+          "driver": null,
+          "firmware": null
+        }
+      ],
+      "switches": [
+        {
+          "name": "vSwitch0",
+          "type": "标准交换机",
+          "mtu": 1500,
+          "uplinks": [
+            "vmnic0"
+          ],
+          "teaming": {
+            "policy": "loadbalance_srcid",
+            "active": [
+              "vmnic0"
+            ],
+            "standby": [],
+            "notify_switches": true,
+            "failback": true,
+            "failure_detection": "链路状态"
+          }
+        }
+      ],
+      "portgroups": [
+        {
+          "name": "管理网络",
+          "switch": "vSwitch0",
+          "vlan": 10
+        }
+      ],
+      "vmks": [
+        {
+          "device": "vmk0",
+          "portgroup": "管理网络",
+          "ip": "192.0.2.23",
+          "netmask": "255.255.255.0",
+          "gateway": "192.0.2.1",
+          "mtu": 1500,
+          "netstack": "defaultTcpipStack",
+          "services": [
+            "management"
+          ]
+        },
+        {
+          "device": "vmk1",
+          "portgroup": null,
+          "ip": null,
+          "netmask": null,
+          "gateway": null,
+          "mtu": null,
+          "netstack": null,
+          "services": []
+        }
+      ]
+    },
+    {
+      "host": "192.0.2.24",
+      "cluster": "集群乙",
+      "pnics": [
+        {
+          "device": "vmnic0",
+          "speed_mb": 10000,
+          "link": "up",
+          "switch": "vSwitch0",
+          "driver": "ixgben 1.19.0.0",
+          "firmware": null
+        },
+        {
+          "device": "vmnic1",
+          "speed_mb": null,
+          "link": "down",
+          "switch": null,
+          "driver": null,
+          "firmware": null
+        }
+      ],
+      "switches": [
+        {
+          "name": "vSwitch0",
+          "type": "标准交换机",
+          "mtu": 1500,
+          "uplinks": [
+            "vmnic0"
+          ],
+          "teaming": {
+            "policy": "loadbalance_srcid",
+            "active": [
+              "vmnic0"
+            ],
+            "standby": [],
+            "notify_switches": true,
+            "failback": true,
+            "failure_detection": "链路状态"
+          }
+        }
+      ],
+      "portgroups": [
+        {
+          "name": "管理网络",
+          "switch": "vSwitch0",
+          "vlan": 10
+        }
+      ],
+      "vmks": [
+        {
+          "device": "vmk0",
+          "portgroup": "管理网络",
+          "ip": "192.0.2.24",
+          "netmask": "255.255.255.0",
+          "gateway": "192.0.2.1",
+          "mtu": 1500,
+          "netstack": "defaultTcpipStack",
+          "services": [
+            "management"
+          ]
+        },
+        {
+          "device": "vmk1",
+          "portgroup": null,
+          "ip": null,
+          "netmask": null,
+          "gateway": null,
+          "mtu": null,
+          "netstack": null,
+          "services": []
+        }
+      ]
+    }
+  ],
+  "collection_notes": [
+    "主机 192.0.2.22 的 NTP 服务状态读取权限不足。",
+    "部分物理网卡未返回固件版本。"
+  ]
+}

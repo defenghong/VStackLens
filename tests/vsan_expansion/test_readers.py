@@ -334,7 +334,7 @@ def test_cluster_uses_actual_mos_keys_and_cached_health_only(monkeypatch, health
         "vsan-cluster-object-system": N(QuerySyncingVsanObjectsSummary=lambda **kwargs: N(totalObjectsToSync=0, totalBytesToSync=0)),
         "vsan-cluster-space-report-system": N(QuerySpaceUsage=lambda **kwargs: N(totalCapacityB=1000, freeCapacityB=500))}
     r._cluster(s, target, peers, mos)
-    assert calls == [{"cluster": target, "fetchFromCache": True}]
+    assert calls == [{"cluster": target, "fetchFromCache": True}] * (2 if health_failure else 1)
     assert s.get("cluster.resync")["count"] == 0
     assert s.get("cluster.capacity")["used_percent"] == 50
     assert s.known("cluster.health") is not health_failure

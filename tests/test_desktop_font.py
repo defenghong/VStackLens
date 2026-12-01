@@ -50,9 +50,9 @@ def test_desktop_window_offscreen_screenshot_renders_chinese(tmp_path: Path) -> 
     window.show()
     app.processEvents()
 
-    for text in ("首页", "环境档案", "巡检中心", "日志分析", "风险中心", "资产中心", "报告中心", "系统设置", "关于软件"):
+    for text in ("环境态势", "环境档案", "巡检中心", "日志分析", "风险中心", "资产中心", "报告中心", "系统设置", "关于软件"):
         assert window.nav.findItems(text, Qt.MatchExactly)
-    assert window.nav.currentItem().text() == "首页"
+    assert window.nav.currentItem().text() == "环境态势"
 
     pixmap = window.grab()
     path = tmp_path / "desktop-font-smoke.png"
@@ -81,7 +81,7 @@ def test_desktop_navigation_switches_to_new_primary_pages() -> None:
     app.processEvents()
 
     expected = {
-        "dashboard": "首页",
+        "dashboard": "环境态势",
         "vcenter_management": "环境档案",
         "inspection_center": "巡检中心",
         "log_analysis": "日志分析",
@@ -455,8 +455,9 @@ def test_inspection_center_keeps_cancel_and_exposes_authorized_entries() -> None
     assert "批量巡检（后续版本）" not in buttons
     assert "计划巡检（后续版本）" not in buttons
     assert "后续能力路线图" not in labels
-    assert "开始巡检" in buttons
-    assert [window._nov_inspection_tabs.tabText(i) for i in range(5)] == ["标准巡检","深度巡检","批量巡检","计划巡检","任务记录"]
+    assert "▶ 开始标准巡检" in buttons
+    assert [card.heading.text() for card in window._v5_type_cards] == ["标准巡检","故障隐患巡检","最佳实践巡检"]
+    assert all(button.isVisible() for button in window._v5_shortcuts.values())
     window.close()
 
 

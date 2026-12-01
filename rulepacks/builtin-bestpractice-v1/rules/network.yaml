@@ -1,0 +1,1394 @@
+rules:
+- schema_version: 1.0
+  rule_id: VSL-BP-001
+  rule_name: 管理流量端口组上联冗余
+  category: network
+  object_type: HostSystem
+  risk_level: P2
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 6.5
+  - vSphere 6.7
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_network
+    foreach:
+      source_path: bp_network.ports
+      item_name: record
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+    fail_when: management == True and separate_management_switches == False and usable_count != None and usable_count
+      < minimum
+    pass_when: separate_management_switches == True or (management == True and usable_count != None and usable_count
+      >= minimum)
+  severity_policy:
+    type: fixed
+    default_level: P2
+  evidence_schema:
+    current_value_path: usable_count
+    expected_value: 至少 2 条有效上联（活动和备用均可），或管理 VMkernel 分布在不同虚拟交换机上。
+  report_fields:
+    title_zh: 管理流量端口组上联冗余
+    check_name_zh: 管理流量端口组上联冗余
+    plain_summary_zh: 检查管理流量端口组上联冗余。
+    summary_zh: 核对管理流量端口组上联冗余是否满足最佳实践基线。
+    failed_summary_zh: 发现不符合项。单条上联中断可能影响该网络流量。
+    business_impact_zh: 单条上联中断可能影响该网络流量。
+    technical_impact_zh: 单条上联中断可能影响该网络流量。
+    consequence_zh: 单条上联中断可能影响该网络流量。
+    remediation_zh: 按端口组有效绑定策略落实双上联，核对两条物理链路的故障域。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 按端口组有效绑定策略落实双上联，核对两条物理链路的故障域。
+    - 复核业务连通性和配置，再运行本项检查。
+  references:
+  - title: HA 管理网络上联冗余（官方参考）
+    url: https://knowledge.broadcom.com/external/article/317612
+  - title: vSphere 网络连接
+    url: https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/vsphere/8-0/vsphere-networking-8-0.html
+  report:
+    bestpractice:
+      required_fields: []
+      observe:
+        有效上联数: usable_count
+        活动上联: active
+        备用上联: standby
+        管理接口分属交换机: separate_management_switches
+      applies_when: management != False
+      applicability_fields: []
+  parameters:
+    minimum: 2
+- schema_version: 1.0
+  rule_id: VSL-BP-002
+  rule_name: vMotion 端口组上联冗余
+  category: network
+  object_type: HostSystem
+  risk_level: P3
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 6.5
+  - vSphere 6.7
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_network
+    foreach:
+      source_path: bp_network.ports
+      item_name: record
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+    fail_when: usable_count < minimum
+    pass_when: not (usable_count < minimum)
+  severity_policy:
+    type: fixed
+    default_level: P3
+  evidence_schema:
+    current_value_path: usable_count
+    expected_value: 至少 2 条有效上联（活动和备用均可）。
+  report_fields:
+    title_zh: vMotion 端口组上联冗余
+    check_name_zh: vMotion 端口组上联冗余
+    plain_summary_zh: 检查vMotion 端口组上联冗余。
+    summary_zh: 核对vMotion 端口组上联冗余是否满足最佳实践基线。
+    failed_summary_zh: 发现不符合项。单条上联中断可能影响该网络流量。
+    business_impact_zh: 单条上联中断可能影响该网络流量。
+    technical_impact_zh: 单条上联中断可能影响该网络流量。
+    consequence_zh: 单条上联中断可能影响该网络流量。
+    remediation_zh: 按端口组有效绑定策略落实双上联，核对两条物理链路的故障域。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 按端口组有效绑定策略落实双上联，核对两条物理链路的故障域。
+    - 复核业务连通性和配置，再运行本项检查。
+  references:
+  - title: vSphere 网络连接
+    url: https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/vsphere/8-0/vsphere-networking-8-0.html
+  report:
+    bestpractice:
+      required_fields:
+      - usable_count
+      observe:
+        有效上联数: usable_count
+        活动上联: active
+        备用上联: standby
+      applies_when: vmotion == True
+      applicability_fields:
+      - vmotion
+  parameters:
+    minimum: 2
+- schema_version: 1.0
+  rule_id: VSL-BP-003
+  rule_name: vSAN 端口组上联冗余
+  category: network
+  object_type: HostSystem
+  risk_level: P2
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 6.5
+  - vSphere 6.7
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_network
+    foreach:
+      source_path: bp_network.ports
+      item_name: record
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+    fail_when: usable_count < minimum
+    pass_when: not (usable_count < minimum)
+  severity_policy:
+    type: fixed
+    default_level: P2
+  evidence_schema:
+    current_value_path: usable_count
+    expected_value: 至少 2 条有效上联（活动和备用均可）。
+  report_fields:
+    title_zh: vSAN 端口组上联冗余
+    check_name_zh: vSAN 端口组上联冗余
+    plain_summary_zh: 检查vSAN 端口组上联冗余。
+    summary_zh: 核对vSAN 端口组上联冗余是否满足最佳实践基线。
+    failed_summary_zh: 发现不符合项。单条上联中断可能影响该网络流量。
+    business_impact_zh: 单条上联中断可能影响该网络流量。
+    technical_impact_zh: 单条上联中断可能影响该网络流量。
+    consequence_zh: 单条上联中断可能影响该网络流量。
+    remediation_zh: 按端口组有效绑定策略落实双上联，核对两条物理链路的故障域。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 按端口组有效绑定策略落实双上联，核对两条物理链路的故障域。
+    - 复核业务连通性和配置，再运行本项检查。
+  references:
+  - title: vSphere 网络连接
+    url: https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/vsphere/8-0/vsphere-networking-8-0.html
+  report:
+    bestpractice:
+      required_fields:
+      - usable_count
+      observe:
+        有效上联数: usable_count
+        活动上联: active
+        备用上联: standby
+      applies_when: vsan == True
+      applicability_fields:
+      - vsan
+  parameters:
+    minimum: 2
+- schema_version: 1.0
+  rule_id: VSL-BP-004
+  rule_name: iSCSI／NFS 存储端口组上联冗余
+  category: network
+  object_type: HostSystem
+  risk_level: P2
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 6.5
+  - vSphere 6.7
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_network
+    foreach:
+      source_path: bp_network.ports
+      item_name: record
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+    fail_when: usable_count < minimum
+    pass_when: not (usable_count < minimum)
+  severity_policy:
+    type: fixed
+    default_level: P2
+  evidence_schema:
+    current_value_path: usable_count
+    expected_value: 至少 2 条有效上联（活动和备用均可）。
+  report_fields:
+    title_zh: iSCSI／NFS 存储端口组上联冗余
+    check_name_zh: iSCSI／NFS 存储端口组上联冗余
+    plain_summary_zh: 检查iSCSI／NFS 存储端口组上联冗余。
+    summary_zh: 核对iSCSI／NFS 存储端口组上联冗余是否满足最佳实践基线。
+    failed_summary_zh: 发现不符合项。单条上联中断可能影响该网络流量。
+    business_impact_zh: 单条上联中断可能影响该网络流量。
+    technical_impact_zh: 单条上联中断可能影响该网络流量。
+    consequence_zh: 单条上联中断可能影响该网络流量。
+    remediation_zh: 按端口组有效绑定策略落实双上联，核对两条物理链路的故障域。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 按端口组有效绑定策略落实双上联，核对两条物理链路的故障域。
+    - 复核业务连通性和配置，再运行本项检查。
+  references:
+  - title: iSCSI 端口绑定上联策略（官方参考）
+    url: https://knowledge.broadcom.com/external/article/323116
+  - title: vSphere 网络连接
+    url: https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/vsphere/8-0/vsphere-networking-8-0.html
+  report:
+    bestpractice:
+      required_fields:
+      - usable_count
+      - iscsi_bound
+      observe:
+        有效上联数: usable_count
+        活动上联: active
+        备用上联: standby
+      applies_when: storage == True and iscsi_bound != True
+      applicability_fields:
+      - storage
+  parameters:
+    minimum: 2
+- schema_version: 1.0
+  rule_id: VSL-BP-005
+  rule_name: iSCSI 端口绑定上联
+  category: network
+  object_type: HostSystem
+  risk_level: P2
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 6.5
+  - vSphere 6.7
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_network
+    foreach:
+      source_path: bp_network.vmks
+      item_name: record
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+    fail_when: active_count != 1 or standby_count != 0
+    pass_when: not (active_count != 1 or standby_count != 0)
+  severity_policy:
+    type: fixed
+    default_level: P2
+  evidence_schema:
+    current_value_path: active_count
+    expected_value: 1 条活动上联，0 条备用上联。
+  report_fields:
+    title_zh: iSCSI 端口绑定上联
+    check_name_zh: iSCSI 端口绑定上联
+    plain_summary_zh: 检查iSCSI 端口绑定上联。
+    summary_zh: 核对iSCSI 端口绑定上联是否满足最佳实践基线。
+    failed_summary_zh: 发现不符合项。端口绑定不能提供预期的独立存储路径。
+    business_impact_zh: 端口绑定不能提供预期的独立存储路径。
+    technical_impact_zh: 端口绑定不能提供预期的独立存储路径。
+    consequence_zh: 端口绑定不能提供预期的独立存储路径。
+    remediation_zh: 逐个绑定端口组确认唯一活动网卡，其他网卡设为未使用。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 逐个绑定端口组确认唯一活动网卡，其他网卡设为未使用。
+    - 复核业务连通性和配置，再运行本项检查。
+  references:
+  - title: iSCSI 端口绑定的上联策略（官方参考）
+    url: https://knowledge.broadcom.com/external/article/323116
+  - title: vSphere 网络连接
+    url: https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/vsphere/8-0/vsphere-networking-8-0.html
+  report:
+    bestpractice:
+      required_fields:
+      - active_count
+      - standby_count
+      observe:
+        活动上联: active
+        备用上联: standby
+      applies_when: iscsi_bound == True
+      applicability_fields:
+      - iscsi_bound
+- schema_version: 1.0
+  rule_id: VSL-BP-006
+  rule_name: 虚拟机业务端口组上联冗余
+  category: network
+  object_type: HostSystem
+  risk_level: P3
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 6.5
+  - vSphere 6.7
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_network
+    foreach:
+      source_path: bp_network.ports
+      item_name: record
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+    fail_when: usable_count < minimum
+    pass_when: not (usable_count < minimum)
+  severity_policy:
+    type: fixed
+    default_level: P3
+  evidence_schema:
+    current_value_path: usable_count
+    expected_value: 至少 2 条有效上联（活动和备用均可）。
+  report_fields:
+    title_zh: 虚拟机业务端口组上联冗余
+    check_name_zh: 虚拟机业务端口组上联冗余
+    plain_summary_zh: 检查虚拟机业务端口组上联冗余。
+    summary_zh: 核对虚拟机业务端口组上联冗余是否满足最佳实践基线。
+    failed_summary_zh: 发现不符合项。单条上联中断可能影响该网络流量。
+    business_impact_zh: 单条上联中断可能影响该网络流量。
+    technical_impact_zh: 单条上联中断可能影响该网络流量。
+    consequence_zh: 单条上联中断可能影响该网络流量。
+    remediation_zh: 按端口组有效绑定策略落实双上联，核对两条物理链路的故障域。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 按端口组有效绑定策略落实双上联，核对两条物理链路的故障域。
+    - 复核业务连通性和配置，再运行本项检查。
+  references:
+  - title: vSphere 网络连接
+    url: https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/vsphere/8-0/vsphere-networking-8-0.html
+  report:
+    bestpractice:
+      required_fields:
+      - usable_count
+      observe:
+        有效上联数: usable_count
+        活动上联: active
+        备用上联: standby
+      applies_when: vm_traffic == True
+      applicability_fields:
+      - vm_traffic
+  parameters:
+    minimum: 2
+- schema_version: 1.0
+  rule_id: VSL-BP-007
+  rule_name: 同一交换机物理上联速率一致
+  category: network
+  object_type: HostSystem
+  risk_level: P3
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 6.5
+  - vSphere 6.7
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_network
+    foreach:
+      source_path: bp_network.switches
+      item_name: record
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+    fail_when: speed_consistent == False
+    pass_when: not (speed_consistent == False)
+  severity_policy:
+    type: fixed
+    default_level: P3
+  evidence_schema:
+    current_value_path: speed_consistent
+    expected_value: 交换机内用于上联的物理网卡速率一致。
+  report_fields:
+    title_zh: 同一交换机物理上联速率一致
+    check_name_zh: 同一交换机物理上联速率一致
+    plain_summary_zh: 检查同一交换机物理上联速率一致。
+    summary_zh: 核对同一交换机物理上联速率一致是否满足最佳实践基线。
+    failed_summary_zh: 发现不符合项。速率差异可能导致流量分布或故障切换后的吞吐不一致。
+    business_impact_zh: 速率差异可能导致流量分布或故障切换后的吞吐不一致。
+    technical_impact_zh: 速率差异可能导致流量分布或故障切换后的吞吐不一致。
+    consequence_zh: 速率差异可能导致流量分布或故障切换后的吞吐不一致。
+    remediation_zh: 核对网卡与物理交换机端口的协商速率和配置。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 核对网卡与物理交换机端口的协商速率和配置。
+    - 复核业务连通性和配置，再运行本项检查。
+  references:
+  - title: vSphere 网络连接
+    url: https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/vsphere/8-0/vsphere-networking-8-0.html
+  report:
+    bestpractice:
+      required_fields:
+      - speed_consistent
+      observe:
+        物理上联速率（Mbps）: speeds_mb
+      applies_when: uplink_count >= 2
+      applicability_fields:
+      - uplink_count
+- schema_version: 1.0
+  rule_id: VSL-BP-008
+  rule_name: 在用物理上联链路和速率
+  category: network
+  object_type: HostSystem
+  risk_level: P2
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 6.5
+  - vSphere 6.7
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_network
+    - bp_vsan_config
+    foreach:
+      source_path: bp_network.uplinks
+      item_name: record
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+    fail_when: link == 'down' or (speed_mb != None and (speed_mb < min_speed or (vsan == True and all_flash == True
+      and speed_mb < flash_speed)))
+    pass_when: link == 'up' and speed_mb != None and (speed_mb >= flash_speed or (speed_mb >= min_speed and (vsan
+      == False or all_flash == False)))
+  severity_policy:
+    type: fixed
+    default_level: P2
+  evidence_schema:
+    current_value_path: link
+    expected_value: 链路连通，速率至少 1 Gb/s，vSAN 全闪网络上联至少 10 Gb/s。
+  report_fields:
+    title_zh: 在用物理上联链路和速率
+    check_name_zh: 在用物理上联链路和速率
+    plain_summary_zh: 检查在用物理上联链路和速率。
+    summary_zh: 核对在用物理上联链路和速率是否满足最佳实践基线。
+    failed_summary_zh: 发现不符合项。链路中断或低速会降低冗余或造成吞吐瓶颈。
+    business_impact_zh: 链路中断或低速会降低冗余或造成吞吐瓶颈。
+    technical_impact_zh: 链路中断或低速会降低冗余或造成吞吐瓶颈。
+    consequence_zh: 链路中断或低速会降低冗余或造成吞吐瓶颈。
+    remediation_zh: 检查端口、线缆、协商速率及 vSAN 流量的实际链路。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 检查端口、线缆、协商速率及 vSAN 流量的实际链路。
+    - 复核业务连通性和配置，再运行本项检查。
+  references:
+  - title: vSphere 网络连接
+    url: https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/vsphere/8-0/vsphere-networking-8-0.html
+  report:
+    bestpractice:
+      required_fields:
+      - link
+      observe:
+        链路: link
+        速率（Mbps）: speed_mb
+        承载 vSAN: vsan
+        全闪: all_flash
+      applies_when: in_use == True
+      applicability_fields:
+      - in_use
+  parameters:
+    min_speed: 1000
+    flash_speed: 10000
+- schema_version: 1.0
+  rule_id: VSL-BP-009
+  rule_name: 管理与 vMotion 共用 VMkernel
+  category: network
+  object_type: HostSystem
+  risk_level: P3
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 6.5
+  - vSphere 6.7
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_network
+    foreach:
+      source_path: bp_network.vmks
+      item_name: record
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+    fail_when: management == True and vmotion == True
+    pass_when: not (management == True and vmotion == True)
+  severity_policy:
+    type: fixed
+    default_level: P3
+  evidence_schema:
+    current_value_path: management
+    expected_value: 不同用途使用独立 VMkernel 适配器。
+  report_fields:
+    title_zh: 管理与 vMotion 共用 VMkernel
+    check_name_zh: 管理与 vMotion 共用 VMkernel
+    plain_summary_zh: 检查管理与 vMotion 共用 VMkernel。
+    summary_zh: 核对管理与 vMotion 共用 VMkernel是否满足最佳实践基线。
+    failed_summary_zh: 发现不符合项。流量共用同一接口会增加争用和排障难度。
+    business_impact_zh: 流量共用同一接口会增加争用和排障难度。
+    technical_impact_zh: 流量共用同一接口会增加争用和排障难度。
+    consequence_zh: 流量共用同一接口会增加争用和排障难度。
+    remediation_zh: 核对服务绑定，在独立的 VMkernel 适配器上规划流量。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 核对服务绑定，在独立的 VMkernel 适配器上规划流量。
+    - 复核业务连通性和配置，再运行本项检查。
+  references:
+  - title: vSphere 网络连接
+    url: https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/vsphere/8-0/vsphere-networking-8-0.html
+  report:
+    bestpractice:
+      required_fields:
+      - management
+      - vmotion
+      observe:
+        开启的服务: services
+- schema_version: 1.0
+  rule_id: VSL-BP-010
+  rule_name: 管理与 vSAN 共用 VMkernel
+  category: network
+  object_type: HostSystem
+  risk_level: P2
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 6.5
+  - vSphere 6.7
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_network
+    foreach:
+      source_path: bp_network.vmks
+      item_name: record
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+    fail_when: management == True and vsan == True
+    pass_when: not (management == True and vsan == True)
+  severity_policy:
+    type: fixed
+    default_level: P2
+  evidence_schema:
+    current_value_path: management
+    expected_value: 不同用途使用独立 VMkernel 适配器。
+  report_fields:
+    title_zh: 管理与 vSAN 共用 VMkernel
+    check_name_zh: 管理与 vSAN 共用 VMkernel
+    plain_summary_zh: 检查管理与 vSAN 共用 VMkernel。
+    summary_zh: 核对管理与 vSAN 共用 VMkernel是否满足最佳实践基线。
+    failed_summary_zh: 发现不符合项。流量共用同一接口会增加争用和排障难度。
+    business_impact_zh: 流量共用同一接口会增加争用和排障难度。
+    technical_impact_zh: 流量共用同一接口会增加争用和排障难度。
+    consequence_zh: 流量共用同一接口会增加争用和排障难度。
+    remediation_zh: 核对服务绑定，在独立的 VMkernel 适配器上规划流量。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 核对服务绑定，在独立的 VMkernel 适配器上规划流量。
+    - 复核业务连通性和配置，再运行本项检查。
+  references:
+  - title: vSphere 网络连接
+    url: https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/vsphere/8-0/vsphere-networking-8-0.html
+  report:
+    bestpractice:
+      required_fields:
+      - management
+      - vsan
+      observe:
+        开启的服务: services
+- schema_version: 1.0
+  rule_id: VSL-BP-011
+  rule_name: 同一 TCP/IP 堆栈内不同用途的 VMkernel 子网
+  category: network
+  object_type: HostSystem
+  risk_level: P3
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 6.5
+  - vSphere 6.7
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_network
+    foreach:
+      source_path: bp_network.subnet_pairs
+      item_name: record
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+    fail_when: same_subnet == True and distinct_roles == True
+    pass_when: not (same_subnet == True and distinct_roles == True)
+  severity_policy:
+    type: fixed
+    default_level: P3
+  evidence_schema:
+    current_value_path: same_subnet
+    expected_value: 同一堆栈内不同用途的 VMkernel 使用不同子网。
+  report_fields:
+    title_zh: 同一 TCP/IP 堆栈内不同用途的 VMkernel 子网
+    check_name_zh: 同一 TCP/IP 堆栈内不同用途的 VMkernel 子网
+    plain_summary_zh: 检查同一 TCP/IP 堆栈内不同用途的 VMkernel 子网。
+    summary_zh: 核对同一 TCP/IP 堆栈内不同用途的 VMkernel 子网是否满足最佳实践基线。
+    failed_summary_zh: 发现不符合项。不同用途共用子网可能使路由和故障隔离不明确。
+    business_impact_zh: 不同用途共用子网可能使路由和故障隔离不明确。
+    technical_impact_zh: 不同用途共用子网可能使路由和故障隔离不明确。
+    consequence_zh: 不同用途共用子网可能使路由和故障隔离不明确。
+    remediation_zh: 按用途划分子网，逐个核对 VMkernel 地址、掩码和 TCP/IP 堆栈。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 按用途划分子网，逐个核对 VMkernel 地址、掩码和 TCP/IP 堆栈。
+    - 复核业务连通性和配置，再运行本项检查。
+  references:
+  - title: vSphere 网络连接
+    url: https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/vsphere/8-0/vsphere-networking-8-0.html
+  report:
+    bestpractice:
+      required_fields:
+      - same_subnet
+      - distinct_roles
+      observe:
+        子网: subnet
+        用途: role_pair
+        堆栈: netstack
+- schema_version: 1.0
+  rule_id: VSL-BP-012
+  rule_name: 同一 TCP/IP 堆栈内重复 VMkernel 子网
+  category: network
+  object_type: HostSystem
+  risk_level: P2
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 6.5
+  - vSphere 6.7
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_network
+    foreach:
+      source_path: bp_network.subnet_pairs
+      item_name: record
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+    fail_when: same_subnet == True and both_iscsi_bound == False
+    pass_when: same_subnet == False or both_iscsi_bound == True
+  severity_policy:
+    type: fixed
+    default_level: P2
+  evidence_schema:
+    current_value_path: same_subnet
+    expected_value: 同一堆栈内同一子网不出现多个 VMkernel，已确认的 iSCSI 端口绑定除外。
+  report_fields:
+    title_zh: 同一 TCP/IP 堆栈内重复 VMkernel 子网
+    check_name_zh: 同一 TCP/IP 堆栈内重复 VMkernel 子网
+    plain_summary_zh: 检查同一 TCP/IP 堆栈内重复 VMkernel 子网。
+    summary_zh: 核对同一 TCP/IP 堆栈内重复 VMkernel 子网是否满足最佳实践基线。
+    failed_summary_zh: 发现不符合项。重复子网可能导致路由出口不确定。
+    business_impact_zh: 重复子网可能导致路由出口不确定。
+    technical_impact_zh: 重复子网可能导致路由出口不确定。
+    consequence_zh: 重复子网可能导致路由出口不确定。
+    remediation_zh: 核对同子网适配器的用途和绑定，拆分非 iSCSI 端口绑定的重复子网。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 核对同子网适配器的用途和绑定，拆分非 iSCSI 端口绑定的重复子网。
+    - 复核业务连通性和配置，再运行本项检查。
+  references:
+  - title: 同网段多 VMkernel 的已知例外（官方参考）
+    url: https://knowledge.broadcom.com/external/article/308257
+  - title: vSphere 网络连接
+    url: https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/vsphere/8-0/vsphere-networking-8-0.html
+  report:
+    bestpractice:
+      required_fields:
+      - same_subnet
+      observe:
+        子网: subnet
+        堆栈: netstack
+        均为绑定端口: both_iscsi_bound
+- schema_version: 1.0
+  rule_id: VSL-BP-013
+  rule_name: VMkernel 与交换机 MTU
+  category: network
+  object_type: HostSystem
+  risk_level: P2
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 6.5
+  - vSphere 6.7
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_network
+    foreach:
+      source_path: bp_network.vmks
+      item_name: record
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+    fail_when: mtu > switch_mtu
+    pass_when: not (mtu > switch_mtu)
+  severity_policy:
+    type: fixed
+    default_level: P2
+  evidence_schema:
+    current_value_path: mtu
+    expected_value: VMkernel MTU 不超过交换机 MTU，分布式交换机以 maxMtu 为准。
+  report_fields:
+    title_zh: VMkernel 与交换机 MTU
+    check_name_zh: VMkernel 与交换机 MTU
+    plain_summary_zh: 检查VMkernel 与交换机 MTU。
+    summary_zh: 核对VMkernel 与交换机 MTU是否满足最佳实践基线。
+    failed_summary_zh: 发现不符合项。高于交换机 MTU 的流量可能丢包。
+    business_impact_zh: 高于交换机 MTU 的流量可能丢包。
+    technical_impact_zh: 高于交换机 MTU 的流量可能丢包。
+    consequence_zh: 高于交换机 MTU 的流量可能丢包。
+    remediation_zh: 核对 VMkernel、虚拟交换机和物理链路 MTU。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 核对 VMkernel、虚拟交换机和物理链路 MTU。
+    - 复核业务连通性和配置，再运行本项检查。
+  references:
+  - title: VMkernel MTU 不超过虚拟交换机承载能力（官方参考）
+    url: https://knowledge.broadcom.com/external/article/416485
+  - title: vSphere 网络连接
+    url: https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/vsphere/8-0/vsphere-networking-8-0.html
+  report:
+    bestpractice:
+      required_fields:
+      - mtu
+      - switch_mtu
+      observe:
+        VMkernel MTU: mtu
+        交换机 MTU: switch_mtu
+- schema_version: 1.0
+  rule_id: VSL-BP-014
+  rule_name: 集群同用途 VMkernel 的 MTU 与 VLAN
+  category: network
+  object_type: HostSystem
+  risk_level: P2
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 6.5
+  - vSphere 6.7
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_network
+    - vmkernel_consistency_issue_count
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+    fail_when: vmkernel_consistency_issue_count > 0
+    pass_when: not (vmkernel_consistency_issue_count > 0)
+  severity_policy:
+    type: fixed
+    default_level: P2
+  evidence_schema:
+    current_value_path: vmkernel_consistency_issue_count
+    expected_value: 同一集群、同一用途的 MTU 和 VLAN 一致。
+  report_fields:
+    title_zh: 集群同用途 VMkernel 的 MTU 与 VLAN
+    check_name_zh: 集群同用途 VMkernel 的 MTU 与 VLAN
+    plain_summary_zh: 检查集群同用途 VMkernel 的 MTU 与 VLAN。
+    summary_zh: 核对集群同用途 VMkernel 的 MTU 与 VLAN是否满足最佳实践基线。
+    failed_summary_zh: 发现不符合项。配置不一致可能导致部分主机之间无法通信。
+    business_impact_zh: 配置不一致可能导致部分主机之间无法通信。
+    technical_impact_zh: 配置不一致可能导致部分主机之间无法通信。
+    consequence_zh: 配置不一致可能导致部分主机之间无法通信。
+    remediation_zh: 按用途核对集群主机的 VMkernel MTU 和端口组 VLAN。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 按用途核对集群主机的 VMkernel MTU 和端口组 VLAN。
+    - 复核业务连通性和配置，再运行本项检查。
+  references:
+  - title: vSphere 网络连接
+    url: https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/vsphere/8-0/vsphere-networking-8-0.html
+  report:
+    bestpractice:
+      required_fields:
+      - vmkernel_consistency_issue_count
+      observe:
+        不一致数: vmkernel_consistency_issue_count
+        不一致资料: vmkernel_consistency_issues
+      applies_when: in_cluster == True and vmkernel_consistency_applicable != False
+      applicability_fields:
+      - in_cluster
+- schema_version: 1.0
+  rule_id: VSL-BP-015
+  rule_name: vSAN／vMotion 巨帧配置
+  category: network
+  object_type: HostSystem
+  risk_level: P3
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 6.5
+  - vSphere 6.7
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_network
+    foreach:
+      source_path: bp_network.vmks
+      item_name: record
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+    fail_when: (mtu == 1500 and switch_mtu != 1500) or (mtu != 1500 and switch_mtu == 1500) or mtu < 1500 or switch_mtu
+      < 1500
+    pass_when: not ((mtu == 1500 and switch_mtu != 1500) or (mtu != 1500 and switch_mtu == 1500) or mtu < 1500 or
+      switch_mtu < 1500)
+  severity_policy:
+    type: fixed
+    default_level: P3
+  evidence_schema:
+    current_value_path: mtu
+    expected_value: VMkernel 和交换机均启用巨帧或均为 1500。
+  report_fields:
+    title_zh: vSAN／vMotion 巨帧配置
+    check_name_zh: vSAN／vMotion 巨帧配置
+    plain_summary_zh: 检查vSAN／vMotion 巨帧配置。
+    summary_zh: 核对vSAN／vMotion 巨帧配置是否满足最佳实践基线。
+    failed_summary_zh: 发现不符合项。同链路混用巨帧和标准帧可能影响大包传输。
+    business_impact_zh: 同链路混用巨帧和标准帧可能影响大包传输。
+    technical_impact_zh: 同链路混用巨帧和标准帧可能影响大包传输。
+    consequence_zh: 同链路混用巨帧和标准帧可能影响大包传输。
+    remediation_zh: 核对 VMkernel、虚拟交换机和物理路径的端到端 MTU。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 核对 VMkernel、虚拟交换机和物理路径的端到端 MTU。
+    - 复核业务连通性和配置，再运行本项检查。
+  references:
+  - title: vSphere 网络连接
+    url: https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/vsphere/8-0/vsphere-networking-8-0.html
+  report:
+    bestpractice:
+      required_fields:
+      - mtu
+      - switch_mtu
+      observe:
+        VMkernel MTU: mtu
+        交换机 MTU: switch_mtu
+      applies_when: vsan == True or vmotion == True
+      applicability_fields:
+      - vsan
+      - vmotion
+- schema_version: 1.0
+  rule_id: VSL-BP-016
+  rule_name: 标准交换机 IP 哈希核对
+  category: network
+  object_type: HostSystem
+  risk_level: P3
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 6.5
+  - vSphere 6.7
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_network
+    foreach:
+      source_path: bp_network.standard_teaming
+      item_name: record
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+    fail_when: policy == 'loadbalance_ip'
+    pass_when: not (policy == 'loadbalance_ip')
+  severity_policy:
+    type: fixed
+    default_level: P3
+  evidence_schema:
+    current_value_path: policy
+    expected_value: 采用 IP 哈希时，与物理交换机适用的静态 EtherChannel 配置相匹配。
+  report_fields:
+    title_zh: 标准交换机 IP 哈希核对
+    check_name_zh: 标准交换机 IP 哈希核对
+    plain_summary_zh: 检查标准交换机 IP 哈希核对。
+    summary_zh: 核对标准交换机 IP 哈希核对是否满足最佳实践基线。
+    failed_summary_zh: 发现不符合项。交换机与主机哈希配置不匹配可能导致丢包。
+    business_impact_zh: 交换机与主机哈希配置不匹配可能导致丢包。
+    technical_impact_zh: 交换机与主机哈希配置不匹配可能导致丢包。
+    consequence_zh: 交换机与主机哈希配置不匹配可能导致丢包。
+    remediation_zh: 请对照物理交换机端口通道和厂商要求人工核对 EtherChannel。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 请对照物理交换机端口通道和厂商要求人工核对 EtherChannel。
+    - 复核业务连通性和配置，再运行本项检查。
+  references:
+  - title: IP Hash 不与信标检测同时使用（官方参考）
+    url: https://knowledge.broadcom.com/external/article/321425
+  - title: IP Hash 不与信标检测同时使用（官方参考）
+    url: https://knowledge.broadcom.com/external/article?legacyId=1001938
+  - title: 标准交换机静态聚合策略一致（官方参考）
+    url: https://knowledge.broadcom.com/external/article/418550
+  - title: vSphere 网络连接
+    url: https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/vsphere/8-0/vsphere-networking-8-0.html
+  report:
+    bestpractice:
+      required_fields:
+      - policy
+      observe:
+        标准交换机 IP 哈希核对: policy
+      manual_review_zh: 采用 IP 哈希。请核对静态 EtherChannel，巡检未判为配置错误。
+- schema_version: 1.0
+  rule_id: VSL-BP-017
+  rule_name: 信标探测上联数
+  category: network
+  object_type: HostSystem
+  risk_level: P3
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 6.5
+  - vSphere 6.7
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_network
+    foreach:
+      source_path: bp_network.teaming_rows
+      item_name: record
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+    fail_when: uplink_count < minimum
+    pass_when: not (uplink_count < minimum)
+  severity_policy:
+    type: fixed
+    default_level: P3
+  evidence_schema:
+    current_value_path: uplink_count
+    expected_value: 启用信标探测时至少有 3 条物理上联。
+  report_fields:
+    title_zh: 信标探测上联数
+    check_name_zh: 信标探测上联数
+    plain_summary_zh: 检查信标探测上联数。
+    summary_zh: 核对信标探测上联数是否满足最佳实践基线。
+    failed_summary_zh: 发现不符合项。上联太少时信标不能可靠定位故障。
+    business_impact_zh: 上联太少时信标不能可靠定位故障。
+    technical_impact_zh: 上联太少时信标不能可靠定位故障。
+    consequence_zh: 上联太少时信标不能可靠定位故障。
+    remediation_zh: 核对物理上联及信标探测适用条件。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 核对物理上联及信标探测适用条件。
+    - 复核业务连通性和配置，再运行本项检查。
+  references:
+  - title: 信标探测至少三个上联（官方参考）
+    url: https://knowledge.broadcom.com/external/article/429588
+  - title: vSphere 网络连接
+    url: https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/vsphere/8-0/vsphere-networking-8-0.html
+  report:
+    bestpractice:
+      required_fields:
+      - uplink_count
+      observe:
+        物理上联数: uplink_count
+        故障检测: failure_detection
+      applies_when: failure_detection == 'beacon'
+      applicability_fields:
+      - failure_detection
+  parameters:
+    minimum: 3
+- schema_version: 1.0
+  rule_id: VSL-BP-018
+  rule_name: 端口组通知交换机
+  category: network
+  object_type: HostSystem
+  risk_level: P3
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 6.5
+  - vSphere 6.7
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_network
+    foreach:
+      source_path: bp_network.ports
+      item_name: record
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+    fail_when: notify_switches == False and nlb_unicast == False
+    pass_when: notify_switches == True or nlb_unicast == True
+  severity_policy:
+    type: fixed
+    default_level: P3
+  evidence_schema:
+    current_value_path: notify_switches
+    expected_value: 非 NLB 单播的端口组启用通知交换机。
+  report_fields:
+    title_zh: 端口组通知交换机
+    check_name_zh: 端口组通知交换机
+    plain_summary_zh: 检查端口组通知交换机。
+    summary_zh: 核对端口组通知交换机是否满足最佳实践基线。
+    failed_summary_zh: 发现不符合项。失效切换后物理交换机可能不能及时更新转发表。
+    business_impact_zh: 失效切换后物理交换机可能不能及时更新转发表。
+    technical_impact_zh: 失效切换后物理交换机可能不能及时更新转发表。
+    consequence_zh: 失效切换后物理交换机可能不能及时更新转发表。
+    remediation_zh: 核对是否为 NLB 单播例外，确认通知交换机和故障切换策略。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 核对是否为 NLB 单播例外，确认通知交换机和故障切换策略。
+    - 复核业务连通性和配置，再运行本项检查。
+  references:
+  - title: vSphere 网络连接
+    url: https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/vsphere/8-0/vsphere-networking-8-0.html
+  report:
+    bestpractice:
+      required_fields:
+      - notify_switches
+      observe:
+        通知交换机: notify_switches
+        NLB 单播例外: nlb_unicast
+      missing_zh: 通知交换机已关闭或不可读，无法确认 NLB 单播例外。
+- schema_version: 1.0
+  rule_id: VSL-BP-019
+  rule_name: 端口组安全策略
+  category: network
+  object_type: HostSystem
+  risk_level: P3
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 6.5
+  - vSphere 6.7
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_network
+    foreach:
+      source_path: bp_network.ports
+      item_name: record
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+    fail_when: promiscuous == True or mac_changes == True or forged_transmits == True
+    pass_when: promiscuous == False and mac_changes == False and forged_transmits == False
+  severity_policy:
+    type: fixed
+    default_level: P3
+  evidence_schema:
+    current_value_path: bp_network
+    expected_value: 默认拒绝混杂模式、MAC 地址更改及伪传输，业务例外应核准。
+  report_fields:
+    title_zh: 端口组安全策略
+    check_name_zh: 端口组安全策略
+    plain_summary_zh: 检查端口组安全策略。
+    summary_zh: 核对端口组安全策略是否满足最佳实践基线。
+    failed_summary_zh: 发现不符合项。放宽二层安全策略可能扩大流量监听、地址冒用风险。
+    business_impact_zh: 放宽二层安全策略可能扩大流量监听、地址冒用风险。
+    technical_impact_zh: 放宽二层安全策略可能扩大流量监听、地址冒用风险。
+    consequence_zh: 放宽二层安全策略可能扩大流量监听、地址冒用风险。
+    remediation_zh: 逐项核对三项有效配置及业务例外，确认后再收紧策略。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 逐项核对三项有效配置及业务例外，确认后再收紧策略。
+    - 复核业务连通性和配置，再运行本项检查。
+  references:
+  - title: vSphere 网络连接
+    url: https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/vsphere/8-0/vsphere-networking-8-0.html
+  report:
+    bestpractice:
+      required_fields: []
+      observe:
+        混杂模式: promiscuous
+        MAC 地址更改: mac_changes
+        伪传输: forged_transmits
+- schema_version: 1.0
+  rule_id: VSL-BP-020
+  rule_name: 分布式交换机健康检查
+  category: network
+  object_type: vCenter
+  risk_level: P2
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 6.5
+  - vSphere 6.7
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_network
+    - dvs_health_issue_count
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+    fail_when: dvs_health_issue_count > 0
+    pass_when: not (dvs_health_issue_count > 0)
+  severity_policy:
+    type: fixed
+    default_level: P2
+  evidence_schema:
+    current_value_path: dvs_health_issue_count
+    expected_value: 已运行的健康检查无 VLAN、MTU、绑定策略不匹配。
+  report_fields:
+    title_zh: 分布式交换机健康检查
+    check_name_zh: 分布式交换机健康检查
+    plain_summary_zh: 检查分布式交换机健康检查。
+    summary_zh: 核对分布式交换机健康检查是否满足最佳实践基线。
+    failed_summary_zh: 发现不符合项。虚拟与物理网络配置不一致可能影响连通性。
+    business_impact_zh: 虚拟与物理网络配置不一致可能影响连通性。
+    technical_impact_zh: 虚拟与物理网络配置不一致可能影响连通性。
+    consequence_zh: 虚拟与物理网络配置不一致可能影响连通性。
+    remediation_zh: 根据健康检查明细核对物理端口的 VLAN、MTU 和绑定配置。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 根据健康检查明细核对物理端口的 VLAN、MTU 和绑定配置。
+    - 复核业务连通性和配置，再运行本项检查。
+  references:
+  - title: 分布式交换机健康检查避免长期开启（官方参考）
+    url: https://knowledge.broadcom.com/external/article/409275
+  - title: vSphere 网络连接
+    url: https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/vsphere/8-0/vsphere-networking-8-0.html
+  report:
+    bestpractice:
+      required_fields:
+      - dvs_health_issue_count
+      observe:
+        不匹配数量: dvs_health_issue_count
+        明细: dvs_health_issues
+      applies_when: dvs_health_applicable == True
+      applicability_fields:
+      - dvs_health_applicable
+- schema_version: 1.0
+  rule_id: VSL-BP-021
+  rule_name: 管理 VMkernel 静态地址
+  category: network
+  object_type: HostSystem
+  risk_level: P3
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 6.5
+  - vSphere 6.7
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_network
+    foreach:
+      source_path: bp_network.vmks
+      item_name: record
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+    fail_when: dhcp == True
+    pass_when: not (dhcp == True)
+  severity_policy:
+    type: fixed
+    default_level: P3
+  evidence_schema:
+    current_value_path: dhcp
+    expected_value: 管理 VMkernel 使用固定地址。
+  report_fields:
+    title_zh: 管理 VMkernel 静态地址
+    check_name_zh: 管理 VMkernel 静态地址
+    plain_summary_zh: 检查管理 VMkernel 静态地址。
+    summary_zh: 核对管理 VMkernel 静态地址是否满足最佳实践基线。
+    failed_summary_zh: 发现不符合项。管理地址变化可能影响 vCenter 连通性。
+    business_impact_zh: 管理地址变化可能影响 vCenter 连通性。
+    technical_impact_zh: 管理地址变化可能影响 vCenter 连通性。
+    consequence_zh: 管理地址变化可能影响 vCenter 连通性。
+    remediation_zh: 为管理接口核对地址保留和静态配置，变更前准备回退。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 为管理接口核对地址保留和静态配置，变更前准备回退。
+    - 复核业务连通性和配置，再运行本项检查。
+  references:
+  - title: vSphere 网络连接
+    url: https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/vsphere/8-0/vsphere-networking-8-0.html
+  report:
+    bestpractice:
+      required_fields:
+      - dhcp
+      observe:
+        DHCP: dhcp
+        IP 地址: ip
+      applies_when: management == True
+      applicability_fields:
+      - management

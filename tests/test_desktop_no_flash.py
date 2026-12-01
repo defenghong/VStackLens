@@ -139,7 +139,7 @@ def test_lazy_pages_restore_settings_and_direct_control_access(tmp_path, monkeyp
     window = MainWindow(service=service, auth_service=service.theme_test_auth)
     window._plan_timer.stop()
     try:
-        assert set(window._lazy_page_factories) == {'log_analysis', 'upgrade_compat', 'license'}
+        assert set(window._lazy_page_factories) == {'log_analysis', 'upgrade_compat', 'license', 'vmware_operations'}
         assert 'log_customer_input' not in window.__dict__
         window._ensure_page('log_analysis')
         assert window.log_customer_input.text() == ""
@@ -153,6 +153,10 @@ def test_lazy_pages_restore_settings_and_direct_control_access(tmp_path, monkeyp
         # page has no legacy capability-list control and uses its normal factory.
         window._ensure_page('license')
         assert window._nov_about_page is not None
+        assert set(window._lazy_page_factories) == {'vmware_operations'}
+        assert 'operations_page' not in window.__dict__
+        window._ensure_page('vmware_operations')
+        assert not window.operations_page.panels
         assert not window._lazy_page_factories
     finally:
         if not window._batch_closing:

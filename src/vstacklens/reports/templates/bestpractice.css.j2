@@ -1,0 +1,15 @@
+:root{color-scheme:light;font-family:"Microsoft YaHei","Segoe UI",sans-serif;color:#24364A;background:#F0F3F6;line-height:1.65}
+*{box-sizing:border-box}body{margin:0}main{max-width:1200px;margin:auto;padding:32px;background:white}
+header{padding:20px 0}h1{font-size:30px;color:#163B63}h2{font-size:24px;margin-top:36px;color:#163B63}
+h3{font-size:19px;margin-top:24px;color:#163B63}h1,h2,h3,p,li{overflow-wrap:anywhere}p{white-space:pre-wrap}
+a{color:#245D91;overflow-wrap:anywhere}a:focus-visible,.table-scroll:focus-visible{outline:3px solid #245D91;outline-offset:3px}
+.table-scroll{overflow:auto;max-inline-size:100%;max-block-size:70vh;margin:16px 0;container-type:inline-size}
+table{width:100%;border-collapse:separate;border-spacing:0;min-width:600px;font-size:15px}
+caption{text-align:left;font-weight:bold;padding:8px 0;color:#163B63}
+thead{position:sticky;inset-block-start:0;z-index:1}th{background:#163B63;color:white;text-align:left}
+th,td{border-bottom:1px solid #B9C8D6;padding:9px;vertical-align:top;overflow-wrap:anywhere;white-space:pre-wrap}
+@media(max-width:650px){main{padding:16px}h1{font-size:26px}h2{font-size:22px}}
+@page{size:A4;margin:15mm}
+@media print{body{background:white}main{padding:0;max-width:none}h1,h2,h3{break-after:avoid}
+.table-scroll{overflow:visible;max-block-size:none;container-type:normal}table{min-width:0;font-size:10.5pt;table-layout:fixed}
+thead{position:static;display:table-header-group}th,td{padding:5pt}tr{break-inside:avoid}}

@@ -206,12 +206,12 @@ class KpiGrid(QFrame):
             cell=MetricCell(key,title);cell.clicked.connect(self.clicked);self.cells[key]=cell
         self.set_band('wide')
     def set_band(self,band):
-        columns=2 if band=='tiny' else 3 if band=='very_narrow' else 6
+        columns=2 if band in ('tiny','very_narrow') else len(self.cells)
         for col in range(6):self.grid.setColumnStretch(col,1 if col<columns else 0)
         for i,cell in enumerate(self.cells.values()):
             self.grid.removeWidget(cell);self.grid.addWidget(cell,i//columns,i%columns)
             self.grid.setColumnStretch(i%columns,1)
-            cell.setProperty('divider',i%columns!=0);cell.box.setContentsMargins(*( (12,8,12,8) if band!='wide' else (16,10,16,10)))
+            cell.setProperty('divider',False);cell.box.setContentsMargins(*( (12,8,12,8) if band!='wide' else (16,10,16,10)))
             cell.value.setProperty('compact',band!='wide');cell.value.style().unpolish(cell.value);cell.value.style().polish(cell.value)
             font=QFont(cell.value.font());font.setPixelSize(26 if band=='wide' else 22);cell.value.setFont(font)
             cell.style().unpolish(cell);cell.style().polish(cell)

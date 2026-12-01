@@ -6,7 +6,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QFormLayout, QF
     QTableWidgetItem, QTextEdit, QVBoxLayout, QWidget, QHeaderView)
 from PySide6.QtWidgets import QSizePolicy
 from vstacklens.desktop.widgets import (EmptyState, MetricValueLabel, NumberSummary, NoWheelComboBox, PageHeader,
-    PathLineEdit, RiskTrendChart, SectionCard, muted_label, risk_badge, status_badge)
+    PathLineEdit, RiskTrendChart, SectionCard, InspectionStartButton, STANDARD_START_LABEL, muted_label, risk_badge, status_badge)
 from vstacklens.desktop.presentation import local_time, object_name, ui_text, current_sentence
 from vstacklens.desktop.theme import COLORS, SIZES, TYPOGRAPHY
 from vstacklens.reports.customer_names import hide_rule_ids
@@ -22,13 +22,13 @@ class FoldSection(QWidget):
     def __init__(self, title, body):
         super().__init__()
         layout = QVBoxLayout(self); layout.setContentsMargins(0, 0, 0, 0); layout.setSpacing(6)
-        self.toggle = button("▸ " + title, self._toggle, quiet=True)
+        self.toggle = button("› " + title, self._toggle, quiet=True)
         self.title = title; self.body = body; self.body.hide()
         layout.addWidget(self.toggle, alignment=Qt.AlignLeft); layout.addWidget(body)
     def _toggle(self):
         self.body.setVisible(self.body.isHidden())
         if getattr(self,"external_toggle",False): self.setVisible(not self.body.isHidden())
-        self.toggle.setText(("▾ " if not self.body.isHidden() else "▸ ") + self.title)
+        self.toggle.setText(("↓ " if not self.body.isHidden() else "› ") + self.title)
 
 def table(window, headers):
     widget = QTableWidget(0, len(headers)); widget.setHorizontalHeaderLabels(headers)
@@ -242,7 +242,7 @@ class Layout3aMixin:
         self._overview = data; self.dashboard_stack.setCurrentIndex(1 if data.has_data else 0)
         self.dashboard_empty_task_status.setVisible(not data.has_data and data.latest_environment_connection_failed)
         caliber = data.customer_caliber or {}; counts = caliber.get("counts", {})
-        self.dashboard_health_value.setText(data.health_status)
+        self.dashboard_health_value.setText(ui_text(data.health_status))
         health_key = self._dashboard_health_status_key(data.health_status)
         color = {"danger": COLORS["danger"], "warning": COLORS["warning"], "success": COLORS["success"]}.get(health_key, COLORS["subtext"])
         self.conclusion_strip.setStyleSheet(f"background: {color}; border: none;")
@@ -403,7 +403,7 @@ class Layout3aMixin:
 
     def _standard_presentation(self, result=None):
         title = self.standard_summary.layout.itemAt(0).widget()
-        self.start_button.setText("重新巡检" if result else "开始标准巡检")
+        self.start_button.setText("重新巡检" if result else STANDARD_START_LABEL)
         self.start_button.setObjectName("outlineButton" if result else "primaryButton")
         self.view_standard_report_button.setObjectName("primaryButton" if result else "outlineButton")
         self.start_button.setFixedHeight(SIZES["secondary_button" if result else "primary_button"])
@@ -418,7 +418,7 @@ class Layout3aMixin:
         if result:
             caliber = result.customer_caliber
             title.setText("结果摘要")
-            self.scope_label.setText(f"{caliber.get('problem_count', '—')} 类问题 · {caliber.get('affected_total', '—')} 个对象\n{caliber.get('health', {}).get('label', '旧口径')}")
+            self.scope_label.setText(f"{caliber.get('problem_count', '—')} 类问题 · {caliber.get('affected_total', '—')} 个对象\n{self._caliber_label(result)}")
             # The completed result already carries this timestamp. Rebuilding
             # all history from the GUI thread merely to format it can freeze
             # the window after a successful inspection.
@@ -455,11 +455,7 @@ class Layout3aMixin:
                 issues.setColumnWidth(column, column_width)
         examples = state.get("risk_examples")
         if examples is not None:
-            width = examples.viewport().width()
-            examples.horizontalHeader().setSectionResizeMode(0, QHeaderView.Fixed)
-            examples.setColumnWidth(0, round(width * .21))
-            examples.horizontalHeader().setSectionResizeMode(1, QHeaderView.Fixed)
-            examples.setColumnWidth(1, round(width * (1 - SIZES["examples_value_share"] - .21)))
+            self._size_risk_example_columns()
         for name in ("dashboard_issues", "dashboard_reports_table", "inspection_tasks_table", "risk_examples"):
             widget = state.get(name)
             if widget is None:
@@ -472,6 +468,21 @@ class Layout3aMixin:
             height = SIZES["table_header"] + sum(widget.rowHeight(row) for row in range(widget.rowCount()))
             widget.setMinimumHeight(height)
             widget.setMaximumHeight(height)
+
+    def _size_risk_example_columns(self):
+        table = self.risk_examples
+        width = table.viewport().width()
+        header = table.horizontalHeader()
+        if width <= 0 or table.columnCount() < 2:
+            return
+        # Give ordinary names their measured width while keeping room for the evidence.
+        natural = table.sizeHintForColumn(0) + 2 * SIZES["cell_padding"]
+        object_width = min(max(natural, round(width * .21)), round(width * .48))
+        header.setSectionResizeMode(0, QHeaderView.Fixed)
+        table.setColumnWidth(0, object_width)
+        if table.columnCount() > 2:
+            header.setSectionResizeMode(1, QHeaderView.Fixed)
+            table.setColumnWidth(1, round((width - object_width) * .30))
 
     def _inspection_config_panel(self):
         card = SectionCard("巡检配置"); form = QFormLayout(); form.setVerticalSpacing(10)
@@ -521,7 +532,10 @@ class Layout3aMixin:
         logs.layout.addLayout(log_actions)
         self.logs_fold = FoldSection("详细运行记录", logs); card.layout.addWidget(self.logs_fold)
         actions = QHBoxLayout(); self.cancel_inspection_button = button("取消巡检", self._cancel_inspection); self.cancel_inspection_button.hide(); self.cancel_inspection_button.setEnabled(False)
-        self.start_button = button("开始标准巡检", self._start_inspection, primary=True)
+        self.start_button = InspectionStartButton()
+        self.start_button.setObjectName("primaryButton")
+        self.start_button.setFixedHeight(SIZES["primary_button"])
+        self.start_button.clicked.connect(self._start_inspection)
         actions.addStretch(1); actions.addWidget(self.cancel_inspection_button); actions.addWidget(self.start_button); card.layout.addLayout(actions)
         self.inspection_result_label = muted_label(""); self.inspection_result_label.hide(); card.layout.addWidget(self.inspection_result_label)
         result = QHBoxLayout()
@@ -601,25 +615,34 @@ class Layout3aMixin:
         self.risk_title_strip = QFrame(); self.risk_title_strip.setFixedSize(SIZES["title_strip_width"], SIZES["title_strip_height"])
         detail_heading = QHBoxLayout(); detail_heading.addWidget(self.risk_title_strip); detail_heading.addWidget(self.risk_title, 1)
         detail_heading.addWidget(button("关闭详情", self._close_risk_details, quiet=True))
+        detail_meta = QHBoxLayout()
+        self.risk_badge_row = QHBoxLayout()
+        detail_meta.addLayout(self.risk_badge_row)
+        detail_meta.addStretch(1)
+        self.risk_object_count = muted_label("")
+        self.risk_object_count.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        detail_meta.addWidget(self.risk_object_count)
+        self.risk_detail_card.layout.addLayout(detail_meta)
         self.risk_detail_card.layout.addLayout(detail_heading)
-        self.risk_badge_row = QHBoxLayout(); self.risk_detail_card.layout.addLayout(self.risk_badge_row)
-        self.risk_object_count = muted_label(""); self.risk_detail_card.layout.addWidget(self.risk_object_count)
         self.risk_evidence_hint = muted_label(""); self.risk_evidence_hint.setWordWrap(True)
         self.risk_detail_card.layout.addWidget(self.risk_evidence_hint); self.risk_evidence_hint.hide()
         self.risk_current = QLabel(); self.risk_advice = QLabel()
         for item in (self.risk_current, self.risk_advice):
             item.setWordWrap(True); item.setObjectName("detailBody"); item.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        for title, body in (("当前情况", self.risk_current), ("建议", self.risk_advice)):
+        for title, body in (("当前情况", self.risk_current), ("处理建议", self.risk_advice)):
             divider = QFrame(); divider.setObjectName("conclusionDivider"); divider.setFixedHeight(1)
             self.risk_detail_card.layout.addWidget(divider)
-            section = QVBoxLayout(); section.setSpacing(4); label = QLabel(title); label.setObjectName("detailHeading")
+            section = QVBoxLayout(); section.setSpacing(4); label = QLabel(title); label.setObjectName("riskDetailCaption")
             section.addWidget(label); section.addWidget(body); self.risk_detail_card.layout.addLayout(section)
         divider = QFrame(); divider.setObjectName("conclusionDivider"); divider.setFixedHeight(1)
         self.risk_detail_card.layout.addWidget(divider)
-        label = QLabel("相关对象示例"); label.setObjectName("detailHeading"); self.risk_detail_card.layout.addWidget(label)
+        label = QLabel("相关对象"); label.setObjectName("riskDetailCaption"); self.risk_detail_card.layout.addWidget(label)
         self.risk_examples = table(self, ["对象类型", "对象名称", "当前情况"]); self.risk_detail_card.layout.addWidget(self.risk_examples)
+        self.risk_examples.setObjectName("riskExamples")
+        self.risk_examples.setTextElideMode(Qt.ElideRight)
         self.risk_examples.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        row = QHBoxLayout(); row.addWidget(button("查看对象明细", self._show_object_details))
+        row = QHBoxLayout(); row.addStretch(1)
+        row.addWidget(button("查看对象明细", self._show_object_details))
         row.addWidget(button("查看关联报告", self._show_latest_standard_report))
         self.risk_detail = QTextEdit(); self.risk_detail.setReadOnly(True); self.risk_detail.hide(); self.risk_detail_card.layout.addWidget(self.risk_detail)
         self.risk_detail_card.layout.addStretch(1); self.risk_detail_card.layout.addLayout(row)
@@ -749,10 +772,14 @@ class Layout3aMixin:
         color = COLORS.get(category["priority"], COLORS["subtext"])
         self.risk_title_strip.setStyleSheet(f"background:{color};border:none;")
         self._clear_layout(self.risk_badge_row)
-        badge = QLabel("不进入客户报告：" + reason) if reason else risk_badge(category["priority"])
+        from vstacklens.desktop.inspection_v5 import LEVEL_NAMES, affected_object_summary, pill
+        level = category["priority"]
+        badge = pill("不进入客户报告：" + reason) if reason else pill(
+            f"{level} {LEVEL_NAMES[level]}", level) if level in LEVEL_NAMES else risk_badge(level)
         self.risk_badge_row.addWidget(badge, alignment=Qt.AlignLeft)
         count = category.get("affected_object_count")
-        self.risk_object_count.setText(f"影响对象：{count} 个" if count is not None else "")
+        summary = affected_object_summary(category)
+        self.risk_object_count.setText(summary or (f"{count} 个对象" if count is not None else ""))
         model = self._list_result_model() if hasattr(self, "_list_result_model") else {}
         run_id = model.get("run_id") or self.__dict__.get("_caliber_run_id")
         projection = self.__dict__.get("_customer_risk_view", {}).get(run_id, {})
@@ -789,8 +816,15 @@ class Layout3aMixin:
             self.risk_examples.setColumnCount(len(headers))
             self.risk_examples.setHorizontalHeaderLabels(headers)
             fill_table(self.risk_examples, examples)
-            self.risk_examples.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
-            self.risk_examples.resizeColumnsToContents()
+            header = self.risk_examples.horizontalHeader()
+            header.setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+            header.setSectionResizeMode(QHeaderView.Stretch)
+            for row_index in range(self.risk_examples.rowCount()):
+                for column in range(self.risk_examples.columnCount()):
+                    cell = self.risk_examples.item(row_index, column)
+                    if cell is not None:
+                        cell.setTextAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+            self._size_risk_example_columns()
             self.risk_examples.horizontalScrollBar().setValue(0)
             self.risk_examples.resizeRowsToContents()
             limited = False

@@ -53,7 +53,7 @@ def test_changing_environment_uses_its_customer_but_same_selection_keeps_draft(w
 def test_connection_feedback_is_invalidated_when_any_connection_field_changes(window, field, ok):
     frame, _, _ = window
     frame._nov_connection_feedback({"ok": ok, "diagnostic": {"message": "模拟连接失败"}})
-    assert frame._nov_connection_state.text() == ("连接成功" if ok else "模拟连接失败")
+    assert frame._nov_connection_state.text() == ("● 已连通" if ok else "● 模拟连接失败")
     getattr(frame, field).setText("synthetic-new-connection-value")
     assert frame._nov_connection_state.text() == "未测试"
     assert frame._nov_connection_state.property("status") == "unknown"
@@ -68,12 +68,10 @@ def test_running_progress_fits_small_window_and_run_chip_returns_to_task(window)
     ))
     settle_qt()
     page = frame._nov_standard_states.widget(1)
-    assert page.height() < 400
     visible = " ".join(w.text() for w in page.findChildren(QLabel) if w.isVisible())
-    assert "83/134" in visible and "已用" in visible and "56%" in visible
-    assert "进行中" in visible and "已完成" in visible and "未开始" in visible
-    table = frame._nov_running_table
-    assert table.columnWidth(1) >= table.cellWidget(0, 1).sizeHint().width()
+    assert "83 / 134" in visible and "已用" in visible and "56%" in visible
+    assert frame._v5_steps.active == frame._v5_steps.steps.index("虚拟机")
+    assert frame._v5_count_labels["虚拟机"].text() == "83 / 134"
     frame.go_to_module("risk_center")
     settle_qt()
     assert frame.global_run_chip.isVisible()

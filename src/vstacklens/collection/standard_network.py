@@ -56,12 +56,13 @@ def _vmkernel_switches(network):
             yield vnic, None, label, None
 
 
-def _vmkernel_roles(config):
+def _vmkernel_roles(config, *, preserve_kinds=False):
     selections = sequence(field(field(config, "virtualNicManagerInfo"), "netConfig"))
+    complete = selections is not None
     roles = defaultdict(set)
     for row in selections or ():
         role = str(field(row, "nicType") or "").casefold()
-        if role in {"vsanwitness", "vsanexternal"}:
+        if not preserve_kinds and role in {"vsanwitness", "vsanexternal"}:
             role = "vsan"
         if not role:
             continue
@@ -69,7 +70,9 @@ def _vmkernel_roles(config):
             match = re.search(r"vmk[0-9]+$", str(field(selected, "device") or selected), re.IGNORECASE)
             if match:
                 roles[match[0].casefold()].add(role)
-    return roles, selections is not None
+            elif preserve_kinds:
+                complete = False
+    return roles, complete
 
 
 def nfs_mounts_by_host(datastores):
@@ -120,7 +123,7 @@ def _route_device(network, endpoint):
     return None
 
 
-def _storage_roles(host, config, nfs_mounts):
+def _storage_roles(host, config, nfs_mounts, *, observe_binding=None):
     network = field(config, "network")
     roles = defaultdict(set)
     unread = set()
@@ -151,6 +154,8 @@ def _storage_roles(host, config, nfs_mounts):
         if not device or (mode == "notsupported" and field(adapter, "isSoftwareBased") is not True):
             continue
         ports = sequence(optional_read(query, iScsiHbaName=device)) if callable(query) and mode != "notsupported" else None
+        if observe_binding is not None:
+            observe_binding(device, [] if mode == "notsupported" else ports)
         if ports:
             for port in ports:
                 vnic = field(port, "vnicDevice") or field(field(port, "vnic"), "device")

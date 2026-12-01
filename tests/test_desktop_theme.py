@@ -82,7 +82,7 @@ def test_zero_count_retains_size_and_uses_normal_weight() -> None:
 
 
 @pytest.mark.parametrize("theme_name", ("dark", "light"))
-def test_risk_labels_use_level_background_and_white_text(theme_name: str) -> None:
+def test_risk_labels_use_tinted_capsules_and_level_text(theme_name: str) -> None:
     app = _application()
     apply_application_theme(app, theme_name)
     for level in ("P1", "P2", "P3", "P4"):
@@ -90,9 +90,11 @@ def test_risk_labels_use_level_background_and_white_text(theme_name: str) -> Non
         badge.resize(120, 32)
         badge.show()
         app.processEvents()
-        assert badge.palette().color(badge.foregroundRole()).name().upper() == COLORS["button_text"]
+        role = "neutral" if level == "P4" else level
+        assert badge.palette().color(badge.foregroundRole()).name().upper() == COLORS[role]
+        assert badge.sizeHint().height() >= 19
         # Sample solid interior away from the text and rounded corners.
-        assert badge.grab().toImage().pixelColor(3, 3).name().upper() == COLORS[level]
+        assert badge.grab().toImage().pixelColor(8, badge.height()//2).name().upper() == COLORS[role + "_bg"]
         badge.close()
 
 

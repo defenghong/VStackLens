@@ -32,7 +32,7 @@ class RuleExecutor:
             self.plugins.register(ServerCompatibilityPlugin.name, ServerCompatibilityPlugin(hcl_store))
             self.plugins.register(VsphereLifecyclePlugin.name, VsphereLifecyclePlugin())
 
-    def execute(self, run: RunContext, inventory: CanonicalInventory, rules: list[RuleDefinition]) -> list[dict[str, Any]]:
+    def execute(self, run: RunContext, inventory: CanonicalInventory, rules: list[RuleDefinition], *, cancel=None) -> list[dict[str, Any]]:
         from vstacklens.inventory.vm_roles import nsx_manager_asset_keys, resource_role_evidence
         vms = [obj.model_dump() for obj in inventory.by_type('VirtualMachine')]
         managers = nsx_manager_asset_keys(vms)
@@ -45,6 +45,8 @@ class RuleExecutor:
             if rule.condition.plugin_name == VsphereLifecyclePlugin.name and rule.object_type == "HostSystem":
                 targets = esxi_version_groups(targets)
             for target in targets:
+                if cancel is not None and cancel():
+                    return results
                 results.append(self._execute_one(run, rule, target, resource_roles=resource_roles))
         return results
 

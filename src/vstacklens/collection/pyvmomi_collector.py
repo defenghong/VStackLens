@@ -271,25 +271,31 @@ class PyVmomiCollector:
         snapshot = None
         objects: list[dict[str, Any]] = []
         instance_uuid: str | None = None
+        bestpractice = "bestpractice" in plan.plugin_sources
+        bestpractice_notes: list[str] = []
+        bp_complete = False
 
         def result(status: str) -> dict[str, Any]:
             return {
                 "objects": objects, "collection_status": status, "collection_warnings": self._collection_warnings,
                 "collection_diagnostics": self._collection_diagnostics, "collection_metrics": metrics.data,
+                **({"collection_notes": bestpractice_notes, "inventory_complete": bp_complete} if bestpractice else {}),
             }
 
         try:
             from pyVmomi.SoapAdapter import SoapStubAdapter
-            from vstacklens.collection.soap_read_recovery import SoapReadRecovery
+            from vstacklens.collection.soap_read_recovery import CollectionSessionLost, SoapReadRecovery
 
             if isinstance(raw_stub, SoapStubAdapter):
                 self._soap_recovery = SoapReadRecovery(
                     raw_stub, self.retry_attempts, self.cancel_requested, metrics,
                     lambda: self._renew_soap_session(raw_stub, ssl_context, instance_uuid),
                 )
-            snapshot = begin_scope(
-                raw_stub,
-                cache_paths_by_type={
+            if bestpractice:
+                from vstacklens.collection.bestpractice_inventory import collect_bestpractice, snapshot_paths
+                observed_paths = snapshot_paths(plan, vim)
+            else:
+                observed_paths = {
                     vim.ManagedEntity: ("name", "parent"),
                     vim.ClusterComputeResource: ("configurationEx", "host", "datastore", "configIssue"),
                     vim.HostSystem: ("config", "hardware", "summary", "runtime", "configIssue", "vm", "configManager"),
@@ -297,7 +303,10 @@ class PyVmomiCollector:
                     vim.VirtualMachine: ("config", "datastore", "snapshot", "runtime", "guest", "summary"),
                     vim.DistributedVirtualSwitch: ("config", "uuid", "runtime"),
                     vim.dvs.DistributedVirtualPortgroup: ("config", "key"),
-                },
+                }
+            snapshot = begin_scope(
+                raw_stub,
+                cache_paths_by_type=observed_paths,
                 cancelled=self.cancel_requested,
                 warning=snapshot_events.append,
             )
@@ -308,6 +317,18 @@ class PyVmomiCollector:
             instance_uuid = str(self._safe_getattr(about, "instanceUuid", context="vcenter.instanceUuid") or "") or None
             if self.identity_validator:
                 self.identity_validator(instance_uuid or "")
+            if bestpractice:
+                try:
+                    status = collect_bestpractice(
+                        self, context, plan, service_instance, content, snapshot, objects, progress, bestpractice_notes,
+                    )
+                except CollectionSessionLost:
+                    if not objects:
+                        raise
+                    bestpractice_notes.append("vCenter 会话中断，已保留此前取得的配置。")
+                    return result("degraded")
+                bp_complete = True
+                return result(status)
             self._emit_progress(progress, "collecting_environment", 20)
             self._emit_progress(progress, "collecting_clusters", 25)
             with metrics.phase("inventory"):

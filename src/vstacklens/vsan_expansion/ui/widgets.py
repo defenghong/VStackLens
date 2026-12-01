@@ -2,24 +2,36 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QColor
+from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import (QCheckBox, QFrame, QGridLayout, QHBoxLayout, QLabel,
                              QLineEdit, QPlainTextEdit, QPushButton, QTableWidget,
                              QTableWidgetItem, QVBoxLayout, QWidget, QHeaderView,
-                             QAbstractItemView)
+                             QAbstractItemView, QStyledItemDelegate)
 
 from vstacklens.desktop import theme
 from .presentation import readable
 
 
-def label(text, *, title=False, color=None):
+TONE_ROLE = Qt.ItemDataRole.UserRole + 1
+
+
+class ToneDelegate(QStyledItemDelegate):
+    def initStyleOption(self, option, index):
+        super().initStyleOption(option, index)
+        tone = index.data(TONE_ROLE)
+        if tone:
+            option.palette.setColor(QPalette.ColorRole.Text, QColor(theme.COLORS[tone]))
+
+
+def label(text, *, title=False, tone=None):
     widget = QLabel(readable(text))
+    widget.setTextFormat(Qt.TextFormat.PlainText)
     widget.setWordWrap(True)
     widget.setTextInteractionFlags(Qt.TextSelectableByMouse)
     if title:
-        widget.setStyleSheet("font-size:17px;font-weight:600;")
-    if color:
-        widget.setStyleSheet(f"color:{color};")
+        widget.setObjectName("sectionTitle")
+    if tone:
+        widget.setProperty("opsTone", tone)
     return widget
 
 
@@ -49,6 +61,7 @@ def table(headers, rows, *, max_height=320):
     widget.setAlternatingRowColors(False)
     widget.setEditTriggers(QAbstractItemView.NoEditTriggers)
     widget.setSelectionBehavior(QAbstractItemView.SelectRows)
+    widget.setItemDelegate(ToneDelegate(widget))
     widget.verticalHeader().setVisible(False)
     widget.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
     widget.horizontalHeader().setStretchLastSection(True)
@@ -64,17 +77,14 @@ def table(headers, rows, *, max_height=320):
 
 
 def pill(text, grade):
-    color = theme.COLORS[{"block": "danger", "confirm": "warning", "pass": "success"}.get(grade, "subtext")]
-    widget = label(text)
-    widget.setStyleSheet(f"font-weight:600;color:{color};")
-    return widget
+    return label(text, tone={"block": "danger", "confirm": "warning", "pass": "success"}.get(grade, "subtext"))
 
 
 class CheckCard(QFrame):
     confirmation = Signal(str, bool, str)
     reread = Signal(str)
 
-    def __init__(self, finding, confirmed=False, note=""):
+    def __init__(self, finding, confirmed=False, note="", *, can_confirm=True):
         super().__init__()
         self.finding = finding
         self.setObjectName("checkCard")
@@ -95,7 +105,7 @@ class CheckCard(QFrame):
             heading = label(name)
             heading.setMinimumWidth(112)
             heading.setAlignment(Qt.AlignTop)
-            heading.setStyleSheet("font-weight:600;")
+            heading.setObjectName("sectionTitle")
             grid.addWidget(heading, index, 0)
             grid.addWidget(label(value), index, 1)
         grid.setColumnStretch(1, 1)
@@ -105,7 +115,7 @@ class CheckCard(QFrame):
         self.note.setPlaceholderText("确认备注（可选）")
         self.check = QCheckBox("确认继续")
         self.check.setChecked(confirmed)
-        if finding.grade == "confirm":
+        if finding.grade == "confirm" and can_confirm:
             actions.addWidget(self.check)
             actions.addWidget(self.note, 1)
             self.check.toggled.connect(lambda state: self.confirmation.emit(finding.code, state, self.note.text()))
@@ -116,6 +126,7 @@ class CheckCard(QFrame):
             actions.addWidget(refresh)
         actions.addStretch()
         details_button = QPushButton("展开数据来源")
+        details_button.setObjectName("quietButton")
         details_button.setCheckable(True)
         actions.addWidget(details_button)
         layout.addLayout(actions)

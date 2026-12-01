@@ -200,7 +200,7 @@ def test_product_context_cannot_override_batch_plan_or_explicit_vcenter_scope(pr
     window.go_to_module("asset_center")
     wait_for_refresh(window)
     assert ids["vc"] in window._active_environment_group.member_ids
-    assert window.environment_tab_buttons[ids["vc"]].isChecked()
+    assert window.environment_actions[ids["vc"]].isChecked()
 
 
 def test_same_vcenter_archive_restores_unconfirmed_site_and_readonly_state(product_window):

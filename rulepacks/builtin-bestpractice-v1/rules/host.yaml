@@ -1,0 +1,846 @@
+rules:
+- schema_version: 1.0
+  rule_id: VSL-BP-101
+  rule_name: NTP 配置和运行状态
+  category: host
+  object_type: HostSystem
+  risk_level: P2
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 6.5
+  - vSphere 6.7
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_host_config
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+    fail_when: ntp_count == 0 or ntp_running == False
+    pass_when: ntp_count != None and ntp_count > 0 and ntp_running == True
+  severity_policy:
+    type: fixed
+    default_level: P2
+  evidence_schema:
+    current_value_path: ntp_count
+    expected_value: 配置 NTP 且 ntpd 正在运行。
+  report_fields:
+    title_zh: NTP 配置和运行状态
+    check_name_zh: NTP 配置和运行状态
+    plain_summary_zh: 检查NTP 配置和运行状态。
+    summary_zh: 核对NTP 配置和运行状态是否满足最佳实践基线。
+    failed_summary_zh: 发现不符合项。失去统一时间会影响日志关联和认证。
+    business_impact_zh: 失去统一时间会影响日志关联和认证。
+    technical_impact_zh: 失去统一时间会影响日志关联和认证。
+    consequence_zh: 失去统一时间会影响日志关联和认证。
+    remediation_zh: 配置可达的 NTP 服务并确认同步状态。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 配置可达的 NTP 服务并确认同步状态。
+    - 复核业务连通性和配置，再运行本项检查。
+  references:
+  - title: ESXi 使用权威时间源（官方参考）
+    url: https://knowledge.broadcom.com/external/article/318545
+  - title: vSphere 主机管理
+    url: https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/vsphere/8-0/vsphere-single-host-management-vmware-host-client-8-0.html
+  report:
+    bestpractice:
+      required_fields: []
+      observe:
+        NTP 服务器: ntp_servers
+        ntpd 已运行: ntp_running
+- schema_version: 1.0
+  rule_id: VSL-BP-102
+  rule_name: NTP 冗余和启动策略
+  category: host
+  object_type: HostSystem
+  risk_level: P3
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 6.5
+  - vSphere 6.7
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_host_config
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+    fail_when: (ntp_count != None and ntp_count < 2) or ntp_autostart == False
+    pass_when: ntp_count != None and ntp_count >= 2 and ntp_autostart == True
+  severity_policy:
+    type: fixed
+    default_level: P3
+  evidence_schema:
+    current_value_path: ntp_count
+    expected_value: 至少 2 个 NTP 服务器，并配置 ntpd 随主机启动。
+  report_fields:
+    title_zh: NTP 冗余和启动策略
+    check_name_zh: NTP 冗余和启动策略
+    plain_summary_zh: 检查NTP 冗余和启动策略。
+    summary_zh: 核对NTP 冗余和启动策略是否满足最佳实践基线。
+    failed_summary_zh: 发现不符合项。单一时间源或重启后停用会中断时间同步。
+    business_impact_zh: 单一时间源或重启后停用会中断时间同步。
+    technical_impact_zh: 单一时间源或重启后停用会中断时间同步。
+    consequence_zh: 单一时间源或重启后停用会中断时间同步。
+    remediation_zh: 配置两个可用时间源并检查 ntpd 启动策略。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 配置两个可用时间源并检查 ntpd 启动策略。
+    - 复核业务连通性和配置，再运行本项检查。
+  references:
+  - title: NTP 服务启动与策略（官方参考）
+    url: https://knowledge.broadcom.com/external/article/317537
+  - title: vSphere 主机管理
+    url: https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/vsphere/8-0/vsphere-single-host-management-vmware-host-client-8-0.html
+  report:
+    bestpractice:
+      required_fields: []
+      observe:
+        NTP 服务器: ntp_servers
+        随主机启动: ntp_autostart
+- schema_version: 1.0
+  rule_id: VSL-BP-103
+  rule_name: 主机时间偏差
+  category: host
+  object_type: HostSystem
+  risk_level: P2
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 6.5
+  - vSphere 6.7
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - host_clock_offset_seconds
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+    fail_when: host_clock_offset_seconds > 60
+    pass_when: not (host_clock_offset_seconds > 60)
+  severity_policy:
+    type: fixed
+    default_level: P2
+  evidence_schema:
+    current_value_path: host_clock_offset_seconds
+    expected_value: 与 vCenter 的已确认时间偏差不超过 60 秒。
+  report_fields:
+    title_zh: 主机时间偏差
+    check_name_zh: 主机时间偏差
+    plain_summary_zh: 检查主机时间偏差。
+    summary_zh: 核对主机时间偏差是否满足最佳实践基线。
+    failed_summary_zh: 发现不符合项。时间偏差过大会影响身份校验和故障还原。
+    business_impact_zh: 时间偏差过大会影响身份校验和故障还原。
+    technical_impact_zh: 时间偏差过大会影响身份校验和故障还原。
+    consequence_zh: 时间偏差过大会影响身份校验和故障还原。
+    remediation_zh: 检查时间源与网络可达性，修复时钟漂移。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 检查时间源与网络可达性，修复时钟漂移。
+    - 复核业务连通性和配置，再运行本项检查。
+  references:
+  - title: vSphere 主机管理
+    url: https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/vsphere/8-0/vsphere-single-host-management-vmware-host-client-8-0.html
+  report:
+    bestpractice:
+      required_fields:
+      - host_clock_offset_seconds
+      observe:
+        偏差（秒）: host_clock_offset_seconds
+- schema_version: 1.0
+  rule_id: VSL-BP-104
+  rule_name: DNS 服务器冗余
+  category: host
+  object_type: HostSystem
+  risk_level: P3
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 6.5
+  - vSphere 6.7
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_host_config
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+    fail_when: dns_count < 2
+    pass_when: not (dns_count < 2)
+  severity_policy:
+    type: fixed
+    default_level: P3
+  evidence_schema:
+    current_value_path: dns_count
+    expected_value: 至少配置 2 个有效的 DNS 服务器。
+  report_fields:
+    title_zh: DNS 服务器冗余
+    check_name_zh: DNS 服务器冗余
+    plain_summary_zh: 检查DNS 服务器冗余。
+    summary_zh: 核对DNS 服务器冗余是否满足最佳实践基线。
+    failed_summary_zh: 发现不符合项。单个 DNS 服务器故障可能影响主机解析。
+    business_impact_zh: 单个 DNS 服务器故障可能影响主机解析。
+    technical_impact_zh: 单个 DNS 服务器故障可能影响主机解析。
+    consequence_zh: 单个 DNS 服务器故障可能影响主机解析。
+    remediation_zh: 核对本环境 DNS 地址、域名和正反向解析。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 核对本环境 DNS 地址、域名和正反向解析。
+    - 复核业务连通性和配置，再运行本项检查。
+  references:
+  - title: vSphere 主机管理
+    url: https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/vsphere/8-0/vsphere-single-host-management-vmware-host-client-8-0.html
+  report:
+    bestpractice:
+      required_fields:
+      - dns_count
+      observe:
+        DNS 服务器: dns_servers
+        主机名: dns_hostname
+        域名: dns_domain
+- schema_version: 1.0
+  rule_id: VSL-BP-105
+  rule_name: 远程 Syslog
+  category: host
+  object_type: HostSystem
+  risk_level: P3
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 6.5
+  - vSphere 6.7
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_host_config
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+    fail_when: length(syslog_targets) == 0
+    pass_when: not (length(syslog_targets) == 0)
+  severity_policy:
+    type: fixed
+    default_level: P3
+  evidence_schema:
+    current_value_path: syslog_targets
+    expected_value: 配置远程 Syslog 日志目的端。
+  report_fields:
+    title_zh: 远程 Syslog
+    check_name_zh: 远程 Syslog
+    plain_summary_zh: 检查远程 Syslog。
+    summary_zh: 核对远程 Syslog是否满足最佳实践基线。
+    failed_summary_zh: 发现不符合项。主机故障或重启后可能缺少可追溯日志。
+    business_impact_zh: 主机故障或重启后可能缺少可追溯日志。
+    technical_impact_zh: 主机故障或重启后可能缺少可追溯日志。
+    consequence_zh: 主机故障或重启后可能缺少可追溯日志。
+    remediation_zh: 核对远程 Syslog 的持久接收、连通性和留存。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 核对远程 Syslog 的持久接收、连通性和留存。
+    - 复核业务连通性和配置，再运行本项检查。
+  references:
+  - title: ESXi 日志持久化（官方参考）
+    url: https://knowledge.broadcom.com/external/article/302451
+  - title: vSphere 主机管理
+    url: https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/vsphere/8-0/vsphere-single-host-management-vmware-host-client-8-0.html
+  report:
+    bestpractice:
+      required_fields:
+      - syslog_targets
+      observe:
+        远程日志目的端: syslog_targets
+- schema_version: 1.0
+  rule_id: VSL-BP-106
+  rule_name: Scratch 持久存储
+  category: host
+  object_type: HostSystem
+  risk_level: P3
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 6.5
+  - vSphere 6.7
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_host_config
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+    fail_when: scratch_persistent == False
+    pass_when: not (scratch_persistent == False)
+  severity_policy:
+    type: fixed
+    default_level: P3
+  evidence_schema:
+    current_value_path: scratch_persistent
+    expected_value: Scratch 当前目录与生效配置指向持久存储。
+  report_fields:
+    title_zh: Scratch 持久存储
+    check_name_zh: Scratch 持久存储
+    plain_summary_zh: 检查Scratch 持久存储。
+    summary_zh: 核对Scratch 持久存储是否满足最佳实践基线。
+    failed_summary_zh: 发现不符合项。重启可能丢失本地日志及临时诊断资料。
+    business_impact_zh: 重启可能丢失本地日志及临时诊断资料。
+    technical_impact_zh: 重启可能丢失本地日志及临时诊断资料。
+    consequence_zh: 重启可能丢失本地日志及临时诊断资料。
+    remediation_zh: 核对已配置与当前 Scratch 目录，迁往持久存储。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 核对已配置与当前 Scratch 目录，迁往持久存储。
+    - 复核业务连通性和配置，再运行本项检查。
+  references:
+  - title: scratch 位于持久存储（官方参考）
+    url: https://knowledge.broadcom.com/external/article/317689
+  - title: vSphere 主机管理
+    url: https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/vsphere/8-0/vsphere-single-host-management-vmware-host-client-8-0.html
+  report:
+    bestpractice:
+      required_fields:
+      - scratch_persistent
+      observe:
+        配置目录: scratch_configured
+        实际目录: scratch_current
+- schema_version: 1.0
+  rule_id: VSL-BP-107
+  rule_name: SSH 运行和启动策略
+  category: host
+  object_type: HostSystem
+  risk_level: P3
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 6.5
+  - vSphere 6.7
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_host_config
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+    fail_when: ssh_running == True or ssh_autostart == True
+    pass_when: ssh_running == False and ssh_autostart == False
+  severity_policy:
+    type: fixed
+    default_level: P3
+  evidence_schema:
+    current_value_path: ssh_running
+    expected_value: 日常停止 SSH，且不随主机启动。
+  report_fields:
+    title_zh: SSH 运行和启动策略
+    check_name_zh: SSH 运行和启动策略
+    plain_summary_zh: 检查SSH 运行和启动策略。
+    summary_zh: 核对SSH 运行和启动策略是否满足最佳实践基线。
+    failed_summary_zh: 发现不符合项。日常开放远程维护服务会扩大管理面。
+    business_impact_zh: 日常开放远程维护服务会扩大管理面。
+    technical_impact_zh: 日常开放远程维护服务会扩大管理面。
+    consequence_zh: 日常开放远程维护服务会扩大管理面。
+    remediation_zh: 核对维护用途，结束后停止 SSH 并检查启动策略。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 核对维护用途，结束后停止 SSH 并检查启动策略。
+    - 复核业务连通性和配置，再运行本项检查。
+  references:
+  - title: ESXi SSH 在无需使用时关闭（官方参考）
+    url: https://knowledge.broadcom.com/external/article/415434
+  - title: vSphere 主机管理
+    url: https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/vsphere/8-0/vsphere-single-host-management-vmware-host-client-8-0.html
+  report:
+    bestpractice:
+      required_fields: []
+      observe:
+        正在运行: ssh_running
+        随主机启动: ssh_autostart
+- schema_version: 1.0
+  rule_id: VSL-BP-108
+  rule_name: ESXi Shell 和超时
+  category: host
+  object_type: HostSystem
+  risk_level: P3
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 6.5
+  - vSphere 6.7
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_host_config
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+    fail_when: shell_running == True or shell_autostart == True or shell_idle_timeout <= 0 or shell_timeout <= 0
+    pass_when: not (shell_running == True or shell_autostart == True or shell_idle_timeout <= 0 or shell_timeout
+      <= 0)
+  severity_policy:
+    type: fixed
+    default_level: P3
+  evidence_schema:
+    current_value_path: shell_running
+    expected_value: 日常关闭 Shell、禁止随主机启动并设置交互和可用性超时。
+  report_fields:
+    title_zh: ESXi Shell 和超时
+    check_name_zh: ESXi Shell 和超时
+    plain_summary_zh: 检查ESXi Shell 和超时。
+    summary_zh: 核对ESXi Shell 和超时是否满足最佳实践基线。
+    failed_summary_zh: 发现不符合项。长期开放本地维护入口及无超时会增加管理风险。
+    business_impact_zh: 长期开放本地维护入口及无超时会增加管理风险。
+    technical_impact_zh: 长期开放本地维护入口及无超时会增加管理风险。
+    consequence_zh: 长期开放本地维护入口及无超时会增加管理风险。
+    remediation_zh: 核对 Shell 的两项超时和启动策略，维护结束后关闭。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 核对 Shell 的两项超时和启动策略，维护结束后关闭。
+    - 复核业务连通性和配置，再运行本项检查。
+  references:
+  - title: ESXi Shell 空闲会话超时（官方参考）
+    url: https://github.com/vmware/vcf-security-and-compliance-guidelines/blob/main/security-configuration-hardening-guide/vsphere/7.0/VMware%20vSphere%20Security%20Configuration%20Guide%207%20-%20Controls.xlsx（2026-11-30
+  - title: ESXi Shell 空闲会话超时（官方参考）
+    url: https://github.com/vmware/vcf-security-and-compliance-guidelines/blob/main/security-configuration-hardening-guide/vsphere/8.0/vmware-vsphere-security-configuration-guide-8-controls.csv（2026-11-30
+  - title: vSphere 主机管理
+    url: https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/vsphere/8-0/vsphere-single-host-management-vmware-host-client-8-0.html
+  report:
+    bestpractice:
+      required_fields:
+      - shell_running
+      - shell_autostart
+      - shell_idle_timeout
+      - shell_timeout
+      observe:
+        正在运行: shell_running
+        随主机启动: shell_autostart
+        交互超时（秒）: shell_idle_timeout
+        可用性超时（秒）: shell_timeout
+- schema_version: 1.0
+  rule_id: VSL-BP-109
+  rule_name: 主机锁定模式
+  category: host
+  object_type: HostSystem
+  risk_level: P3
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 6.5
+  - vSphere 6.7
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_host_config
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+    fail_when: lockdown_enabled == False
+    pass_when: not (lockdown_enabled == False)
+  severity_policy:
+    type: fixed
+    default_level: P3
+  evidence_schema:
+    current_value_path: lockdown_enabled
+    expected_value: 按管理策略启用普通或严格锁定模式。
+  report_fields:
+    title_zh: 主机锁定模式
+    check_name_zh: 主机锁定模式
+    plain_summary_zh: 检查主机锁定模式。
+    summary_zh: 核对主机锁定模式是否满足最佳实践基线。
+    failed_summary_zh: 发现不符合项。主机可能保留绕过集中管理的直接访问入口。
+    business_impact_zh: 主机可能保留绕过集中管理的直接访问入口。
+    technical_impact_zh: 主机可能保留绕过集中管理的直接访问入口。
+    consequence_zh: 主机可能保留绕过集中管理的直接访问入口。
+    remediation_zh: 核对所需例外账户与应急访问，再评估启用锁定模式。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 核对所需例外账户与应急访问，再评估启用锁定模式。
+    - 复核业务连通性和配置，再运行本项检查。
+  references:
+  - title: vSphere 主机管理
+    url: https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/vsphere/8-0/vsphere-single-host-management-vmware-host-client-8-0.html
+  report:
+    bestpractice:
+      required_fields:
+      - lockdown_enabled
+      observe:
+        锁定模式: lockdown_mode
+- schema_version: 1.0
+  rule_id: VSL-BP-110
+  rule_name: 主机电源性能策略
+  category: host
+  object_type: HostSystem
+  risk_level: P3
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 6.5
+  - vSphere 6.7
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_host_config
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+    fail_when: power_high_performance == False
+    pass_when: not (power_high_performance == False)
+  severity_policy:
+    type: fixed
+    default_level: P3
+  evidence_schema:
+    current_value_path: power_high_performance
+    expected_value: 对时延敏感业务采用高性能策略。
+  report_fields:
+    title_zh: 主机电源性能策略
+    check_name_zh: 主机电源性能策略
+    plain_summary_zh: 检查主机电源性能策略。
+    summary_zh: 核对主机电源性能策略是否满足最佳实践基线。
+    failed_summary_zh: 发现不符合项。电源管理策略可能增加延迟抖动。
+    business_impact_zh: 电源管理策略可能增加延迟抖动。
+    technical_impact_zh: 电源管理策略可能增加延迟抖动。
+    consequence_zh: 电源管理策略可能增加延迟抖动。
+    remediation_zh: 结合业务时延和能耗需求核对主机电源策略。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 结合业务时延和能耗需求核对主机电源策略。
+    - 复核业务连通性和配置，再运行本项检查。
+  references:
+  - title: vSphere 主机管理
+    url: https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/vsphere/8-0/vsphere-single-host-management-vmware-host-client-8-0.html
+  report:
+    bestpractice:
+      required_fields:
+      - power_high_performance
+      observe:
+        当前策略: power_policy
+      manual_review_zh: 电源策略为 {power_policy}。时延敏感业务建议高性能，请按业务确认，巡检未判为配置错误。
+- schema_version: 1.0
+  rule_id: VSL-BP-111
+  rule_name: 核心转储配置
+  category: host
+  object_type: HostSystem
+  risk_level: P3
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 6.5
+  - vSphere 6.7
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_host_core_dump
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+    fail_when: core_dump_configured == False
+    pass_when: not (core_dump_configured == False)
+  severity_policy:
+    type: fixed
+    default_level: P3
+  evidence_schema:
+    current_value_path: core_dump_configured
+    expected_value: 至少有一个有效核心转储目标。
+  report_fields:
+    title_zh: 核心转储配置
+    check_name_zh: 核心转储配置
+    plain_summary_zh: 检查核心转储配置。
+    summary_zh: 核对核心转储配置是否满足最佳实践基线。
+    failed_summary_zh: 发现不符合项。主机严重故障后可能缺少核心转储。
+    business_impact_zh: 主机严重故障后可能缺少核心转储。
+    technical_impact_zh: 主机严重故障后可能缺少核心转储。
+    consequence_zh: 主机严重故障后可能缺少核心转储。
+    remediation_zh: 确认本地分区、文件或网络转储目标可用。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 确认本地分区、文件或网络转储目标可用。
+    - 复核业务连通性和配置，再运行本项检查。
+  references:
+  - title: vSphere 主机管理
+    url: https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/vsphere/8-0/vsphere-single-host-management-vmware-host-client-8-0.html
+  report:
+    bestpractice:
+      required_fields:
+      - core_dump_configured
+      observe:
+        已配置核心转储: core_dump_configured
+- schema_version: 1.0
+  rule_id: VSL-BP-112
+  rule_name: 集群内 ESXi 版本和构建号一致
+  category: host
+  object_type: ClusterComputeResource
+  risk_level: P3
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 6.5
+  - vSphere 6.7
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_cluster_config
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+    fail_when: build_consistent == False
+    pass_when: not (build_consistent == False)
+  severity_policy:
+    type: fixed
+    default_level: P3
+  evidence_schema:
+    current_value_path: build_consistent
+    expected_value: 集群内 ESXi 的版本与构建号一致。
+  report_fields:
+    title_zh: 集群内 ESXi 版本和构建号一致
+    check_name_zh: 集群内 ESXi 版本和构建号一致
+    plain_summary_zh: 检查集群内 ESXi 版本和构建号一致。
+    summary_zh: 核对集群内 ESXi 版本和构建号一致是否满足最佳实践基线。
+    failed_summary_zh: 发现不符合项。版本差异会增加故障诊断和升级兼容性核对工作。
+    business_impact_zh: 版本差异会增加故障诊断和升级兼容性核对工作。
+    technical_impact_zh: 版本差异会增加故障诊断和升级兼容性核对工作。
+    consequence_zh: 版本差异会增加故障诊断和升级兼容性核对工作。
+    remediation_zh: 逐台核对 ESXi 版本、补丁计划及兼容性。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 逐台核对 ESXi 版本、补丁计划及兼容性。
+    - 复核业务连通性和配置，再运行本项检查。
+  references:
+  - title: vSphere 主机管理
+    url: https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/vsphere/8-0/vsphere-single-host-management-vmware-host-client-8-0.html
+  report:
+    bestpractice:
+      required_fields:
+      - build_consistent
+      observe:
+        主机版本与构建: host_builds
+      applies_when: cluster_host_count >= 2
+      applicability_fields:
+      - cluster_host_count
+- schema_version: 1.0
+  rule_id: VSL-BP-113
+  rule_name: ESXi 主机证书有效期
+  category: host
+  object_type: HostSystem
+  risk_level: P2
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 6.5
+  - vSphere 6.7
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - host_certificate_days_remaining
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+    fail_when: host_certificate_days_remaining <= 30
+    pass_when: not (host_certificate_days_remaining <= 30)
+  severity_policy:
+    type: fixed
+    default_level: P2
+  evidence_schema:
+    current_value_path: host_certificate_days_remaining
+    expected_value: 证书剩余有效期超过 30 天。
+  report_fields:
+    title_zh: ESXi 主机证书有效期
+    check_name_zh: ESXi 主机证书有效期
+    plain_summary_zh: 检查ESXi 主机证书有效期。
+    summary_zh: 核对ESXi 主机证书有效期是否满足最佳实践基线。
+    failed_summary_zh: 发现不符合项。过期证书会影响主机管理与信任链。
+    business_impact_zh: 过期证书会影响主机管理与信任链。
+    technical_impact_zh: 过期证书会影响主机管理与信任链。
+    consequence_zh: 过期证书会影响主机管理与信任链。
+    remediation_zh: 核对证书链和到期时间，安排续期。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 核对证书链和到期时间，安排续期。
+    - 复核业务连通性和配置，再运行本项检查。
+  references:
+  - title: vSphere 主机管理
+    url: https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/vsphere/8-0/vsphere-single-host-management-vmware-host-client-8-0.html
+  report:
+    bestpractice:
+      required_fields:
+      - host_certificate_days_remaining
+      observe:
+        剩余天数: host_certificate_days_remaining
+        到期时间: host_certificate_not_after
+- schema_version: 1.0
+  rule_id: VSL-BP-114
+  rule_name: 防火墙管理服务限制来源
+  category: host
+  object_type: HostSystem
+  risk_level: P3
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_management_firewall
+    foreach:
+      source_path: bp_management_firewall
+      item_name: record
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+    fail_when: allows_all == True
+    pass_when: allows_all == False
+  severity_policy:
+    type: fixed
+    default_level: P3
+  evidence_schema:
+    current_value_path: bp_management_firewall
+    expected_value: 核对启用的入站管理规则是否仅允许预期来源。
+  report_fields:
+    title_zh: 防火墙管理服务限制来源
+    check_name_zh: 防火墙管理服务限制来源
+    plain_summary_zh: 防火墙管理服务限制来源。
+    summary_zh: 防火墙管理服务限制来源。
+    business_impact_zh: 管理服务接受任意来源会扩大未经授权访问的范围。
+    technical_impact_zh: 管理服务接受任意来源会扩大未经授权访问的范围。
+    consequence_zh: 管理服务接受任意来源会扩大未经授权访问的范围。
+    remediation_zh: 基于实际管理网段限制可配置服务的来源，先核对系统保留规则。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 基于实际管理网段限制可配置服务的来源，先核对系统保留规则。
+    - 按业务变更流程核对并复查。
+  references:
+  - title: 防火墙管理服务限制来源（官方参考）
+    url: https://knowledge.broadcom.com/external/article/380049
+  - title: 防火墙管理服务限制来源（官方参考）
+    url: https://knowledge.broadcom.com/external/article/405621
+  report:
+    bestpractice:
+      required_fields:
+      - allows_all
+      observe:
+        管理服务: label
+        允许所有来源: allows_all
+      manual_review_zh: 管理服务 {label} 允许所有来源。请按管理网络边界核对来源限制，巡检未判为配置错误。

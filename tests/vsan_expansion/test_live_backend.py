@@ -243,6 +243,7 @@ def test_native_sdk_metadata_aliases_match_approved_methods():
 
 def test_real_dns_spec_and_logs_never_persist_credentials():
     w=FakeWorld()
+    w.model.snapshot.get("new.runtime")["maintenance"] = True
     values={k:w.plan["base"].get(k) for k in ("hostname","domain","dns_servers","search_domains")}
     op=w.op("HostNetworkSystem.UpdateDnsConfig",4,{"base":values})
     w.backend.apply(op)
@@ -253,6 +254,7 @@ def test_real_dns_spec_and_logs_never_persist_credentials():
 
 def test_vds_spec_contains_only_new_host_and_selected_nonmanagement_uplinks():
     w=FakeWorld("vds")
+    w.model.snapshot.get("new.runtime")["maintenance"] = True
     sw=deepcopy(w.plan["network"]["switches"][0])
     sw["uplinks"]=[{"name":u["name"],"nic":u["selected_nic"],"role":u["role"]} for u in w.plan["network"]["uplinks"]]
     op=w.op("DistributedVirtualSwitch.ReconfigureDvs_Task",7,{"switch":sw},resource=sw["id"])
@@ -376,6 +378,7 @@ def test_fake_sdk_undo_conflict_stops_without_writing_and_provenance_roundtrips(
 
 def test_native_license_assignment_uses_only_new_host_entity_and_never_logs_key():
     w=FakeWorld();w.model.snapshot.get("new.ownership").pop("esxi_license_id")
+    w.model.snapshot.get("new.runtime")["maintenance"] = True
     w.backend.apply(w.op("LicenseAssignmentManager.UpdateAssignedLicense",6,{"license_id":w.plan["license_id"]}))
     kwargs=w.calls[-1]["kwargs"]
     assert kwargs["entity"]==w.host._moId and kwargs["licenseKey"]=="LICENCE-SECRET"
@@ -397,6 +400,7 @@ def test_pending_native_task_is_not_dispatched_twice_after_timeout():
 
 def test_uncertain_health_response_never_triggers_a_second_fresh_retest():
     w=FakeWorld();w.raise_after_health=True
+    w.model.snapshot.get("new.runtime")["maintenance"] = True
     op=w.op("VsanVcClusterHealthSystem.VsanQueryVcClusterHealthSummary",13,{"fetchFromCache":False})
     with pytest.raises(OperationError):w.backend.apply(op)
     assert w.backend.health_retests==1 and not w.backend.health_retest_verified
@@ -443,6 +447,7 @@ def test_undo_original_or_management_vmk_has_no_sdk_exit():
 
 def test_native_license_fault_echo_is_scrubbed_from_log_and_error():
     w=FakeWorld();w.license_fault=True
+    w.model.snapshot.get("new.runtime")["maintenance"] = True
     with pytest.raises(OperationError) as error:
         w.backend.apply(w.op("LicenseAssignmentManager.UpdateAssignedLicense",6,{"license_id":w.plan["license_id"]}))
     assert "LICENCE-SECRET" not in error.value.raw
@@ -469,6 +474,7 @@ def test_fake_native_backend_restores_across_process_and_resumes_same_plan():
 
 def test_native_ntp_update_start_and_undo_stop_restore_only_ntpd():
     w=FakeWorld()
+    w.model.snapshot.get("new.runtime")["maintenance"] = True
     w.model.snapshot.get("new.base").update(ntpd_running=False,ntpd_policy="off",ntp_servers=["192.0.2.200"])
     w.backend.refresh_before_step(5);before=w.backend.read()
     for method,params in [("HostDateTimeSystem.UpdateDateTimeConfig",{"ntp_servers":w.plan["base"]["ntp_servers"]}),
@@ -484,6 +490,7 @@ def test_native_ntp_update_start_and_undo_stop_restore_only_ntpd():
 
 def test_native_license_undo_restores_explicit_original_inventory_entitlement():
     w=FakeWorld()
+    w.model.snapshot.get("new.runtime")["maintenance"] = True
     original=vim.LicenseManager.LicenseInfo(licenseKey="OLD-LICENCE-SECRET",name="vSphere Old",editionKey="esx.old")
     original_id=license_info(original)["id"]
     w.content.licenseManager.licenses.append(original)
@@ -498,6 +505,7 @@ def test_native_license_undo_restores_explicit_original_inventory_entitlement():
 
 def test_gate_accepts_equivalent_mor_proxy_wrappers_but_still_binds_stub_and_type():
     w=FakeWorld();w.fresh_managers=True
+    w.model.snapshot.get("new.runtime")["maintenance"] = True
     values={k:w.plan["base"].get(k) for k in ("hostname","domain","dns_servers","search_domains")}
     op=w.op("HostNetworkSystem.UpdateDnsConfig",4,{"base":values})
     w.backend.apply(op)

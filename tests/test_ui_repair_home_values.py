@@ -27,7 +27,7 @@ def test_empty_attention_and_storage_use_saved_data_without_repeated_missing_val
     del qt_application_lifetime
     context = SimpleNamespace(_risk=lambda: None)
     card = HomePage.attention_card_for(context, {"attention": [], "health_label": "评估受限"})
-    assert [w.text() for w in card.findChildren(QLabel)] == ["需要注意", "没有需要注意的事项"]
+    assert [w.text() for w in card.findChildren(QLabel)] == ["需要关注", "资料不足"]
     store = {"object_name": "存储甲", "properties": {"used_percent": 55}}
     body = QWidget()
     context.model = {"stores": [store], "licenses": [{"name": "主机甲", "expiry_date": "资料不足"}]}

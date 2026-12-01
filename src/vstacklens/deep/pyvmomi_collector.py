@@ -1159,6 +1159,7 @@ class PyVmomiDeepCollector:
         baseline_version: str | None = None
         json_updated_time: str | None = None
         freshness_status = "UNKNOWN"
+        freshness_age_days = None
         catalog_error_type: str | None = None
 
         def append_result(entity: DeepEntity, value: dict[str, Any], status: str, summary: str, *, finding: bool, complete: bool, conflict: bool = False) -> None:
@@ -1191,9 +1192,10 @@ class PyVmomiDeepCollector:
                         baseline_version = catalog.baseline_version
                         json_updated_time = catalog.json_updated_time
                         freshness_status = str(catalog.freshness.status)
-                        if freshness_status != "FRESH":
+                        freshness_age_days = catalog.freshness.age_days
+                        if freshness_status == "UNKNOWN":
                             collection_status = "limited"
-                            catalog_error_type = "stale_or_unknown_vcg_baseline"
+                            catalog_error_type = "unknown_vcg_baseline_date"
                         else:
                             complete_hardware_inventory = True
                             target_release_by_host: dict[str, str | None] = {}
@@ -1368,9 +1370,6 @@ class PyVmomiDeepCollector:
                                 complete_hardware_inventory = False
                             catalog_coverage_complete = complete_hardware_inventory and skipped_device_count == 0 and skipped_hosts == 0
                             collection_status = "available" if catalog_coverage_complete else "limited"
-                            freshness_status = str(catalog.freshness.status)
-                            freshness_age_days = catalog.freshness.age_days
-                            freshness_status = str(catalog.freshness.status)
                             hcl_source_date = catalog.json_updated_time
                     finally:
                         catalog.close()
@@ -1393,7 +1392,7 @@ class PyVmomiDeepCollector:
             "baseline_version": baseline_version,
             "hcl_json_updated_time": hcl_source_date if "hcl_source_date" in locals() else None,
             "freshness_status": freshness_status,
-            "freshness_age_days": freshness_age_days if "freshness_age_days" in locals() else None,
+            "freshness_age_days": freshness_age_days,
             "catalog_error_type": catalog_error_type,
             "coverage_complete": collection_status == "available",
             "target_release_by_host": target_release_by_host if "target_release_by_host" in locals() else {},

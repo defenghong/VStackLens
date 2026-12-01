@@ -39,7 +39,7 @@ class TrayRuntimeMixin:
         menu.addAction("恢复窗口", self._restore_from_tray)
         menu.addAction("查看计划与运行状态", self._tray_open_plans)
         self._tray_pause = menu.addAction("暂停计划", self._tray_toggle_plans)
-        menu.addSeparator(); menu.addAction("退出软件，停止计划巡检", self._begin_exit)
+        menu.addSeparator(); menu.addAction("退出软件，停止计划巡检", self._request_tray_exit)
         self._tray.setContextMenu(menu)
         menu.aboutToShow.connect(self._update_tray_status)
         self._tray.activated.connect(lambda reason: self._restore_from_tray() if reason in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick) else None)
@@ -61,6 +61,9 @@ class TrayRuntimeMixin:
             self._tray_status.setText("正在安全退出，计划已停止；等待当前步骤结束。")
             return
         names = [text for name, text in (("worker", "标准巡检"), ("batch_worker", "手动批量"), ("plan_worker", "计划巡检"), ("log_worker", "日志分析"), ("upgrade_worker", "升级检查")) if (w := getattr(self, name, None)) is not None and w.isRunning()]
+        operations = self.__dict__.get("operations_page")
+        if operations is not None:
+            names.extend(operations.running_titles())
         manager = getattr(self, "_plan_manager", None)
         plan_state = "计划暂停" if manager and manager.paused else "计划运行期间有效"
         self._tray_status.setText(("运行中：" + "、".join(names) if names else "当前无运行任务") + "；" + plan_state)
@@ -109,18 +112,35 @@ class TrayRuntimeMixin:
         return workers + [w for name in ("plan_worker", "plan_tick_worker") if (w := getattr(self, name, None)) is not None and (name == "plan_tick_worker" or w.isRunning())]
 
     def _running_task_names(self):
+        from vstacklens.desktop.bestpractice_ui import BEST_PRACTICE
+
         pairs = (('worker', '标准巡检'), ('batch_worker', '批量巡检'),
                  ('plan_worker', '计划巡检'), ('_deep_worker', '深度巡检'),
-                 ('log_worker', '日志分析'), ('upgrade_worker', '升级检查'))
-        return [title for name, title in pairs if (w := getattr(self, name, None)) is not None and w.isRunning()]
+                 ('_bp_worker', BEST_PRACTICE), ('log_worker', '日志分析'), ('upgrade_worker', '升级检查'))
+        names = [title for name, title in pairs if (w := getattr(self, name, None)) is not None and w.isRunning()]
+        operations = self.__dict__.get("operations_page")
+        if operations is not None:
+            names.extend(operations.running_titles())
+        return names
 
     def _confirm_running_exit(self, names):
         from PySide6.QtWidgets import QMessageBox
         message = '正在运行：' + '、'.join(names) + '。\n退出会取消这些任务，并等待安全结束。'
+        operations = self.__dict__.get("operations_page")
+        operation_running = operations is not None and bool(operations.running_titles())
+        if operation_running:
+            message = (
+                '正在运行：' + '、'.join(names) + '。\n'
+                '退出会请求暂停，等待当前操作安全结束并保存记录。\n'
+                '已经发给 vCenter 的写调用可能继续执行。\n'
+                '重新打开软件后，请先按执行记录核对现场，再继续或在允许范围内撤销。'
+            )
         def label_buttons():
             box = QApplication.activeModalWidget()
             if (isinstance(box, QMessageBox) and box.parentWidget() is self
                     and box.text() == message):
+                if operation_running:
+                    box.setIcon(QMessageBox.Icon.NoIcon)
                 box.button(QMessageBox.No).setText('返回')
                 box.button(QMessageBox.Yes).setText('仍然退出')
         # Keep the standard, patchable question API. Label its native buttons
@@ -156,9 +176,21 @@ class TrayRuntimeMixin:
         if self._exit_ready: event.accept()
         else: event.ignore()
 
+    def _request_tray_exit(self):
+        if self._batch_closing:
+            return
+        operations = self.__dict__.get("operations_page")
+        if operations is not None and operations.running_titles():
+            if not self._confirm_running_exit(self._running_task_names()):
+                return
+        self._begin_exit()
+
     def _begin_exit(self):
         if self._batch_closing: return
+        operations = self.__dict__.get("operations_page")
         self._batch_closing = True
+        if operations is not None:
+            operations.begin_shutdown()
         state = getattr(self, '_plan_runtime_state', None)
         if self._plan_manager is None and state is not None:
             self._plan_manager = state.manager
@@ -199,6 +231,9 @@ class TrayRuntimeMixin:
             field = self.__dict__.get(name)
             if field: field.clear()
         for row in range(self.batch_targets.rowCount()): self.batch_targets.cellWidget(row, 5).clear()
+        operations = self.__dict__.get("operations_page")
+        if operations is not None:
+            operations.release_sessions()
         if self._tray: self._tray.hide()
         self._exit_ready = True
         self.close()

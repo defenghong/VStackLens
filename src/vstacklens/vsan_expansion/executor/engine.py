@@ -9,12 +9,14 @@ from ..model import Finding, Snapshot, clean, digest, now, health_risk_items
 from ..planning import future_steps, manual_steps, network_template, validate_plan, verify_planned_network
 from ..planning.preparation import checklist, missing_required, address_table
 from ..planning.planner import effective_switches, switch_values, portgroup_values
-from .operations import Operation, OperationError, WHITELIST, WriteOperations
-from .simulation import SimulatedEnvironment, state_fingerprint
+from .operations import MaintenanceExitNotReady, Operation, OperationError, WHITELIST, WriteOperations
+from .simulation import SimulatedEnvironment, simulation_state, state_fingerprint
 from .insurance import require_allowed
-from .fingerprints import FINGERPRINT_VERSION, configuration_fingerprint, configuration_state, configuration_changes, ordered_network, value_changes
+from .fingerprints import FINGERPRINT_VERSION, comparison_states, configuration_fingerprint, configuration_changes, matches_configuration, value_changes
 from .progress_checks import membership_state, review_stage, step_done
 from .network_review import NETWORK_CHANGE
+from .maintenance import MAINTENANCE_MESSAGE, MAINTENANCE_REQUIRED, require_maintenance, requires_maintenance
+from ..read_status import READ_FAILED, ReadFailure, auxiliary_read_failures, critical_read_failures, note_auxiliary_failures, require_read, unread_auxiliary
 from .recovery import undo_started, forward_block_reason, restored_journal, undo_step_status, undo_progress
 
 ACTIONS = {1: "核实开始前人工步骤", 2: "加入 vCenter，保持在数据中心下", 3: "进入维护模式", 4: "配置主机名和 DNS", 5: "配置 NTP 和服务", 6: "分配 ESXi 许可", 7: "配置或核对交换机及上联", 8: "配置或核对 vmk 与服务标记", 9: "人工迁移管理网络（按需）", 10: "最终检查", 11: "移入集群并设置故障域", 12: "创建磁盘组", 13: "健康复测与加入核实", 14: "单独退出维护模式", 15: "扩容后验收"}
@@ -70,13 +72,39 @@ class SimulationEngine:
     def _state_fingerprint(self, snapshot):
         return configuration_fingerprint(snapshot, self._expected_node_uuid()) if self.is_live else state_fingerprint(snapshot)
 
+    def _comparison_states(self, before, after):
+        if self.is_live:
+            return comparison_states(before, after, self._expected_node_uuid())
+        unread = unread_auxiliary(before, after)
+        return simulation_state(before, unread), simulation_state(after, unread)
+
+    def _matches_state(self, snapshot, *, expected=None, baseline=None):
+        expected = self._expected_state if expected is None else expected
+        baseline = self._boundary_snapshot if baseline is None else baseline
+        if self.is_live:
+            return matches_configuration(snapshot, expected, baseline, self._expected_node_uuid())
+        if self._state_fingerprint(snapshot) == expected:
+            return True
+        if self._state_fingerprint(baseline) != expected:
+            return False
+        before, after = self._comparison_states(baseline, snapshot)
+        return before == after
+
+    def _matches_review(self, snapshot, review):
+        saved = review.get("state_snapshot")
+        return self._matches_state(snapshot, expected=review.get("state_fingerprint", ""),
+                                   baseline=Snapshot.from_dict(saved) if saved else None)
+
     def _expected_node_uuid(self):
         if step_done(self.steps, 11) and self.steps[10].get("after"):
             return Snapshot.from_dict(self.steps[10]["after"]).get("new.vsan", {}).get("status", {}).get("nodeUuid")
         return None
 
     def state_changes(self):
-        changes = configuration_changes(self._boundary_snapshot, self.snapshot, self._expected_node_uuid())
+        current = self.snapshot
+        if critical_read_failures(current) or (self.error or {}).get("raw") == READ_FAILED:
+            return []
+        changes = configuration_changes(self._boundary_snapshot, current, self._expected_node_uuid())
         if digest(self.plan) != self._approved_plan:
             changes += [{**row, "path": "方案." + row["path"]} for row in value_changes(self._approved_plan_values, self.plan)]
         return changes
@@ -87,8 +115,11 @@ class SimulationEngine:
     def _refresh(self, step):
         if self.is_live:
             require_allowed(self.snapshot, self.allowed_vcenters)
-            self.environment.refresh_before_step(step)
-            require_allowed(self.snapshot, self.allowed_vcenters)
+            current = self.environment.refresh_before_step(step)
+            require_allowed(current, self.allowed_vcenters)
+        else:
+            current = self.snapshot
+        require_read(current)
 
     @property
     def snapshot(self):
@@ -109,10 +140,24 @@ class SimulationEngine:
         return [f for f in findings if f.grade == "block" or f.grade == "confirm" and
                 self.confirmations.get(f.code, {}).get("fingerprint") != f.fingerprint and self.final_confirmations.get(f.code, {}).get("fingerprint") != f.fingerprint]
 
+    def _stop_read(self, exc, *, scope="step", row=None, maintenance_recheck=False):
+        self.status = "failed"
+        self.error = exc.to_error(scope=scope, maintenance_recheck=maintenance_recheck)
+        self.final_findings = []
+        self.reconfirmation = None
+        if scope == "reconfirmation":
+            self.final_confirmations.pop(NETWORK_CHANGE, None)
+        if row is not None:
+            row.update(status="未读到", error=self.error,
+                       writes=[deepcopy(item) for item in self.log if item["step"] == row["number"]])
+        self._event("读取未完成，停止执行", error=self.error)
+        return self.report()
+
     def _preflight(self):
         self._refresh(1)
         s = self.snapshot
         checks = [*cluster_checks(s), *host_checks(s, network_template(s, self.plan.get("template_host", ""))), *validate_plan(s, self.plan)]
+        checks = note_auxiliary_failures(s, checks)
         pending = self._pending(checks)
         tasks = manual_steps(s, self.plan, checks)
         self.preparation_checklist = checklist(s,self.plan,checks,self.manual_states,tasks)
@@ -136,6 +181,8 @@ class SimulationEngine:
             try:
                 if not self._preflight():
                     return self.report()
+            except ReadFailure as exc:
+                return self._stop_read(exc, scope="preflight")
             except (OperationError, PermissionError, OSError) as exc:
                 self.status = "failed"
                 self.error = {"raw": getattr(exc, "raw", str(exc)), "explanation": getattr(exc, "explanation", "执行前读取或目标保险失败")}
@@ -145,7 +192,12 @@ class SimulationEngine:
             return self.report()
         self.status = "running"
         while self.current_step <= 13:
-            if digest(self.plan) != self._approved_plan or self._state_fingerprint(self.snapshot) != self._expected_state:
+            current = self.snapshot
+            try:
+                require_read(current)
+            except ReadFailure as exc:
+                return self._stop_read(exc)
+            if digest(self.plan) != self._approved_plan or not self._matches_state(current):
                 self.status = "waiting_confirmation"
                 self.steps[self.current_step - 1]["status"] = "等待确认"
                 self.error = self._changed_error("方案或现状已变化，必须重新核对并确认当前方案")
@@ -179,7 +231,7 @@ class SimulationEngine:
         self._event("步骤开始")
         try:
             self._refresh(number)
-            if self.is_live and number != 15 and self._state_fingerprint(self.snapshot) != self._expected_state:
+            if self.is_live and number != 15 and not self._matches_state(self.snapshot):
                 self.status = "waiting_confirmation"
                 row["status"] = "等待确认"
                 self.error = self._changed_error("步骤开始前的真实读回发现现状变化，须重新核对")
@@ -188,8 +240,8 @@ class SimulationEngine:
             current = self.snapshot
             if number >= 2 and current.get("new.runtime", {}).get("connection_state") != "connected":
                 raise OperationError("NewHostUnavailable", "执行前读回发现新主机连接异常，尚未发起本步写操作")
-            if 4 <= number <= 13 and current.get("new.runtime", {}).get("maintenance") is not True:
-                raise OperationError("MaintenanceRequired", "执行前读回新主机未处于维护模式，停止本步")
+            if requires_maintenance(number, "execute"):
+                require_maintenance(current.get("new.runtime", {}).get("maintenance"))
             if number <= 10 and current.get("new.ownership", {}).get("owner") == "other":
                 raise OperationError("OwnershipChanged", "新主机已归其他 vCenter 管理，必须重新预检")
             if number == 9 and self._requires_manual() and not self._manual_done:
@@ -293,6 +345,9 @@ class SimulationEngine:
             self._boundary_snapshot = self.snapshot
             self._event("步骤完成", status=row["status"])
             return True
+        except ReadFailure as exc:
+            self._stop_read(exc, row=row)
+            return False
         except (OperationError, ValueError, KeyError, PermissionError, OSError) as exc:
             self.status = "failed"
             task = getattr(exc, "task", "真实核查" if self.is_live else "模拟核查")
@@ -415,10 +470,11 @@ class SimulationEngine:
     def _final_checks(self):
         self.environment.enter_final_checks()
         s = self.snapshot
+        require_read(s)
         findings = list(cluster_checks(s))
-        def check(code, title, matched, current):
+        def check(code, title, matched, current, sources=()):
             findings.append(Finding(code, title, "pass" if matched else "block", current, "读回值与已确认方案一致", "未核实前不能加入目标集群", "核对规划和真实读回后重新检查" if self.is_live else "核对规划和模拟状态后重新检查", self.environment.scope,
-                                    evidence={"live_readback" if self.is_live else "simulation": {"status": "ok", "sources": ["真实定点／最终全量读取" if self.is_live else "模拟内存读回"], "value": current}}))
+                                    evidence=s.evidence(list(sources)) if sources else {"live_readback" if self.is_live else "simulation": {"status": "ok", "sources": ["真实定点／最终全量读取" if self.is_live else "模拟内存读回"], "value": current}}))
         identity_same = all(s.get(key, {}).get(field) == self.initial.get(key, {}).get(field) and s.get(key, {}).get(field) for key, field in (("vc.about", "instance_uuid"), ("cluster.identity", "id"), ("new.identity", "uuid")))
         check("F-identity", "执行目标身份", identity_same, "vCenter UUID、目标集群及新主机硬件 UUID 与已确认基线一致")
         check("F-cluster-members", "现有节点集合", set(s.get("cluster.host_ids", [])) == set(self.initial.get("cluster.host_ids", [])), "现有节点应与方案基线一致；变化后需重新规划网络探测与扩容")
@@ -457,33 +513,62 @@ class SimulationEngine:
                 check(f"F-ping/{key}/{peer}", "大包 ping" + ("（模拟）" if not self.is_live else ""), matched, summary)
         from ..checks.rules import dt
         nt, vt = dt(s.get("new.time")), dt(s.get("vc.time"))
-        check("F-time", "与 vCenter 时间差", bool(nt and vt and abs((nt - vt).total_seconds()) <= 60), "要求时间差不超过 60 秒")
+        check("F-time", "与 vCenter 时间差", bool(nt and vt and abs((nt - vt).total_seconds()) <= 60), "要求时间差不超过 60 秒",
+              ("new.time", "vc.time"))
         selected = {x for g in self.plan.get("disk_groups", []) for x in [g["cache"], *g["capacity"]]}
         disks = {d["id"]: d for d in s.get("new.disks", [])}
         check("F-disks", "最终磁盘资格", bool(selected) and all(disks.get(d, {}).get("eligible") is True and all(disks[d].get(k) is False for k in ("boot", "partitions", "vmfs", "claimed")) for d in selected), "按设备标识重新读取资格及占用")
-        self.final_findings = findings
-        self._event("最终检查摘要", pings=[f.current for f in findings if f.code.startswith("F-ping/")], findings=[f.to_dict() for f in findings], pending=[f.to_dict() for f in self._pending(findings)])
+        self.final_findings = note_auxiliary_failures(s, findings)
+        self._event("最终检查摘要", pings=[f.current for f in findings if f.code.startswith("F-ping/")],
+                    findings=[f.to_dict() for f in self.final_findings], pending=[f.to_dict() for f in self._pending(self.final_findings)])
 
     def pause_after_current(self):
         self._pause = True
 
-    def resume(self):
+    def resume(self, *, full_read=False):
         self.require_forward_execution()
         if self.status != "paused":
+            return self.report()
+        if full_read and self._review_resume_auxiliary(self.snapshot):
             return self.report()
         self.status = "running"
         self.pause_reason, self.paused_after = None, None
         return self.run()
 
-    def reconfirm(self, operator=None):
+    def _review_resume_auxiliary(self, snapshot):
+        """A fresh full read on resume may need item approval without plan drift."""
+        missing = {key for key in auxiliary_read_failures(snapshot)
+                   if self._boundary_snapshot.known(key) or key not in self._boundary_snapshot.reads}
+        if not missing or digest(self.plan) != self._approved_plan or not self._matches_state(snapshot):
+            return False
+        findings, _ = review_stage(snapshot, self.initial, self._boundary_snapshot, self.plan, self.steps)
+        affected = [finding for finding in findings if missing.intersection(finding.evidence)]
+        pending = self._pending(affected)
+        if not pending:
+            return False
+        self.final_findings = affected
+        if any(f.grade == "block" for f in pending):
+            self.status = "blocked"
+            self.error = {"raw": "StageRecheckBlocked", "explanation": "辅助读取未能核实，原检查仍要求阻断。",
+                          "blockers": [f.to_dict() for f in pending if f.grade == "block"]}
+        else:
+            self.status = "waiting_confirmation"
+            self._set_reconfirmation(snapshot, None, approved=True)
+        return True
+
+    def prepare_reconfirmation(self):
+        """Load current evidence before a user can confirm any changes."""
         self.require_forward_execution()
-        if self.phase != "execute" or self.status not in ("waiting_confirmation", "blocked") or self.error is None or self.error.get("raw") not in ("PlanOrStateChanged", "StageRecheckBlocked"):
+        error = self.error or {}
+        failed_read = error.get("raw") == READ_FAILED and error.get("scope") == "reconfirmation"
+        changed = self.status in ("waiting_confirmation", "blocked") and error.get("raw") in ("PlanOrStateChanged", "StageRecheckBlocked")
+        if self.phase != "execute" or not (changed or failed_read):
             raise ValueError("当前没有等待重新确认的方案／现状变化")
         self.current_substep = "重新核查方案与现场"
-        if self.is_live:
-            require_allowed(self.snapshot, self.allowed_vcenters)
-            self.environment.refresh_reconfirmation(self.current_step)
-            require_allowed(self.snapshot, self.allowed_vcenters)
+        try:
+            self._refresh_reconfirmation()
+        except ReadFailure as exc:
+            return self._stop_read(exc, scope="reconfirmation")
         s = self.snapshot
         identity_pairs = [(s.get("vc.about", {}).get("instance_uuid"), self.initial.get("vc.about", {}).get("instance_uuid")),
                           (s.get("cluster.identity", {}).get("id"), self.initial.get("cluster.identity", {}).get("id")),
@@ -494,24 +579,51 @@ class SimulationEngine:
         findings, proposal = review_stage(s, self.initial, self._boundary_snapshot, self.plan, self.steps)
         self._carry_license_confirmation(findings)
         if any(f.grade == "block" for f in findings):
-            self.final_findings = findings
-            self.status = "blocked"
-            self.error = {"raw": "StageRecheckBlocked", "explanation": "重新核查仍有阻断；按下列检查项处理后，用 --continue 再次重新核查", "blockers": [f.to_dict() for f in findings if f.grade == "block"]}
-            self._event("重新核查仍有阻断", findings=[f.to_dict() for f in findings if f.grade == "block"])
+            return self._block_reconfirmation(findings)
+        self.final_findings = findings
+        self.status = "waiting_confirmation"
+        same_plan = digest(self.plan) == self._approved_plan and self._matches_state(s)
+        self._set_reconfirmation(s, proposal, approved=bool(auxiliary_read_failures(s) and same_plan))
+        return self.report()
+
+    def _block_reconfirmation(self, findings):
+        blockers = [f.to_dict() for f in findings if f.grade == "block"]
+        self.final_findings = findings
+        self.reconfirmation = None
+        self.status = "blocked"
+        self.error = {"raw": "StageRecheckBlocked", "explanation": "重新核查仍有阻断；按下列检查项处理后，用 --continue 再次重新核查",
+                      "blockers": blockers}
+        self._event("重新核查仍有阻断", findings=blockers)
+        return self.report()
+
+    def _set_reconfirmation(self, snapshot, proposal, *, approved):
+        self.reconfirmation = {"plan_fingerprint": digest(self.plan), "state_fingerprint": self._state_fingerprint(snapshot),
+                               "state_snapshot": snapshot.to_dict(), "proposal": proposal, "approved": approved}
+        self.error = {"raw": "ReconfirmationRequired",
+                      "explanation": "辅助读取未完成，请按检查结果逐项核对。" if approved else "重新核查完成，请核对当前方案及变化。"}
+
+    def _refresh_reconfirmation(self):
+        if self.is_live:
+            require_allowed(self.snapshot, self.allowed_vcenters)
+            current = self.environment.refresh_reconfirmation(self.current_step)
+            require_allowed(current, self.allowed_vcenters)
+        else:
+            current = self.snapshot
+        require_read(current)
+
+    def reconfirm(self, operator=None, *, prepared=False):
+        self.require_forward_execution()
+        if not prepared:
+            self.prepare_reconfirmation()
+        if not self.reconfirmation or self.status != "waiting_confirmation":
             return self.report()
         if operator:
             self.operator = operator
-        # This explicit action is a renewed approval, after showing the current
-        # plan and state; individual unresolved risk confirmations still gate it.
-        self.final_findings = findings
-        self.status = "waiting_confirmation"
-        self.reconfirmation = {"plan_fingerprint": digest(self.plan), "state_fingerprint": self._state_fingerprint(s), "proposal": proposal}
-        if self._pending(findings):
+        self.reconfirmation["approved"] = True
+        if self._pending(self.final_findings):
             self.error = {"raw": "ReconfirmationRequired", "explanation": "重新核查存在需确认项，请逐项确认"}
             return self.report()
-        if proposal is not None:
-            return self._finish_reconfirmation()
-        return self._continue_reconfirmed(s)
+        return self._finish_reconfirmation()
 
     def _continue_reconfirmed(self, snapshot, network_change=None):
         self._approved_plan = digest(self.plan)
@@ -531,19 +643,35 @@ class SimulationEngine:
 
     def _finish_reconfirmation(self):
         review = self.reconfirmation or {}
+        if not review.get("approved", True):
+            return self.report()
         proposal = review.get("proposal")
-        if proposal is not None and self.is_live:
-            # All affected hosts must still agree when the operator finishes
-            # confirming. The first reread may predate several human prompts.
-            self.environment.refresh_reconfirmation(self.current_step)
-            require_allowed(self.snapshot, self.allowed_vcenters)
+        try:
+            if proposal is not None and self.is_live:
+                # The first read may predate several human prompts.
+                self._refresh_reconfirmation()
+            else:
+                require_read(self.snapshot)
+        except ReadFailure as exc:
+            return self._stop_read(exc, scope="reconfirmation")
         snapshot = self.snapshot
         changed = (review.get("plan_fingerprint") != digest(self.plan)
-                   or review.get("state_fingerprint") != self._state_fingerprint(snapshot))
-        if not changed and proposal is not None:
+                   or not self._matches_review(snapshot, review))
+        saved = review.get("state_snapshot")
+        reviewed_snapshot = Snapshot.from_dict(saved) if saved else self._boundary_snapshot
+        unread = unread_auxiliary(reviewed_snapshot, snapshot)
+        availability_changed = any(reviewed_snapshot.known(key) != snapshot.known(key) for key in unread)
+        if not changed and (proposal is not None or availability_changed):
             findings, current_proposal = review_stage(snapshot, self.initial, self._boundary_snapshot, self.plan, self.steps)
             self._carry_license_confirmation(findings)
-            changed = current_proposal != proposal or bool(self._pending(findings))
+            pending = self._pending(findings)
+            if current_proposal == proposal and pending and all(unread.intersection(f.evidence) for f in pending):
+                if any(f.grade == "block" for f in pending):
+                    return self._block_reconfirmation(findings)
+                self.final_findings = findings
+                self._set_reconfirmation(snapshot, proposal, approved=True)
+                return self.report()
+            changed = current_proposal != proposal or bool(pending)
         if changed:
             self.reconfirmation = None
             self.final_confirmations.pop(NETWORK_CHANGE, None)
@@ -575,6 +703,8 @@ class SimulationEngine:
         self.require_forward_execution()
         if self.status != "failed":
             return self.report()
+        if (self.error or {}).get("raw") in (READ_FAILED, MAINTENANCE_REQUIRED):
+            return self.manual_continue()
         self._event("重试前读回，已完成部分将沿用")
         if self.is_live:
             require_allowed(self.snapshot, self.allowed_vcenters)
@@ -584,51 +714,66 @@ class SimulationEngine:
 
     def manual_continue(self):
         self.require_forward_execution()
-        if self.is_live:
-            try:
-                self._refresh(self.current_step)
-            except (OperationError, PermissionError, OSError) as exc:
-                self.status = "failed"
-                self.error = {"raw": getattr(exc, "raw", str(exc)), "explanation": getattr(exc, "explanation", "人工处理后未能读回核实")}
-                self._event("人工处理后读取失败", error=self.error)
-                return self.report()
+        error = self.error or {}
+        if error.get("raw") == READ_FAILED and error.get("scope") == "reconfirmation":
+            return self.prepare_reconfirmation()
+        if error.get("raw") == READ_FAILED and self.current_step == 1 and not self._approved_plan:
+            self.status = "ready"
+            return self.run()
+        maintenance_recheck = error.get("raw") == MAINTENANCE_REQUIRED or error.get("maintenance_recheck", False)
+        try:
+            self._refresh(self.current_step)
+        except ReadFailure as exc:
+            return self._stop_read(exc, maintenance_recheck=maintenance_recheck)
+        except (OperationError, PermissionError, OSError) as exc:
+            self.status = "failed"
+            self.error = {"raw": getattr(exc, "raw", str(exc)), "explanation": getattr(exc, "explanation", "人工处理后未能读回核实")}
+            self._event("人工处理后读取失败", error=self.error)
+            return self.report()
         current = self.snapshot
-        if self.is_live:
-            before_values, after_values = (configuration_state(s, self._expected_node_uuid()) for s in (self._boundary_snapshot, current))
-            changes = [{"source": key, "before": before_values.get(key), "after": after_values.get(key)} for key in set(before_values) | set(after_values) if before_values.get(key) != after_values.get(key)]
-        else:
-            changes = [row for row in SimulatedEnvironment.diff(self._boundary_snapshot, current)
-                       if not row["source"].endswith(".network") or ordered_network(row["before"]) != ordered_network(row["after"])]
+        if requires_maintenance(self.current_step, "execute") and current.get("new.runtime", {}).get("maintenance") is not True:
+            self.status = "blocked"
+            self.error = {"raw": MAINTENANCE_REQUIRED, "explanation": MAINTENANCE_MESSAGE}
+            self._event("维护模式未恢复，阻断继续", error=self.error)
+            return self.report()
+        before_values, after_values = self._comparison_states(self._boundary_snapshot, current)
+        changes = [key for key in before_values.keys() | after_values.keys() if before_values.get(key) != after_values.get(key)]
         if self.status == "waiting_manual":
             management = [v for v in self.snapshot.get("new.network", {}).get("vmks", []) if "management" in v.get("roles", [])]
             if not management or any(v.get("switch_type") != "vds" for v in management) or self.snapshot.get("new.runtime", {}).get("connection_state") != "connected":
                 self.error = {"raw": "ManualVerificationFailed", "explanation": "管理 vmk 尚未在 vDS 或主机未连接，仍等待人工"}
                 self._event("人工步骤读回未通过", error=self.error)
                 return self.report()
-            if any(c["source"] not in ("new.network", "new.runtime", "new.connection") for c in changes) or any(f.grade == "block" for f in verify_planned_network(current, self.plan)):
+            if any(key not in ("new.network", "new.runtime", "new.connection") for key in changes) or any(f.grade == "block" for f in verify_planned_network(current, self.plan)):
                 self.status = "waiting_confirmation"
                 self.error = self._changed_error("人工处理之外的现状变化，需重新确认")
                 return self.report()
             self._manual_done = True
-        elif self.status not in ("failed", "paused"):
+        elif self.status not in ("failed", "paused") and not maintenance_recheck:
             return self.report()
         elif changes:
             # An explicitly requested reconnect may restore only connectionState;
             # all other changed evidence requires a fresh approval.
             old_runtime = deepcopy(self._boundary_snapshot.get("new.runtime", {}))
             old_runtime["connection_state"] = "connected"
-            repaired = all(c["source"] == "new.runtime" for c in changes) and current.get("new.runtime") == old_runtime
+            if maintenance_recheck:
+                old_runtime["maintenance"] = True
+            repaired = all(key == "new.runtime" for key in changes) and current.get("new.runtime") == old_runtime
             if not repaired:
                 self.status = "waiting_confirmation"
                 self.error = self._changed_error("人工处理改变了其他现状，需重新确认")
                 return self.report()
         self._expected_state = self._state_fingerprint(self.snapshot)
+        self._boundary_snapshot = self.snapshot
+        self.error = None
         self.status = "running"
         self._event("人工处理后已重新读取，继续")
         return self.run()
 
     def confirm_final(self, code, checked=True, note="", operator=None):
         self.require_forward_execution()
+        if self.reconfirmation and not self.reconfirmation.get("approved", True):
+            raise PermissionError("请先核对并确认重新读取的方案。")
         if self.error and self.error.get("raw") == "PlanOrStateChanged":
             raise PermissionError("方案或现状已变化，必须先重新核对，不能确认旧检查项绕过")
         finding = next((f for f in self.final_findings if f.code == code and f.grade == "confirm"), None)
@@ -656,23 +801,29 @@ class SimulationEngine:
         if (self.error or {}).get("raw") == "ReconfirmationRequired":
             reviewed = self.reconfirmation or {}
             if (reviewed.get("plan_fingerprint") != digest(self.plan)
-                    or reviewed.get("state_fingerprint") != self._state_fingerprint(self.snapshot)):
+                    or not self._matches_review(self.snapshot, reviewed)):
                 self.reconfirmation = None
                 self.final_confirmations.pop(NETWORK_CHANGE, None)
                 self.error = self._changed_error("确认期间方案或现状再次变化，请重新核对。")
                 self._event("确认前现状变化", error=self.error)
-            elif not self._pending(self.final_findings):
+            elif reviewed.get("approved", True) and not self._pending(self.final_findings):
                 return self._finish_reconfirmation()
             return self.report()
         if self.is_live:
-            self._refresh(self.current_step)
-            if self._state_fingerprint(self.snapshot) != self._expected_state or digest(self.plan) != self._approved_plan:
+            try:
+                self._refresh(self.current_step)
+            except ReadFailure as exc:
+                return self._stop_read(exc)
+            if not self._matches_state(self.snapshot) or digest(self.plan) != self._approved_plan:
                 self.error = self._changed_error("确认前读回发现其他配置或风险已变化，须先重新核对整个方案")
                 self._event("确认前现状变化", error=self.error)
                 return self.report()
         if self.current_step == 10:
-            self._final_checks()
-            if self.is_live and self._state_fingerprint(self.snapshot) != self._expected_state:
+            try:
+                self._final_checks()
+            except ReadFailure as exc:
+                return self._stop_read(exc)
+            if self.is_live and not self._matches_state(self.snapshot):
                 self.error = self._changed_error("最终检查重读发现现状变化，不能沿用旧确认项")
                 return self.report()
             if any(f.grade == "block" for f in self.final_findings):
@@ -680,6 +831,7 @@ class SimulationEngine:
                 self.error = {"raw": "FinalPrecheckBlocked", "explanation": "重新检查仍有阻断"}
             elif not self._pending(self.final_findings):
                 self._expected_state = self._state_fingerprint(self.snapshot)
+                self._boundary_snapshot = self.snapshot
                 self.status = "running"
                 return self.run()
         elif self.current_step == 13:
@@ -695,10 +847,10 @@ class SimulationEngine:
     def exit_maintenance(self, confirm=True):
         self.require_forward_execution()
         if self.status != "waiting_exit" or not confirm:
-            raise ValueError("只有第 13 步完成并单独确认后可以退出维护模式")
+            raise MaintenanceExitNotReady()
         if self.is_live:
             require_allowed(self.snapshot, self.allowed_vcenters)
-        if digest(self.plan) != self._approved_plan or self._state_fingerprint(self.snapshot) != self._expected_state:
+        if digest(self.plan) != self._approved_plan or not self._matches_state(self.snapshot):
             self.status = "waiting_confirmation"
             self.error = self._changed_error("退出维护模式前现状或方案变化，请重新核对")
             return self.report()
@@ -792,13 +944,21 @@ class SimulationEngine:
             after = self.steps[row["step"] - 1].get("after") or self.snapshot.to_dict()
             try:
                 result = self.writer.undo_step(Snapshot.from_dict(deepcopy(row["after"])), Snapshot.from_dict(after), row["step"], self.operator)
+            except ReadFailure as exc:
+                self.undo_journal[str(row["step"])].update(status="failed", error=READ_FAILED)
+                return self._stop_read(exc, scope="undo")
             except OperationError as exc:
                 self.undo_journal[str(row["step"])].update(status="failed", error=exc.raw)
                 self.status = "failed"
                 self.error = {"raw": exc.raw, "explanation": exc.explanation, "differences": getattr(exc, "differences", [])}
+                if evidence := getattr(exc, "hostname_verification", None):
+                    self.error["hostname_verification"] = evidence
+                    self.undo_journal[str(row["step"])]["hostname_verification"] = evidence
                 self._event("模拟撤销停止，保留现场", error=self.error)
                 return self.report()
             self.undo_journal[str(row["step"])].update(status="completed", completed_at=now(), reused=result.get("already_restored", False))
+            if evidence := result.get("hostname_verification"):
+                self.undo_journal[str(row["step"])]["hostname_verification"] = evidence
             self._event("已执行模拟撤销", rollback_step=row["step"], undo_method=result["undo_method"], changes=result["changes"])
         self.status = "rolled_back"
         self._event("模拟撤销完成")

@@ -14,7 +14,7 @@ from vstacklens.products import store
     ("insufficient", "normal", "资料不足"),
 ])
 def test_saved_conclusion_filters_the_displayed_judgment_not_raw_collection_status(
-    product_window, saved_state, raw_status, caption,
+    product_window, saved_state, raw_status, caption, monkeypatch,
 ):
     window, db, ids = product_window
     run_id = "uf02-saved-" + saved_state
@@ -44,6 +44,13 @@ def test_saved_conclusion_filters_the_displayed_judgment_not_raw_collection_stat
     assert not panel.selected_title.text() and not panel.facts.text()
     assert not panel.engineer.toPlainText()
     assert not panel.details.isVisible()
+
+    # A coalesced refresh does not remove the still-visible evidence panel.
+    with monkeypatch.context() as patch:
+        patch.setattr(window, "_desktop_refresh_request", lambda: object())
+        patch.setattr(window, "_refresh_all_data", lambda: None)
+        window._show_product_results(target_id=ids["a"], run_id=run_id)
+        assert window._product_evidence_panel is panel and panel.isVisible()
 
     # A refresh/reopen must not turn the zero-match choice back into "all".
     restored = open_target(window, ids["a"], run_id)

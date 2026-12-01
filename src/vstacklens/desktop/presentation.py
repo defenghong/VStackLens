@@ -36,7 +36,7 @@ def local_time(value, *, compact=False):
 
 def ui_text(value):
     from vstacklens.reports.customer_names import hide_rule_ids
-    text = hide_rule_ids(value)
+    text = hide_rule_ids(value).replace("旧口径", "早期巡检")
     text = _DATE.sub(lambda m: local_time(m.group()) if "T" in m.group() or len(m.group()) > 16 else m.group(), text)
     return _NAME.sub(lambda m: m.group() if m.group() == "ESXi" and text[m.end():].startswith(" 主机") else NAMES[m.group()], text)
 

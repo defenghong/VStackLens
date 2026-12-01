@@ -8,8 +8,10 @@ import sys
 from uuid import uuid4
 
 from .checks import cluster_checks, host_checks
+from .executor.operations import MaintenanceExitNotReady
 from .fixtures import SCENARIOS, example_plan, load_scene
 from .model import Snapshot, totals
+from .read_status import EXECUTION_EVIDENCE, ReadFailure, note_auxiliary_failures, require_read
 from .planning import build_plan, network_template, validate_plan
 from .store import Repository
 from .store.repository import read_json, write_json
@@ -19,11 +21,9 @@ def precheck(args) -> int:
     plan_document = read_json(args.plan) if args.plan else None
     if args.offline:
         snapshot = load_scene(args.offline)
-        plan = example_plan(snapshot)
     elif args.archive:
         snapshot = Snapshot.from_dict(read_json(args.archive))
         snapshot.origin = {**snapshot.origin, "mode": "archive", "archive": str(Path(args.archive).resolve())}
-        plan = build_plan(snapshot)
     elif args.vcenter:
         if not args.user or not args.cluster or not args.new_host:
             raise ValueError("真实读取需要 --vcenter、--user、--cluster 和 --new-host")
@@ -32,15 +32,19 @@ def precheck(args) -> int:
         connection, root_password = credentials(args.vcenter, args.user)
         reader = LiveReader(connection)
         snapshot = reader.read(args.cluster, args.new_host, root_password)
-        plan = build_plan(snapshot)
         del root_password, reader, connection
     elif plan_document:
         snapshot = Snapshot.from_dict(plan_document["snapshot"])
         snapshot.origin = {**snapshot.origin, "mode": "archive"}
-        plan = plan_document["plan"]
     else:
         raise ValueError("请选择真实连接、--offline、--archive 或包含基线的 --plan")
-    if plan_document:
+    failure = None
+    try:
+        require_read(snapshot, EXECUTION_EVIDENCE if snapshot.origin.get("mode") == "live" else ())
+    except ReadFailure as exc:
+        failure = exc
+    plan = {}
+    if plan_document and failure is None:
         plan = plan_document.get("plan", plan_document)
         target = snapshot.get("cluster.identity", {}).get("id")
         if plan.get("target", {}).get("id") != target:
@@ -51,18 +55,26 @@ def precheck(args) -> int:
             saved_vc = Snapshot.from_dict(plan_document["snapshot"]).get("vc.about", {}).get("instance_uuid")
             if saved_vc != snapshot.get("vc.about", {}).get("instance_uuid"):
                 raise ValueError("方案的 vCenter 身份与读取目标不一致")
+    elif failure is None:
+        plan = example_plan(snapshot) if args.offline else build_plan(snapshot)
     if args.save_archive:
         write_json(args.save_archive, snapshot.to_dict())
-    findings = [*cluster_checks(snapshot), *host_checks(snapshot, network_template(snapshot, plan.get("template_host", ""))), *validate_plan(snapshot, plan)]
-    code = 2 if snapshot.failures or any(f.unavailable for f in findings) else 1 if any(f.grade == "block" for f in findings) else 0
+    findings = [] if failure else [*cluster_checks(snapshot), *host_checks(snapshot, network_template(snapshot, plan.get("template_host", ""))), *validate_plan(snapshot, plan)]
+    findings = note_auxiliary_failures(snapshot, findings) if not failure else findings
+    code = 2 if failure else 1 if any(f.grade == "block" for f in findings) else 0
     result = {"schema_version": 1, "mode": snapshot.origin.get("mode"), "scenario": snapshot.origin.get("scenario"), "counts": totals(findings),
               "exit_code": code, "findings": [f.to_dict() for f in findings], "read_failures": snapshot.failures,
               "expected_block_codes": snapshot.origin.get("expected_block_codes", []),
               "expected_confirm_codes": snapshot.origin.get("expected_confirm_codes", []),
               "expected_unavailable_codes": snapshot.origin.get("expected_unavailable_codes", [])}
+    if failure:
+        result["error"] = failure.to_error()
     output = Repository().root / "results" / f"precheck-{uuid4().hex}.json"
     write_json(output, result)
     print("# vSAN 扩容只读预检")
+    if failure:
+        print(f"\n{failure}\n\nJSON 结果：{output}\n退出码：{code}")
+        return code
     print(f"\n模式：{snapshot.origin.get('mode')}；分级：{json.dumps(result['counts'], ensure_ascii=False)}\n")
     print("| 编号 | 检查项 | 分级 | 现状 | 要求 |\n|---|---|---|---|---|")
     for finding in findings:
@@ -133,6 +145,12 @@ def main(argv=None) -> int:
         if args.plan:
             controller.open_plan(args.plan)
         return launch(controller=controller, offline=args.offline)
+    except ReadFailure as exc:
+        print(exc, file=sys.stderr)
+        return 2
+    except MaintenanceExitNotReady as exc:
+        print(f"状态不允许：{exc}", file=sys.stderr)
+        return 1
     except PermissionError as exc:
         print(f"执行已拒绝：{exc}", file=sys.stderr)
         return 1

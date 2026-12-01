@@ -318,9 +318,10 @@ def _report_data(service, request, rows, extra_run_ids=(), *, group=None, cancel
     )
     known = {str(row.payload_path) for row in rows}
     rows.extend(row for row in extra if str(row.payload_path) not in known)
-    by_path = {record["record_path"]: record for record in records}
-    for key, value in delivery_formats.items():
-        metadata[key] = {"desktop_formats": value, "desktop_record": by_path.get(key, {})}
+    for record in records:
+        key = record["record_path"]
+        if key in delivery_formats or (record.get("kind") == "bestpractice" and not record.get("formats")):
+            metadata[key] = {"desktop_formats": delivery_formats.get(key, {}), "desktop_record": record}
     return formats, metadata, targets
 
 

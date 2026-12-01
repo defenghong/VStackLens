@@ -477,13 +477,14 @@ def validate_plan(s: Snapshot, plan: dict) -> list[Finding]:
             add("P-03", f"{sw.get('name')} 网卡绑定：{original.get('teaming')} → {sw.get('teaming')}", [f"host.{t['host_id']}.network"], confirm=True, suffix=f"/teaming/{index}")
     add("P-04", f"参考节点 {t.get('host_name') or '未能读取主机名'}，{t.get('consensus_count', 0)} 台一致" + ("；现有节点网络有差异，需核对所选模板" if t.get("differences") else "；现有节点网络一致"),
         [f"host.{h}.network" for h in hosts(s)], confirm=t.get("differences"), unknown=not t.get("host_id"))
+    disk_read = s.known("new.disks")
     disks = {d["id"]: d for d in s.get("new.disks", [])}
     groups = plan.get("disk_groups", [])
     flash = s.get("cluster.settings", {}).get("all_flash")
     errors, chosen_ids = [], []
-    if not groups:
+    if disk_read and not groups:
         errors.append("尚未规划磁盘组")
-    for index, group in enumerate(groups, 1):
+    for index, group in enumerate(groups if disk_read else [], 1):
         cache = disks.get(group.get("cache"), {})
         capacity = group.get("capacity", [])
         if cache.get("ssd") is not True:
@@ -499,7 +500,9 @@ def validate_plan(s: Snapshot, plan: dict) -> list[Finding]:
         d = disks.get(key, {})
         if not usable_disk(d):
             errors.append(f"磁盘不可用：{key}")
-    add("P-05", "；".join(errors) or f"{len(groups)} 个磁盘组，磁盘资格及布局合法", ["new.disks", "cluster.settings"], block=bool(errors))
+    disk_summary = "；".join(errors) or f"{len(groups)} 个磁盘组，磁盘资格及布局合法"
+    add("P-05", disk_summary if disk_read else "未读到新主机磁盘数据，磁盘组校验未执行",
+        ["new.disks", "cluster.settings"], block=bool(errors))
     old_groups = s.get(f"host.{t['host_id']}.disk_groups", [])
     differences = []
     if len(groups) != len(old_groups):
@@ -513,7 +516,8 @@ def validate_plan(s: Snapshot, plan: dict) -> list[Finding]:
             previous_size = old.get("cache", {}).get("size_bytes")
             if cache_size is not None and previous_size is not None and cache_size < previous_size:
                 differences.append(f"第 {index + 1} 组缓存盘 {size(previous_size)} → {size(cache_size)}")
-    add("P-06", "；".join(differences) or "磁盘布局与参考节点一致", [f"host.{t['host_id']}.disk_groups", "new.disks"], confirm=bool(differences))
+    add("P-06", ("；".join(differences) or "磁盘布局与参考节点一致") if disk_read else "未读到新主机磁盘数据，无法比较布局",
+        [f"host.{t['host_id']}.disk_groups", "new.disks"], confirm=disk_read and bool(differences))
     domains = s.get("cluster.settings", {}).get("fault_domains", [])
     names = {d["name"] for d in domains}
     add("P-07", f"故障域：{plan.get('fault_domain') or '未选择' if domains else '不适用'}", ["cluster.settings"], block=bool(domains and plan.get("fault_domain") not in names))

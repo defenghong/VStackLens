@@ -9,6 +9,20 @@ from vstacklens.reports.customer_names import customer_issue_name, hide_rule_ids
 from vstacklens.reports.customer_caliber import yaml_rules
 
 
+# Match complete IDs, including legacy localized prefixes, without treating
+# every occurrence of a directory prefix such as "vsl-tmp" as a rule.
+VISIBLE_RULE_ID = re.compile(r'(?<![a-z0-9_])VSL-(?:[^\W\d_]+-)*[0-9]+(?![a-z0-9_])', re.I)
+
+
+def test_visible_rule_id_check_distinguishes_path_and_id(tmp_path, qt_application_lifetime):
+    from PySide6.QtWidgets import QLabel
+
+    label = QLabel(str(tmp_path / 'vsl-tmp' / 'reports'))
+    assert VISIBLE_RULE_ID.search(label.text()) is None
+    label.setText('检查VSL-123和VSL-虚拟机-006')
+    assert VISIBLE_RULE_ID.findall(label.text()) == ['VSL-123', 'VSL-虚拟机-006']
+
+
 def test_current_rule_title_takes_precedence_over_saved_id_and_english_name():
     rule_id = 'VSL-CL-001'
     expected = yaml_rules()[rule_id]['report_fields']['title_zh']
@@ -69,7 +83,6 @@ def test_visible_desktop_pages_hide_legacy_rule_ids(tmp_path, monkeypatch, qt_ap
     window._plan_timer.stop()
     app = qt_application_lifetime
     window.show()
-    pattern = re.compile(r'VSL-', re.I)
     failures = []
 
     def inspect_visible(label):
@@ -105,7 +118,7 @@ def test_visible_desktop_pages_hide_legacy_rule_ids(tmp_path, monkeypatch, qt_ap
                     values.extend(item.toolTip(column) for column in range(widget.columnCount()))
                     iterator += 1
             for value in values:
-                match = pattern.search(value or '')
+                match = VISIBLE_RULE_ID.search(value or '')
                 if match:
                     failures.append((label, type(widget).__name__, match.group()))
 
@@ -199,7 +212,6 @@ def test_legacy_customer_reports_and_connection_diagnostic_hide_rule_ids(tmp_pat
     result = service.run_vcenter_inspection(cfg, persist_config=False)
     assert result.docx_path is None and result.pdf_path is None
     diagnostic_visible = result.report_path.read_text(encoding='utf-8')
-    pattern = re.compile(r'VSL-', re.I)
     for label, text in [('html', html_visible), ('word', word_visible), ('pdf', pdf_visible),
                         ('diagnostic', diagnostic_visible)]:
-        assert text and not pattern.search(text), (label, pattern.findall(text))
+        assert text and not VISIBLE_RULE_ID.search(text), (label, VISIBLE_RULE_ID.findall(text))

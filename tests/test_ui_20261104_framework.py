@@ -18,21 +18,22 @@ def test_content_width_bands_change_only_at_the_declared_boundaries(qt_applicati
 
 
 def test_shared_vocabulary_has_both_palettes_and_six_cell_reflow(qt_application_lifetime):
-    assert SIZES['sidebar']==172 and SIZES['top_bar']==48
-    assert TYPOGRAPHY['body']==14 and TYPOGRAPHY['page_title']==22
+    assert SIZES['sidebar']==228
+    assert TYPOGRAPHY['body']==13 and TYPOGRAPHY['page_title']==21
     for theme in THEMES.values():assert all(k in theme for k in ('sunk','border_strong','plot'))
-    grid=KpiGrid([(str(i),str(i)) for i in range(6)])
-    grid.set_band('very_narrow');assert grid.grid.getItemPosition(5)[:2]==(1,2)
-    grid.set_band('tiny');assert grid.grid.getItemPosition(5)[:2]==(2,1)
+    grid=KpiGrid([(str(i),str(i)) for i in range(4)])
+    grid.set_band('very_narrow');assert grid.grid.getItemPosition(3)[:2]==(1,1)
+    grid.set_band('tiny');assert grid.grid.getItemPosition(3)[:2]==(1,1)
     grid.close()
 
 
 def test_frame_keeps_theme_and_hides_replaced_context_bar(tmp_path,qt_application_lifetime):
     service=make_service(tmp_path/'profile','light')
     w=MainWindow(service=service,auth_service=service.theme_test_auth);w.show();qt_application_lifetime.processEvents()
-    assert w.context_bar.isHidden() and w.global_start_button.isVisible()
-    assert w.findChild(QWidget,'sidebar').width()==172
-    assert w.global_start_button.text()=='开始巡检'
+    assert w.context_bar.isHidden() and w.environment_picker.isVisible()
+    assert w.findChild(QWidget,'sidebar').width()==228
+    assert w.findChild(QWidget,'topBar') is None
+    assert w.sidebar_theme_button.text() == '切换深色'
     apply_application_theme(qt_application_lifetime,'dark');apply_application_theme(qt_application_lifetime,'light')
     w._begin_exit();qt_application_lifetime.processEvents()
 

@@ -44,8 +44,8 @@ def test_host_memory_evidence_and_cluster_states_use_same_records(inspection_win
     neutral.update(has_data=True, environment_name="无结论样本", timestamp="2026-11-04T00:00:00Z", run_id="no-caliber")
     window.home_page.set_model(neutral)
     settle()
-    assert next(tag for tag in window.home_page.resource_card.findChildren(QLabel, "categoryTag")
-                if tag.text() == "HA 未启用").property("severity") is None
+    assert next(tag for tag in window.home_page.resource_card.findChildren(QLabel)
+                if tag.text() == "HA 未启用").property("pill") == "neutral"
     caliber = {"categories": [{"category_id": "CLUSTER-HA", "priority": "P2",
         "affected_objects": [{"object_type": "ClusterComputeResource", "object_key": "c1", "object_name": "Cluster A"}]}]}
     model = _home_sections(build_from_records(rows, caliber=caliber))
@@ -56,12 +56,12 @@ def test_host_memory_evidence_and_cluster_states_use_same_records(inspection_win
     settle()
     home = window.home_page
     table = home.host_table
-    assert table.item(1, 7).text() == "128 GB"
-    assert home.identity_right.x() == 0
-    assert home.identity_right.width() == home.identity_right.sizeHint().width()
-    tags = {tag.text(): tag for tag in home.resource_card.findChildren(QLabel, "categoryTag")}
-    assert {"vSAN", "HA 未启用", "DRS"} <= tags.keys()
-    assert tags["HA 未启用"].property("severity") == "P2"
+    assert table.item(0, 0).data(Qt.UserRole)["object_key"] == "h1"
+    assert table.item(0, 5).text() == "281 vCPU / 40 核，7.0:1"
+    tags = {tag.text(): tag.property("pill") for tag in home.resource_card.findChildren(QLabel)
+            if tag.property("pill")}
+    assert tags["HA 未启用"] == "neutral"
+    assert tags["DRS"] == "success"
 
     window.go_to_module("asset_center")
     window._modern_asset_populate()

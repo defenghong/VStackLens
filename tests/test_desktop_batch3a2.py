@@ -105,10 +105,10 @@ def test_navigation_group_line_above_text_in_both_modes(tmp_path,compact):
         for i in range(window.nav.count()):
             item=window.nav.item(i)
             if item.data(Qt.UserRole) or item is window.nav_spacer:continue
-            _,line,top,height,minimum=group_geometry(item.font(),item.text()=="主要工作")
+            _,line,top,height,minimum=group_geometry(item.font(),item.text()=="态势与档案")
             assert item.sizeHint().height()>=minimum
             if line is not None:assert top-line>=8
-            else:assert item.text() in {"主要工作","结果查看","专项工具"}
+            else:assert item.text() in {"态势与档案","巡检与结果","专项与运维"}
         assert all(window.nav.item(i).sizeHint().height()>=SIZES["navigation_compact"] for i in range(window.nav.count()) if window.nav.item(i).data(Qt.UserRole))
     finally:window.close()
 

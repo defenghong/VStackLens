@@ -5,8 +5,42 @@ from collections.abc import Callable, Mapping
 from vstacklens.desktop.theme import COLORS, STATUS_COLORS, color_with_alpha, TYPOGRAPHY, SIZES
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QFont, QPalette, QPainter, QPainterPath, QPen, QWheelEvent, QBrush
-from PySide6.QtWidgets import QApplication, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSizePolicy, QVBoxLayout, QWidget, QStyledItemDelegate, QStyleOptionViewItem, QStyle, QProxyStyle, QStyleFactory
+from PySide6.QtGui import QColor, QFont, QIcon, QPalette, QPainter, QPainterPath, QPen, QPixmap, QWheelEvent, QBrush
+from PySide6.QtWidgets import QApplication, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSizePolicy, QVBoxLayout, QWidget, QStyledItemDelegate, QStyleOptionViewItem, QStyle, QProxyStyle, QStyleFactory, QStyleOptionButton, QStylePainter
+
+
+STANDARD_START_LABEL = "▶ 开始标准巡检"
+
+
+class InspectionStartButton(QPushButton):
+    """Keep the button's label while rendering a legible play mark at any DPI."""
+
+    def __init__(self):
+        super().__init__(STANDARD_START_LABEL)
+        self._play = QIcon()
+        for mode, color in ((QIcon.Normal, Qt.white), (QIcon.Disabled, Qt.gray)):
+            pixmap = QPixmap(28, 28)
+            pixmap.setDevicePixelRatio(2)
+            pixmap.fill(Qt.transparent)
+            path = QPainterPath(QPointF(3, 1))
+            path.lineTo(12, 7)
+            path.lineTo(3, 13)
+            path.closeSubpath()
+            painter = QPainter(pixmap)
+            painter.setRenderHint(QPainter.Antialiasing)
+            painter.fillPath(path, QColor(color))
+            painter.end()
+            self._play.addPixmap(pixmap, mode)
+
+    def paintEvent(self, _event):
+        option = QStyleOptionButton()
+        self.initStyleOption(option)
+        if option.text.startswith("▶ "):
+            option.text = option.text[2:]
+            option.icon = self._play
+        painter = QStylePainter(self)
+        painter.drawControl(QStyle.CE_PushButton, option)
+        painter.end()
 
 
 class CommonControlStyle(QProxyStyle):
@@ -18,6 +52,20 @@ class CommonControlStyle(QProxyStyle):
         enabled = bool(option.state & QStyle.State_Enabled)
         selected = bool(option.state & (QStyle.State_On | QStyle.State_NoChange))
         color = COLORS["primary"] if enabled and selected else COLORS["subtext"]
+        if element == QStyle.PE_IndicatorCheckBox and widget is not None and widget.property("productSwitch"):
+            track = QRectF(option.rect)
+            track.setHeight(16)
+            track.moveCenter(QRectF(option.rect).center())
+            painter.save()
+            painter.setRenderHint(QPainter.Antialiasing)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor(COLORS["primary" if enabled and selected else "track"]))
+            painter.drawRoundedRect(track, 8, 8)
+            knob = QRectF(track.right() - 14 if selected else track.left() + 2, track.top() + 2, 12, 12)
+            painter.setBrush(QColor(COLORS["button_text"]))
+            painter.drawEllipse(knob)
+            painter.restore()
+            return
         # Paint in logical coordinates; Qt scales these paths for the display.
         edge = min(option.rect.width(), option.rect.height(), 17)
         rect = QRectF(option.rect.center().x() - edge / 2 + .5,
@@ -78,7 +126,13 @@ class RowSeparatorDelegate(QStyledItemDelegate):
         if hasattr(widget,'cellWidget') and widget.cellWidget(index.row(),index.column()) is not None:
             flat_option.text = ''
         flat_option.state &= ~(QStyle.State_HasFocus | QStyle.State_Selected)
-        flat_option.rect = option.rect.adjusted(4 if index.column()==0 else 0,0,-4 if index.column()==index.model().columnCount()-1 else 0,0)
+        if widget is not None and widget.objectName() == "riskExamples":
+            flat_option.rect = option.rect.adjusted(SIZES["cell_padding"] - 3, 0, -6, 0)
+            flat_option.text = flat_option.fontMetrics.elidedText(
+                flat_option.text, Qt.ElideRight, max(0, flat_option.rect.width() - 6)
+            )
+        else:
+            flat_option.rect = option.rect.adjusted(4 if index.column()==0 else 0,0,-4 if index.column()==index.model().columnCount()-1 else 0,0)
         style=option.widget.style() if option.widget else QApplication.style()
         painter.save();painter.setClipRect(option.rect,Qt.IntersectClip)
         style.drawControl(QStyle.CE_ItemViewItem,flat_option,painter,option.widget);painter.restore()
@@ -131,22 +185,12 @@ RISK_COLORS = RiskColors()
 
 
 class StatusBadge(QLabel):
-    """Paint a small status dot without changing the underlying status text."""
+    """A status pill keeps its text available to the item view and accessibility APIs."""
 
     def __init__(self, text: str) -> None:
         super().__init__(text)
-        self.setContentsMargins(12, 0, 0, 0)
-
-    def paintEvent(self, event) -> None:
-        super().paintEvent(event)
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.Antialiasing)
-        state = self.property("status")
-        hollow = state in {"unknown", "offline", "cancelled", "insufficient_data", "not_evaluated", "unavailable"}
-        role = STATUS_COLORS.get(state, COLORS["subtext"])
-        painter.setPen(QPen(QColor(COLORS["subtext"]),1) if hollow else Qt.NoPen)
-        painter.setBrush(Qt.NoBrush if hollow else QColor(COLORS["subtext"] if self.property("zero") else role))
-        painter.drawEllipse(QPointF(5, self.height() / 2), 3.5, 3.5)
+        self.setTextFormat(Qt.PlainText)
+        self.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
 
 
 class MetricValueLabel(QLabel):
@@ -207,7 +251,7 @@ class PageHeader(QWidget):
         self.title_row.setSpacing(10)
         self.title_strip=QFrame(); self.title_strip.setObjectName("titleStrip")
         self.title_strip.setFixedSize(SIZES["title_strip_width"],SIZES["title_strip_height"])
-        self.title_row.addWidget(self.title_strip,alignment=Qt.AlignVCenter)
+        self.title_strip.hide()
         self.title_label = title_label
         self.title_row.addWidget(title_label, alignment=Qt.AlignBaseline)
         self.subtitle_label = QLabel(subtitle)
@@ -501,7 +545,8 @@ def risk_badge(level: str) -> QLabel:
     status = "danger" if level == "P1" else "warning" if level == "P2" else "info" if level == "P3" else "global"
     label.setProperty("status", status)
     label.setAlignment(Qt.AlignCenter)
-    label.setFixedSize(SIZES["badge_width"] if level != "P4" else SIZES["badge_width"] + 36, SIZES["badge_height"])
+    label.setMinimumHeight(SIZES["badge_height"])
+    label.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
     return label
 
 class NumberSummary(QWidget):

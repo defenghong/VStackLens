@@ -1,0 +1,5 @@
+name: VMware 最佳实践巡检
+rulepack_id: builtin-bestpractice-v1
+version: 1.0.0
+schema_version: bp-1
+description: vSphere/vSAN 6.5～8.0 U3 配置检查。具体阈值为本巡检基线，官方文档用于复核适用条件。

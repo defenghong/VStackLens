@@ -3,20 +3,20 @@ from __future__ import annotations
 from string import Template
 
 TYPOGRAPHY = {
-    "body": 14, "secondary": 13, "table_header": 13, "page_title": 22,
+    "body": 13, "secondary": 12, "table_header": 12, "page_title": 21,
     "page_subtitle": 13, "section_title": 15, "health": 24, "number": 26,
-    "priority_number": 25, "risk_badge": 12, "navigation": 14,
-    "navigation_group": 12, "context_value": 14, "risk_title": 17,
+    "priority_number": 25, "risk_badge": 12, "navigation": 13,
+    "navigation_group": 11, "context_value": 14, "risk_title": 17,
     "detail_heading": 17, "button": 14, "asset_number": 21, "table_body":14,
 }
 SIZES = {
-    "page_margin": 18, "card_padding": 16, "card_gap": 12,
-    "navigation_row": 36, "navigation_compact": 34, "navigation_group": 12,
+    "page_margin": 24, "card_padding": 16, "card_gap": 14,
+    "navigation_row": 34, "navigation_compact": 31, "navigation_group": 12,
     "navigation_icon": 16, "navigation_icon_gap": 9, "context_height": 36,
     "table_header": 30, "table_row": 34, "cell_padding": 12,
     "primary_button": 34, "secondary_button": 34, "input": 34,
-    "badge_width": 26, "badge_height": 18, "detail_gap": 20,
-    "sidebar": 172, "top_bar": 48, "page_top": 14, "title_strip_width": 3,
+    "badge_width": 34, "badge_height": 22, "detail_gap": 20,
+    "sidebar": 228, "top_bar": 48, "page_top": 14, "title_strip_width": 3,
     "title_strip_height": 28, "home_gap": 2, "home_top": 4, "home_bottom": 24,
     "conclusion_height": 140, "conclusion_divider": 96, "task_icon": 38,
     "task_height": 104, "section_gap": 4, "field_padding_y": 4,
@@ -36,34 +36,104 @@ SIZES = {
 }
 
 
-DARK = {
-    "background": "#14161C", "surface": "#1B1E26", "border": "#2A2D36",
-    "text": "#E5E7EB", "subtext": "#8B96A8",
-    "primary": "#2F6E5E", "primary_hover": "#255A4C",
-    "P1": "#C0392B", "P2": "#B7791F", "P3": "#5B7FA6", "P4": "#6B7280",
-    "success": "#4A9B6E", "button_text": "#FFFFFF",
-    "selection": "#2A2D36", "hover": "#2A2D36",
-    "divider":"#596271",
-}
-LIGHT = {
-    "background": "#F6F4EF", "surface": "#FFFFFF", "border": "#E6E1D8",
-    "text": "#24211C", "subtext": "#6B655B",
-    "primary": "#2F6E5E", "primary_hover": "#255A4C",
-    "P1": "#B3261E", "P2": "#A15C07", "P3": "#3F6688", "P4": "#6B655B",
-    "success": "#3F7D4E", "button_text": "#FFFFFF",
-    "selection": "#EAE6DD", "hover": "#EFECE5",
-    "divider":"#B7AFA3",
-}
-DARK.update(sunk="#171A21", border_strong="#3B3F4B", plot="#5BB79B")
-LIGHT.update(sunk="#EFECE5", border_strong="#CFC8BB", plot="#2F6E5E")
-for palette in (DARK, LIGHT):
-    palette.update(surface_alt=palette["surface"], danger=palette["P1"], warning=palette["P2"])
-    palette.update(scrollbar=palette["subtext"], scrollbar_hover=palette["subtext"])
-DARK.update(change_new="#58AD9D",change_closed="#B4B4B4",change_persistent="#B39ACB")
-LIGHT.update(change_new="#297C70",change_closed="#686868",change_persistent="#76608C")
-LIGHT.update(scrollbar="#CAC5BB", scrollbar_hover="#A9A396")
-DARK["sidebar"] = DARK["surface"]
-LIGHT["sidebar"] = LIGHT["background"]
+LIGHT = {'background': '#FAF7F3',
+ 'sidebar': '#FFFDFB',
+ 'surface': '#FFFFFF',
+ 'sunk': '#FCF8F3',
+ 'env': '#FFF4EA',
+ 'env_border': '#F4D8C1',
+ 'border': '#EBE2D8',
+ 'border_strong': '#D9CCC0',
+ 'text': '#1E1C1A',
+ 'subtext': '#55504B',
+ 'weak': '#837A72',
+ 'hover': '#F5EFE8',
+ 'selection': '#FFF1E5',
+ 'selected_text': '#C95E28',
+ 'selected_bar': '#E58149',
+ 'primary': '#0F766E',
+ 'primary_hover': '#0C5F59',
+ 'primary_soft': '#E6F7F5',
+ 'track': '#EDE6DE',
+ 'P1': '#DC2626',
+ 'P2': '#C85E24',
+ 'P3': '#2563EB',
+ 'success': '#0F766E',
+ 'neutral': '#78716C',
+ 'note': '#8A5A14',
+ 'P1_bg': '#FEF2F2',
+ 'P1_border': '#FECACA',
+ 'P2_bg': '#FFF4EA',
+ 'P2_border': '#F8D2AE',
+ 'P3_bg': '#EFF6FF',
+ 'P3_border': '#BFDBFE',
+ 'success_bg': '#ECFDF5',
+ 'success_border': '#A7F3D0',
+ 'neutral_bg': '#F4F0EB',
+ 'neutral_border': '#E4DCD3',
+ 'note_bg': '#FFF8EC',
+ 'note_border': '#F3DDB4',
+ 'button_text': '#FFFFFF',
+ 'P4': '#78716C',
+ 'plot': '#0F766E',
+ 'divider': '#EBE2D8',
+ 'surface_alt': '#FCF8F3',
+ 'danger': '#DC2626',
+ 'warning': '#C85E24',
+ 'scrollbar': '#D9CCC0',
+ 'scrollbar_hover': '#837A72',
+ 'change_new': '#C85E24',
+ 'change_closed': '#0F766E',
+ 'change_persistent': '#78716C'}
+DARK = {'background': '#0B111E',
+ 'sidebar': '#0F1726',
+ 'surface': '#151F30',
+ 'sunk': '#111A29',
+ 'env': '#182538',
+ 'env_border': '#263952',
+ 'border': '#223047',
+ 'border_strong': '#324461',
+ 'text': '#F1F5F9',
+ 'subtext': '#94A3B8',
+ 'weak': '#64748B',
+ 'hover': '#1C2940',
+ 'selection': '#153642',
+ 'selected_text': '#2DD4BF',
+ 'selected_bar': '#2DD4BF',
+ 'primary': '#0D9488',
+ 'primary_hover': '#14B8A6',
+ 'primary_soft': '#153642',
+ 'track': '#223047',
+ 'P1': '#F87171',
+ 'P2': '#F6A25E',
+ 'P3': '#7DD3FC',
+ 'success': '#34D399',
+ 'neutral': '#94A3B8',
+ 'note': '#FACC15',
+ 'P1_bg': '#342433',
+ 'P1_border': '#612C37',
+ 'P2_bg': '#373134',
+ 'P2_border': '#664939',
+ 'P3_bg': '#1A344A',
+ 'P3_border': '#204E6C',
+ 'success_bg': '#14353B',
+ 'success_border': '#13534C',
+ 'neutral_bg': '#242F40',
+ 'neutral_border': '#333F51',
+ 'note_bg': '#2A2E2C',
+ 'note_border': '#514825',
+ 'button_text': '#FFFFFF',
+ 'P4': '#94A3B8',
+ 'plot': '#0D9488',
+ 'divider': '#223047',
+ 'surface_alt': '#111A29',
+ 'danger': '#F87171',
+ 'warning': '#F6A25E',
+ 'scrollbar': '#324461',
+ 'scrollbar_hover': '#64748B',
+ 'change_new': '#F6A25E',
+ 'change_closed': '#34D399',
+ 'change_persistent': '#94A3B8'}
 
 THEMES = {"dark": DARK, "light": LIGHT}
 _current_theme = "light"
@@ -186,6 +256,17 @@ QFrame#pageCard, QFrame#infoCard, QFrame#sectionCard, QFrame#moduleCard, QFrame#
     border: 1px solid ${border};
     border-radius: 2px;
 }
+QFrame#checkCard {
+    background: ${surface};
+    border: 1px solid ${border};
+    border-radius: 4px;
+}
+QLabel[opsTone="primary"] { color: ${primary}; font-weight: 700; }
+QLabel[opsTone="success"] { color: ${success}; font-weight: 700; }
+QLabel[opsTone="warning"] { color: ${warning}; font-weight: 700; }
+QLabel[opsTone="danger"] { color: ${danger}; font-weight: 700; }
+QLabel[opsTone="subtext"] { color: ${subtext}; }
+QLineEdit[opsModified="true"] { border: 1px solid ${warning}; }
 QFrame#historyRow {
     background: ${surface};
     border: 0;
@@ -427,6 +508,7 @@ QCheckBox, QRadioButton {
     color: ${text};
 }
 QCheckBox::indicator, QRadioButton::indicator { width: 17px; height: 17px; }
+QCheckBox[productSwitch="true"]::indicator { width: 30px; height: 18px; }
 QCheckBox:disabled, QRadioButton:disabled { color: ${subtext}; }
 QTableWidget[cardTable="true"] { border: none; padding: 0; }
 QTableWidget[cardTable="true"] QHeaderView::section { border-right: none; }
@@ -471,9 +553,7 @@ QListWidget#moduleNav[navigation="true"]::item:disabled { min-height: 0; padding
 QLineEdit, QComboBox { background: ${surface}; }
 QFrame#contextBar { border-bottom: 1px solid ${border}; }
 QWidget#cardColumn { background: ${background}; }
-QListWidget#settingsCategories { background: ${background}; border: 0; font-size: 14px; }
-QListWidget#settingsCategories::item { height: 32px; padding: 0 12px; }
-QListWidget#settingsCategories::item:selected { background: ${sunk}; color: ${text}; font-weight: bold; }
+QListWidget#settingsCategories { background: ${background}; border: 0; outline: 0; }
 QListWidget#issueList { background: ${surface}; border: 1px solid ${border}; }
 QListWidget#issueList::item { border-bottom: 1px solid ${border}; }
 QListWidget#issueList::item:selected { background: ${selection}; }
@@ -487,12 +567,97 @@ QToolTip { background: ${surface}; color: ${text}; border: 1px solid ${border}; 
 """)
 
 
+_V5_STYLE = Template("""QFrame#sectionCard, QFrame#kpiGrid, QFrame#kpiCell { border-radius: 10px; }
+QFrame#titleStrip { background: transparent; border: 0; max-width: 0; }
+QPushButton#v5HealthSummary { padding: 1px 8px; min-height: 19px; }
+QLabel#homeEnvironmentTitle { border: 0; padding: 0; font-size: 21px; }
+QLabel#pageTitle { font-size: 21px; }
+QPushButton, QLineEdit, QComboBox, QSpinBox, QTimeEdit, QTextEdit { border-radius: 7px; }
+QPushButton#outlineButton { background: ${surface}; }
+QPushButton#quietButton { border: 0; text-decoration: none; background: transparent; }
+QPushButton#quietButton:hover { color: ${selected_text}; }
+QLabel[pill], QPushButton[pill], QLabel[badgeType="risk"], QLabel#categoryTag, QLabel[badgeType="status"] {
+  color: ${neutral}; background: ${neutral_bg}; border: 1px solid ${neutral_border};
+  border-radius: 9px; padding: 1px 8px; font-size: 11px; font-weight: 700;
+}
+QPushButton[pill]:checked { color: ${selected_text}; border-color: ${selected_bar}; background: ${selection}; }
+QHeaderView::section { background: ${sunk}; color: ${weak}; font-size: 12px; border-right: 0; }
+QTabBar#textTabs { border: 1px solid ${border}; border-radius: 7px; background: ${sunk}; }
+QTabBar#textTabs::tab { border: 1px solid transparent; border-radius: 6px; padding: 5px 11px; margin: 2px; }
+QTabBar#textTabs::tab:selected { color: ${selected_text}; background: ${surface}; border: 1px solid ${border}; }
+QFrame#sidebar, QListWidget#moduleNav[navigation="true"] { background: ${sidebar}; }
+QFrame#environmentCard { border: 1px solid ${env_border}; border-radius: 9px; background: ${env}; }
+QPushButton#environmentPicker { border: 0; background: transparent; text-align: left; padding: 3px 6px; font-weight: 700; }
+QFrame#sidebarFooter { background: transparent; border: 0; }
+QPushButton#sidebarTheme {
+  background: transparent; border: 0; border-radius: 7px; padding: 0 12px;
+  text-align: left; color: ${text}; font-size: 13px;
+}
+QPushButton#sidebarTheme:hover { background: ${hover}; }
+QPushButton#sidebarTheme:focus { border: 1px solid ${selected_bar}; }
+QLabel#sidebarEnvironmentMeta { font-size: 11px; }
+QPushButton#sidebarRunLink { padding: 1px 4px; border: 0; background: transparent; font-size: 12px; }
+QPushButton#sidebarRunLink:hover { color: ${selected_text}; }
+QLabel#hostConcern { border-radius: 10px; padding: 1px 7px; min-height: 16px; }
+QLabel#brandMeta { font-size: 11px; color: ${weak}; }
+QLabel#brandMark { background: ${primary}; border-radius: 9px; }
+QLabel#typeIcon { background: ${primary_soft}; border-radius: 7px; }
+QFrame#typeCard { border-radius: 10px; border: 1px solid ${border}; background: ${surface}; }
+QFrame#typeCard[selected="true"] { border: 1px solid ${selected_bar}; background: ${selection}; }
+QFrame#subtleCard { border: 1px solid ${border}; border-radius: 8px; background: ${sunk}; }
+QProgressBar { border: none; border-radius: 4px; background: ${track}; text-align: center; }
+QProgressBar::chunk { border-radius: 4px; background: ${primary}; }
+QLabel[pill="P1"], QPushButton[pill="P1"], QLabel[badgeType="risk"][riskLevel="P1"], QLabel#categoryTag[severity="P1"], QLabel[badgeType="status"][status="failed"], QLabel[badgeType="status"][status="danger"] { color: ${P1}; background: ${P1_bg}; border: 1px solid ${P1_border}; border-radius: 10px; }
+QLabel[pill="P2"], QPushButton[pill="P2"], QLabel[badgeType="risk"][riskLevel="P2"], QLabel#categoryTag[severity="P2"], QLabel[badgeType="status"][status="warning"], QLabel[badgeType="status"][status="planned"] { color: ${P2}; background: ${P2_bg}; border: 1px solid ${P2_border}; border-radius: 10px; }
+QLabel[pill="P3"], QPushButton[pill="P3"], QLabel[badgeType="risk"][riskLevel="P3"], QLabel#categoryTag[severity="P3"], QLabel[badgeType="status"][status="info"], QLabel[badgeType="status"][status="running"] { color: ${P3}; background: ${P3_bg}; border: 1px solid ${P3_border}; border-radius: 10px; }
+QLabel[pill="P4"], QPushButton[pill="P4"], QLabel[badgeType="risk"][riskLevel="P4"], QLabel#categoryTag[severity="P4"] { color: ${neutral}; background: ${neutral_bg}; border: 1px solid ${neutral_border}; border-radius: 10px; }
+QLabel[pill="success"], QPushButton[pill="success"], QLabel[badgeType="status"][status="success"], QLabel[badgeType="status"][status="available"], QLabel[badgeType="status"][status="enabled"] { color: ${success}; background: ${success_bg}; border: 1px solid ${success_border}; border-radius: 10px; }
+QLabel[pill="neutral"], QPushButton[pill="neutral"], QLabel[badgeType="status"][status="unknown"], QLabel[badgeType="status"][status="offline"], QLabel[badgeType="status"][status="cancelled"] { color: ${neutral}; background: ${neutral_bg}; border: 1px solid ${neutral_border}; border-radius: 10px; }
+QLabel[pill="note"], QPushButton[pill="note"] { color: ${note}; background: ${note_bg}; border: 1px solid ${note_border}; border-radius: 10px; }
+QLabel[badgeType="status"][zero="true"] {
+  color: ${subtext}; background: ${neutral_bg}; border-color: ${neutral_border};
+}
+QLabel#connectionResult { min-height: 20px; border-radius: 11px; }
+QLabel#compatibilitySource { min-height: 20px; border-radius: 10px; padding: 1px 6px; }
+QPushButton#outlineButton[recentOpen="true"] { padding: 0 7px; }
+QPushButton#outlineButton[reportAction="true"] { padding: 0 10px; }
+QPushButton#outlineButton[reportMenu="true"] { padding-right: 22px; }
+QPushButton#outlineButton[reportMenu="true"]::menu-indicator {
+    subcontrol-origin: border;
+    subcontrol-position: center right;
+    width: 10px;
+    height: 10px;
+    right: 10px;
+}
+QFrame#legendSquare { border-radius: 2px; }
+QFrame#legendSquare[level="P1"] { background: ${P1}; }
+QFrame#legendSquare[level="P2"] { background: ${P2}; }
+QFrame#legendSquare[level="P3"] { background: ${P3}; }
+QListWidget#practiceCategories { border: 1px solid ${border}; border-radius: 7px; }
+QFrame#practiceCategoryRow { background: ${surface}; border-bottom: 1px solid ${border}; }
+QFrame#practiceCategoryRow[selected="true"] { background: ${selection}; }
+QLabel#riskDetailCaption { font-size: 13px; font-weight: 700; }
+QPushButton#riskLevelFilter { min-height: 20px; padding: 0 9px; border-radius: 11px; }
+QPushButton#riskLevelFilter[pill="P1"]:checked { border-color: ${P1}; }
+QPushButton#riskLevelFilter[pill="P2"]:checked { border-color: ${P2}; }
+QPushButton#riskLevelFilter[pill="P3"]:checked { border-color: ${P3}; }
+QPushButton#riskLevelFilter[pill="neutral"]:checked { color: ${selected_text}; background: ${selection}; border-color: ${selected_bar}; }
+""")
+_V5_STYLE.template += '\nQLabel#riskImpact { background: ${sunk}; border: 1px solid ${border}; border-radius: 8px; padding: 10px; }\n'
+for _tone in ("P1", "P2", "P3", "success", "neutral"):
+    _V5_STYLE.template += (
+        f'\nQFrame#verdictCircle[tone="{_tone}"] {{ border: 5px solid ${{{_tone}_border}}; '
+        f'background: ${{{_tone}_bg}}; border-radius: 42px; }}'
+    )
+
+
+
 def current_stylesheet() -> str:
     parameters = {**COLORS, **{f"font_{key}": value for key, value in TYPOGRAPHY.items()},
                   **{f"size_{key}": value for key, value in SIZES.items()}}
     parameters.update(size_primary_button_content=SIZES["primary_button"]-2, size_secondary_button_content=SIZES["secondary_button"]-2)
     parameters.update(size_input_content=SIZES["input"]-2-2*SIZES["field_padding_y"])
-    return _STYLE_TEMPLATE.substitute(parameters) + Template('\nQPushButton#outlineButton { border:1px solid ${border_strong}; }\nQLineEdit, QComboBox, QSpinBox, QTextEdit { border:1px solid ${border_strong}; }\nQLineEdit[readOnly="true"] { background:${sunk}; }\nQTableWidget[cardTable="true"] { border:none; }\nQLabel[uiRole="stat"] { font-size:22px; font-weight:700; }\nQLabel[uiRole="inline"] { font-size:20px; font-weight:700; }\nQLabel#homeEnvironmentTitle { font-size:22px; font-weight:700; border-left:3px solid ${primary}; padding-left:10px; }\nQPushButton#healthSummary { border:1px solid ${border_strong}; border-left:3px solid ${border_strong}; font-size:15px; padding:3px 12px; }\nQPushButton#healthSummary[healthRole="P1"] {border-left-color:${P1};}\nQPushButton#healthSummary[healthRole="P2"] {border-left-color:${P2};}\nQPushButton#healthSummary[healthRole="P3"] {border-left-color:${P3};}\nQPushButton#healthSummary[healthRole="success"] {border-left-color:${success};}\nQFrame#rowDivider {background:${border};border:0;}\nQFrame#thresholdDivider {background:${border_strong};border:0;}\nQLabel[uiRole="muted"] { font-size:13px; }\nQLabel[uiRole="card"] { font-size:15px; font-weight:700; }\nQLabel[uiRole="cluster"], QLabel[uiRole="detail"] { font-size:17px; font-weight:700; }\nQLabel[uiRole="number"] { font-size:26px; font-weight:700; }\nQLabel[uiRole="number"][compact="true"] { font-size:22px; }\nQLabel[foreground="subtext"] { color:${subtext}; }\nQLabel[foreground="text"] { color:${text}; }\nQLabel[foreground="success"] { color:${success}; }\nQLabel[foreground="P1"] { color:${P1}; }\nQLabel[foreground="P2"] { color:${P2}; }\nQLabel[foreground="P3"] { color:${P3}; }\nQWidget#plainSurface { background:transparent; }\nQFrame#sectionCard { border:1px solid ${border}; border-radius:2px; background:${surface}; }\nQFrame#kpiGrid { border:1px solid ${border}; background:${surface}; }\nQFrame#kpiCell { border:0; background:${surface}; }\nQFrame#kpiCell[divider="true"] { border-left:1px solid ${border}; }\nQLabel#categoryTag { font-size:12px; border:1px solid ${border_strong}; color:${text}; background:transparent; border-radius:2px; }\nQTabBar#textTabs { background:transparent; border-bottom:1px solid ${border}; }\nQTabBar#textTabs::tab { background:transparent; color:${subtext}; padding:6px 10px 7px; border:0; border-bottom:2px solid transparent; }\nQTabBar#textTabs::tab:selected { color:${text}; font-weight:700; border-bottom:2px solid ${text}; }\nQPushButton#environmentTab { background:transparent; border:0; border-bottom:2px solid transparent; color:${subtext}; padding:0 10px; }\nQPushButton#environmentTab:checked { color:${text}; font-weight:700; border-bottom:2px solid ${text}; }\nQPushButton#quietButton { color:${text}; text-decoration:underline; }\nQPushButton#quietButton:hover { text-decoration:underline; }\nQLabel[badgeType="status"] { font-size:14px; padding:0; }\nQTableWidget::item { padding:7px 12px; }\n').substitute(parameters)
+    return _STYLE_TEMPLATE.substitute(parameters) + Template('\nQPushButton#outlineButton { border:1px solid ${border_strong}; }\nQLineEdit, QComboBox, QSpinBox, QTextEdit { border:1px solid ${border_strong}; }\nQLineEdit[readOnly="true"] { background:${sunk}; }\nQTableWidget[cardTable="true"] { border:none; }\nQLabel[uiRole="stat"] { font-size:22px; font-weight:700; }\nQLabel[uiRole="inline"] { font-size:20px; font-weight:700; }\nQLabel#homeEnvironmentTitle { font-size:22px; font-weight:700; border-left:3px solid ${primary}; padding-left:10px; }\nQPushButton#healthSummary { border:1px solid ${border_strong}; border-left:3px solid ${border_strong}; font-size:15px; padding:3px 12px; }\nQPushButton#healthSummary[healthRole="P1"] {border-left-color:${P1};}\nQPushButton#healthSummary[healthRole="P2"] {border-left-color:${P2};}\nQPushButton#healthSummary[healthRole="P3"] {border-left-color:${P3};}\nQPushButton#healthSummary[healthRole="success"] {border-left-color:${success};}\nQFrame#rowDivider {background:${border};border:0;}\nQFrame#thresholdDivider {background:${border_strong};border:0;}\nQLabel[uiRole="muted"] { font-size:13px; }\nQLabel[uiRole="card"] { font-size:15px; font-weight:700; }\nQLabel[uiRole="cluster"], QLabel[uiRole="detail"] { font-size:17px; font-weight:700; }\nQLabel[uiRole="number"] { font-size:26px; font-weight:700; }\nQLabel[uiRole="number"][compact="true"] { font-size:22px; }\nQLabel[foreground="subtext"] { color:${subtext}; }\nQLabel[foreground="text"] { color:${text}; }\nQLabel[foreground="success"] { color:${success}; }\nQLabel[foreground="P1"] { color:${P1}; }\nQLabel[foreground="P2"] { color:${P2}; }\nQLabel[foreground="P3"] { color:${P3}; }\nQWidget#plainSurface { background:transparent; }\nQFrame#sectionCard { border:1px solid ${border}; border-radius:2px; background:${surface}; }\nQFrame#kpiGrid { border:1px solid ${border}; background:${surface}; }\nQFrame#kpiCell { border:0; background:${surface}; }\nQFrame#kpiCell[divider="true"] { border-left:1px solid ${border}; }\nQLabel#categoryTag { font-size:12px; border:1px solid ${border_strong}; color:${text}; background:transparent; border-radius:2px; }\nQTabBar#textTabs { background:transparent; border-bottom:1px solid ${border}; }\nQTabBar#textTabs::tab { background:transparent; color:${subtext}; padding:6px 10px 7px; border:0; border-bottom:2px solid transparent; }\nQTabBar#textTabs::tab:selected { color:${text}; font-weight:700; border-bottom:2px solid ${text}; }\nQPushButton#environmentTab { background:transparent; border:0; border-bottom:2px solid transparent; color:${subtext}; padding:0 10px; }\nQPushButton#environmentTab:checked { color:${text}; font-weight:700; border-bottom:2px solid ${text}; }\nQPushButton#quietButton { color:${text}; text-decoration:underline; }\nQPushButton#quietButton:hover { text-decoration:underline; }\nQLabel[badgeType="status"] { font-size:14px; padding:0; }\nQTableWidget::item { padding:7px 12px; }\n').substitute(parameters) + _V5_STYLE.substitute(parameters)
 
 
 def apply_application_theme(app, name: str) -> None:

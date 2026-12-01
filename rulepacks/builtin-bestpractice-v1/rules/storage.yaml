@@ -1,0 +1,545 @@
+rules:
+- schema_version: 1.0
+  rule_id: VSL-BP-301
+  rule_name: 每个 LUN 的存储路径冗余
+  category: storage
+  object_type: HostSystem
+  risk_level: P2
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 6.5
+  - vSphere 6.7
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_host_storage
+    foreach:
+      source_path: bp_luns
+      item_name: record
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+    fail_when: (path_count != None and path_count < 2) or (active_paths != None and active_paths < 2)
+    pass_when: path_count != None and path_count >= 2 and active_paths != None and active_paths >= 2
+  severity_policy:
+    type: fixed
+    default_level: P2
+  evidence_schema:
+    current_value_path: path_count
+    expected_value: 每个 LUN 至少存在 2 条路径且至少 2 条活动路径。
+  report_fields:
+    title_zh: 每个 LUN 的存储路径冗余
+    check_name_zh: 每个 LUN 的存储路径冗余
+    plain_summary_zh: 检查每个 LUN 的存储路径冗余。
+    summary_zh: 核对每个 LUN 的存储路径冗余是否满足最佳实践基线。
+    failed_summary_zh: 发现不符合项。路径故障可能中断访问。
+    business_impact_zh: 路径故障可能中断访问。
+    technical_impact_zh: 路径故障可能中断访问。
+    consequence_zh: 路径故障可能中断访问。
+    remediation_zh: 按主机和 LUN 核对多路径、阵列端口及链路状态。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 按主机和 LUN 核对多路径、阵列端口及链路状态。
+    - 复核业务连通性和配置，再运行本项检查。
+  references:
+  - title: vSphere 存储
+    url: https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/vsphere/8-0/vsphere-storage-8-0.html
+  report:
+    bestpractice:
+      required_fields: []
+      observe:
+        总路径数: path_count
+        活动路径数: active_paths
+- schema_version: 1.0
+  rule_id: VSL-BP-302
+  rule_name: 主机存储死路径
+  category: storage
+  object_type: HostSystem
+  risk_level: P2
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 6.5
+  - vSphere 6.7
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_host_storage
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+    fail_when: storage_path_dead_count > 0
+    pass_when: not (storage_path_dead_count > 0)
+  severity_policy:
+    type: fixed
+    default_level: P2
+  evidence_schema:
+    current_value_path: storage_path_dead_count
+    expected_value: 已读存储路径无 dead 状态。
+  report_fields:
+    title_zh: 主机存储死路径
+    check_name_zh: 主机存储死路径
+    plain_summary_zh: 检查主机存储死路径。
+    summary_zh: 核对主机存储死路径是否满足最佳实践基线。
+    failed_summary_zh: 发现不符合项。路径故障会减少存储冗余。
+    business_impact_zh: 路径故障会减少存储冗余。
+    technical_impact_zh: 路径故障会减少存储冗余。
+    consequence_zh: 路径故障会减少存储冗余。
+    remediation_zh: 核对故障路径对应的主机、上联、阵列端口。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 核对故障路径对应的主机、上联、阵列端口。
+    - 复核业务连通性和配置，再运行本项检查。
+  references:
+  - title: vSphere 存储
+    url: https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/vsphere/8-0/vsphere-storage-8-0.html
+  report:
+    bestpractice:
+      required_fields:
+      - storage_path_dead_count
+      observe:
+        主机存储死路径: storage_path_dead_count
+- schema_version: 1.0
+  rule_id: VSL-BP-303
+  rule_name: 数据存储容量使用率
+  category: storage
+  object_type: Datastore
+  risk_level: P3
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 6.5
+  - vSphere 6.7
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_storage
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+    fail_when: used_pct >= attention
+    pass_when: not (used_pct >= attention)
+  severity_policy:
+    type: threshold
+    default_level: P3
+    rules:
+    - when: used_pct >= urgent
+      level: P2
+  evidence_schema:
+    current_value_path: used_pct
+    expected_value: 使用率低于 80%，达到 90% 按 P2 处理。
+  report_fields:
+    title_zh: 数据存储容量使用率
+    check_name_zh: 数据存储容量使用率
+    plain_summary_zh: 检查数据存储容量使用率。
+    summary_zh: 核对数据存储容量使用率是否满足最佳实践基线。
+    failed_summary_zh: 发现不符合项。空间不足可能阻断扩容、快照和写入。
+    business_impact_zh: 空间不足可能阻断扩容、快照和写入。
+    technical_impact_zh: 空间不足可能阻断扩容、快照和写入。
+    consequence_zh: 空间不足可能阻断扩容、快照和写入。
+    remediation_zh: 清查空间增长来源，预留容量并安排清理或扩容。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 清查空间增长来源，预留容量并安排清理或扩容。
+    - 复核业务连通性和配置，再运行本项检查。
+  references:
+  - title: vSphere 存储
+    url: https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/vsphere/8-0/vsphere-storage-8-0.html
+  report:
+    bestpractice:
+      required_fields:
+      - used_pct
+      observe:
+        使用率（%）: used_pct
+        总容量（字节）: capacity_bytes
+        可用容量（字节）: free_bytes
+  parameters:
+    attention: 80
+    urgent: 90
+- schema_version: 1.0
+  rule_id: VSL-BP-304
+  rule_name: VMFS 版本
+  category: storage
+  object_type: Datastore
+  risk_level: P3
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 6.5
+  - vSphere 6.7
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_storage
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+    fail_when: vmfs_major <= 5
+    pass_when: not (vmfs_major <= 5)
+  severity_policy:
+    type: fixed
+    default_level: P3
+  evidence_schema:
+    current_value_path: vmfs_major
+    expected_value: 采用 VMFS 6 或更新的受支持版本。
+  report_fields:
+    title_zh: VMFS 版本
+    check_name_zh: VMFS 版本
+    plain_summary_zh: 检查VMFS 版本。
+    summary_zh: 核对VMFS 版本是否满足最佳实践基线。
+    failed_summary_zh: 发现不符合项。旧版文件系统限制新功能和维护方案。
+    business_impact_zh: 旧版文件系统限制新功能和维护方案。
+    technical_impact_zh: 旧版文件系统限制新功能和维护方案。
+    consequence_zh: 旧版文件系统限制新功能和维护方案。
+    remediation_zh: 核对 VMFS 版本与迁移兼容性。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 核对 VMFS 版本与迁移兼容性。
+    - 复核业务连通性和配置，再运行本项检查。
+  references:
+  - title: vSphere 存储
+    url: https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/vsphere/8-0/vsphere-storage-8-0.html
+  report:
+    bestpractice:
+      required_fields:
+      - vmfs_major
+      observe:
+        VMFS 主版本: vmfs_major
+      applies_when: datastore_type == 'vmfs'
+      applicability_fields:
+      - datastore_type
+- schema_version: 1.0
+  rule_id: VSL-BP-305
+  rule_name: 精简置备超配
+  category: storage
+  object_type: Datastore
+  risk_level: P3
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 6.5
+  - vSphere 6.7
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_storage
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+    fail_when: thin_overcommit_percent > 150
+    pass_when: not (thin_overcommit_percent > 150)
+  severity_policy:
+    type: fixed
+    default_level: P3
+  evidence_schema:
+    current_value_path: thin_overcommit_percent
+    expected_value: 总承诺空间不超过数据存储容量的 150%。
+  report_fields:
+    title_zh: 精简置备超配
+    check_name_zh: 精简置备超配
+    plain_summary_zh: 检查精简置备超配。
+    summary_zh: 核对精简置备超配是否满足最佳实践基线。
+    failed_summary_zh: 发现不符合项。虚拟磁盘增长可能超过实际物理容量。
+    business_impact_zh: 虚拟磁盘增长可能超过实际物理容量。
+    technical_impact_zh: 虚拟磁盘增长可能超过实际物理容量。
+    consequence_zh: 虚拟磁盘增长可能超过实际物理容量。
+    remediation_zh: 对照已用、尚未提交的空间和增长趋势，保留物理余量。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 对照已用、尚未提交的空间和增长趋势，保留物理余量。
+    - 复核业务连通性和配置，再运行本项检查。
+  references:
+  - title: vSphere 存储
+    url: https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/vsphere/8-0/vsphere-storage-8-0.html
+  report:
+    bestpractice:
+      required_fields:
+      - thin_overcommit_percent
+      observe:
+        承诺比例（%）: thin_overcommit_percent
+- schema_version: 1.0
+  rule_id: VSL-BP-306
+  rule_name: 数据存储可访问性
+  category: storage
+  object_type: Datastore
+  risk_level: P1
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 6.5
+  - vSphere 6.7
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_storage
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+    fail_when: accessible == False
+    pass_when: not (accessible == False)
+  severity_policy:
+    type: fixed
+    default_level: P1
+  evidence_schema:
+    current_value_path: accessible
+    expected_value: 数据存储处于可访问状态。
+  report_fields:
+    title_zh: 数据存储可访问性
+    check_name_zh: 数据存储可访问性
+    plain_summary_zh: 检查数据存储可访问性。
+    summary_zh: 核对数据存储可访问性是否满足最佳实践基线。
+    failed_summary_zh: 发现不符合项。数据存储不可访问可能影响虚拟机磁盘和业务运行。
+    business_impact_zh: 数据存储不可访问可能影响虚拟机磁盘和业务运行。
+    technical_impact_zh: 数据存储不可访问可能影响虚拟机磁盘和业务运行。
+    consequence_zh: 数据存储不可访问可能影响虚拟机磁盘和业务运行。
+    remediation_zh: 核对数据存储挂载、主机连接和存储路径，恢复访问后复查。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 核对数据存储挂载、主机连接和存储路径，恢复访问后复查。
+    - 复核业务连通性和配置，再运行本项检查。
+  references:
+  - title: vSphere 存储
+    url: https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/vsphere/8-0/vsphere-storage-8-0.html
+  report:
+    bestpractice:
+      required_fields:
+      - accessible
+      observe:
+        数据存储可访问性: accessible
+- schema_version: 1.0
+  rule_id: VSL-BP-307
+  rule_name: LUN 路径选择策略核对
+  category: storage
+  object_type: HostSystem
+  risk_level: P3
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 6.5
+  - vSphere 6.7
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_host_storage
+    foreach:
+      source_path: bp_luns
+      item_name: record
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+    fail_when: psp in ['VMW_PSP_FIXED', 'VMW_PSP_MRU']
+    pass_when: not (psp in ['VMW_PSP_FIXED', 'VMW_PSP_MRU'])
+  severity_policy:
+    type: fixed
+    default_level: P3
+  evidence_schema:
+    current_value_path: psp
+    expected_value: 按阵列厂商兼容性和推荐值设置 PSP。
+  report_fields:
+    title_zh: LUN 路径选择策略核对
+    check_name_zh: LUN 路径选择策略核对
+    plain_summary_zh: 检查LUN 路径选择策略核对。
+    summary_zh: 核对LUN 路径选择策略核对是否满足最佳实践基线。
+    failed_summary_zh: 发现不符合项。不同控制器和阵列的适用路径策略不同。
+    business_impact_zh: 不同控制器和阵列的适用路径策略不同。
+    technical_impact_zh: 不同控制器和阵列的适用路径策略不同。
+    consequence_zh: 不同控制器和阵列的适用路径策略不同。
+    remediation_zh: 核对阵列厂商推荐后再决定是否调整。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 核对阵列厂商推荐后再决定是否调整。
+    - 复核业务连通性和配置，再运行本项检查。
+  references:
+  - title: 主动/被动阵列避免不受支持的 Fixed 路径策略（官方参考）
+    url: https://www.vmware.com/docs/vsphere-esxi-vcenter-server-80U3-performance-best-practices
+  - title: 主动/被动阵列避免不受支持的 Fixed 路径策略（官方参考）
+    url: https://www.vmware.com/docs/vsphere-esxi-vcenter-server-70u3-performance-best-practices
+  - title: vSphere 存储
+    url: https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/vsphere/8-0/vsphere-storage-8-0.html
+  report:
+    bestpractice:
+      required_fields:
+      - psp
+      observe:
+        路径选择策略: psp
+      manual_review_zh: 发现 Fixed 或 MRU。请核对阵列厂商推荐，巡检未判为配置错误。
+- schema_version: 1.0
+  rule_id: VSL-BP-308
+  rule_name: 同一 NFS 数据存储版本一致
+  category: storage
+  object_type: Datastore
+  risk_level: P3
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_nfs_mounts
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+    fail_when: nfs_protocol_consistent == False
+    pass_when: nfs_protocol_consistent == True
+  severity_policy:
+    type: fixed
+    default_level: P3
+  evidence_schema:
+    current_value_path: bp_nfs_mounts
+    expected_value: 同一 NFS 数据存储各主机使用一致的协议版本。
+  report_fields:
+    title_zh: 同一 NFS 数据存储版本一致
+    check_name_zh: 同一 NFS 数据存储版本一致
+    plain_summary_zh: 同一 NFS 数据存储版本一致。
+    summary_zh: 同一 NFS 数据存储版本一致。
+    business_impact_zh: 协议不同会导致 datastore UUID 不一致，影响虚拟机访问。
+    technical_impact_zh: 协议不同会导致 datastore UUID 不一致，影响虚拟机访问。
+    consequence_zh: 协议不同会导致 datastore UUID 不一致，影响虚拟机访问。
+    remediation_zh: 核对共享目录和各主机挂载版本，在维护计划内统一。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 核对共享目录和各主机挂载版本，在维护计划内统一。
+    - 按业务变更流程核对并复查。
+  references:
+  - title: 同一 NFS 数据存储版本一致（官方参考）
+    url: https://knowledge.broadcom.com/external/article/422999
+  report:
+    bestpractice:
+      applicability_fields:
+      - multiple_nfs_mounts
+      applies_when: multiple_nfs_mounts == True
+      required_fields:
+      - nfs_protocol_consistent
+      observe:
+        主机挂载记录: nfs_mount_records
+- schema_version: 1.0
+  rule_id: VSL-BP-309
+  rule_name: NFSv3 共享挂载标识一致
+  category: storage
+  object_type: Datastore
+  risk_level: P3
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_nfs_mounts
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+    fail_when: nfs_v3_export_consistent == False
+    pass_when: nfs_v3_export_consistent == True
+  severity_policy:
+    type: fixed
+    default_level: P3
+  evidence_schema:
+    current_value_path: bp_nfs_mounts
+    expected_value: 同一 NFSv3 数据存储各主机使用一致的服务器字符串和导出路径。
+  report_fields:
+    title_zh: NFSv3 共享挂载标识一致
+    check_name_zh: NFSv3 共享挂载标识一致
+    plain_summary_zh: NFSv3 共享挂载标识一致。
+    summary_zh: NFSv3 共享挂载标识一致。
+    business_impact_zh: 挂载标识不一致可能导致相同共享目录出现不同 UUID。
+    technical_impact_zh: 挂载标识不一致可能导致相同共享目录出现不同 UUID。
+    consequence_zh: 挂载标识不一致可能导致相同共享目录出现不同 UUID。
+    remediation_zh: 核对各主机的服务器名称和路径，避免 IP 与 FQDN 混用。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 核对各主机的服务器名称和路径，避免 IP 与 FQDN 混用。
+    - 按业务变更流程核对并复查。
+  references:
+  - title: NFSv3 共享挂载标识一致（官方参考）
+    url: https://knowledge.broadcom.com/external/article/400097
+  report:
+    bestpractice:
+      applicability_fields:
+      - multiple_nfs_v3_mounts
+      applies_when: multiple_nfs_v3_mounts == True
+      required_fields:
+      - nfs_v3_export_consistent
+      observe:
+        主机挂载记录: nfs_mount_records

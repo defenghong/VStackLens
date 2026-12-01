@@ -14,11 +14,17 @@ def test_desktop_primary_module_registry_matches_m3b_platform_tree() -> None:
         "asset_center",
         "history_compare",
         "report_center",
-        "log_analysis",
+        "vmware_operations",
         "upgrade_compat",
+        "log_analysis",
         "settings",
         "license",
     ]
+
+
+def test_vmware_operations_belongs_to_specialty_tools():
+    modules = {module.module_id: module for module in primary_modules()}
+    assert modules["vmware_operations"].navigation_group == modules["upgrade_compat"].navigation_group == "专项与运维"
 
 
 def test_specialty_domains_are_not_primary_modules() -> None:
@@ -38,7 +44,7 @@ def test_log_analysis_is_primary_module_but_not_vcenter_inspection_capability() 
 
 def test_upgrade_compat_is_adjacent_to_log_analysis() -> None:
     module_ids = [module.module_id for module in primary_modules()]
-    assert module_ids.index("upgrade_compat") == module_ids.index("log_analysis") + 1
+    assert module_ids.index("log_analysis") == module_ids.index("upgrade_compat") + 1
 
 
 def test_data_center_modules_are_scoped_to_local_inspection_records() -> None:

@@ -395,22 +395,6 @@ def build_compatibility_view(payload, *, inspection=None, started_at=None):
     prereq = build_prerequisites(metadata, analysis_hosts)
     versions = payload.get('data_versions') or {}
     from vstacklens.hcl.freshness import assess_freshness
-    stale_sources = []
-    for key, label in (('vcg', 'VMware 兼容性列表'), ('vsan_hcl', 'vSAN 兼容性列表')):
-        record = versions.get(key) or {}
-        updated = record.get('json_updated_time')
-        if assess_freshness(updated, now=stamp).critical:
-            stale_sources.append((key, label, str(updated)))
-    stale_keys = {source[0] for source in stale_sources}
-    for row, state in zip(devices, classes):
-        vcg_status = ((row.get('matches') or {}).get('vcg') or {}).get('status')
-        vsan = row.get('vsan') or {}
-        stale_missing = ('vcg' in stale_keys and vcg_status in {'NOT_CERTIFIED', 'DRIVER_NOT_CERTIFIED'}) or (
-            'vsan_hcl' in stale_keys and vsan.get('status') == 'VSAN_NOT_IN_HCL' and 'NOT_CERTIFIED' in str(vsan.get('detail') or ''))
-        if stale_missing:
-            state['note'] = state['note'].replace('未认证', '需按最新兼容性数据复核')
-            if '需按最新兼容性数据复核' not in state['note']:
-                state['note'] += '；需按最新兼容性数据复核'
     upgrade_plan, listed = build_upgrade_plan({**metadata, 'vcg_catalog': versions.get('vcg')}, devices, classes, hosts, prereq, scenario)
     items = _prerequisite_items(prereq) + _action_items(devices, classes, hosts, scenario['scenario'] == 'post')
     items += _review_items(payload, devices, classes, hosts, listed)
@@ -475,8 +459,6 @@ def build_compatibility_view(payload, *, inspection=None, started_at=None):
                 limitations.append(f'{label}原始更新日期资料不足；记录的导入日期为 {imported}（按原记录时间，不代表数据更新时间）。')
             else:
                 limitations.append(f'{label}原始更新日期资料不足，无法确认数据新旧。')
-    for _key, label, updated in stale_sources:
-        limitations.append(f'{label}数据日期：{updated}，已超过 90 天；未找到认证记录的结论需按最新兼容性数据复核。')
     missing_prereq = sum(row['status'] == 'nodata' for section in ('cpu', 'path') for row in prereq[section]['rows'])
     missing_prereq += prereq['vcenter']['status'] == 'nodata'
     eligible = sum(host['verdict'] == 'ok' for host in hosts)

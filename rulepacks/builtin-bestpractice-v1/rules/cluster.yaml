@@ -1,0 +1,553 @@
+rules:
+- schema_version: 1.0
+  rule_id: VSL-BP-201
+  rule_name: 集群 HA
+  category: cluster
+  object_type: ClusterComputeResource
+  risk_level: P2
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 6.5
+  - vSphere 6.7
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_cluster_config
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+    fail_when: ha_enabled == False
+    pass_when: not (ha_enabled == False)
+  severity_policy:
+    type: fixed
+    default_level: P2
+  evidence_schema:
+    current_value_path: ha_enabled
+    expected_value: 启用 vSphere HA。
+  report_fields:
+    title_zh: 集群 HA
+    check_name_zh: 集群 HA
+    plain_summary_zh: 检查集群 HA。
+    summary_zh: 核对集群 HA是否满足最佳实践基线。
+    failed_summary_zh: 发现不符合项。主机故障后虚拟机无法由该集群自动重启。
+    business_impact_zh: 主机故障后虚拟机无法由该集群自动重启。
+    technical_impact_zh: 主机故障后虚拟机无法由该集群自动重启。
+    consequence_zh: 主机故障后虚拟机无法由该集群自动重启。
+    remediation_zh: 评估共享资源与故障切换容量后启用 HA。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 评估共享资源与故障切换容量后启用 HA。
+    - 复核业务连通性和配置，再运行本项检查。
+  references:
+  - title: vSphere 可用性
+    url: https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/vsphere/8-0/vsphere-availability-8-0.html
+  report:
+    bestpractice:
+      required_fields:
+      - ha_enabled
+      observe:
+        集群 HA: ha_enabled
+- schema_version: 1.0
+  rule_id: VSL-BP-202
+  rule_name: HA 准入控制
+  category: cluster
+  object_type: ClusterComputeResource
+  risk_level: P2
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 6.5
+  - vSphere 6.7
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_cluster_config
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+    fail_when: admission_enabled == False
+    pass_when: not (admission_enabled == False)
+  severity_policy:
+    type: fixed
+    default_level: P2
+  evidence_schema:
+    current_value_path: admission_enabled
+    expected_value: HA 集群启用准入控制。
+  report_fields:
+    title_zh: HA 准入控制
+    check_name_zh: HA 准入控制
+    plain_summary_zh: 检查HA 准入控制。
+    summary_zh: 核对HA 准入控制是否满足最佳实践基线。
+    failed_summary_zh: 发现不符合项。集群可能缺少故障切换预留容量。
+    business_impact_zh: 集群可能缺少故障切换预留容量。
+    technical_impact_zh: 集群可能缺少故障切换预留容量。
+    consequence_zh: 集群可能缺少故障切换预留容量。
+    remediation_zh: 核对故障切换容量、策略与虚拟机预留。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 核对故障切换容量、策略与虚拟机预留。
+    - 复核业务连通性和配置，再运行本项检查。
+  references:
+  - title: HA 准入控制保持启用（官方参考）
+    url: https://knowledge.broadcom.com/external/article/405879
+  - title: vSphere 可用性
+    url: https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/vsphere/8-0/vsphere-availability-8-0.html
+  report:
+    bestpractice:
+      required_fields:
+      - admission_enabled
+      observe:
+        启用: admission_enabled
+        策略: admission_policy
+      applies_when: ha_enabled == True
+      applicability_fields:
+      - ha_enabled
+- schema_version: 1.0
+  rule_id: VSL-BP-203
+  rule_name: HA 心跳数据存储
+  category: cluster
+  object_type: ClusterComputeResource
+  risk_level: P3
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 6.5
+  - vSphere 6.7
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - ha_heartbeat_observed_count
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+    fail_when: ha_heartbeat_observed_count < 2
+    pass_when: not (ha_heartbeat_observed_count < 2)
+  severity_policy:
+    type: fixed
+    default_level: P3
+  evidence_schema:
+    current_value_path: ha_heartbeat_observed_count
+    expected_value: 适用的 HA 集群有至少 2 个实际心跳数据存储。
+  report_fields:
+    title_zh: HA 心跳数据存储
+    check_name_zh: HA 心跳数据存储
+    plain_summary_zh: 检查HA 心跳数据存储。
+    summary_zh: 核对HA 心跳数据存储是否满足最佳实践基线。
+    failed_summary_zh: 发现不符合项。心跳数据存储过少会降低判断网络隔离的能力。
+    business_impact_zh: 心跳数据存储过少会降低判断网络隔离的能力。
+    technical_impact_zh: 心跳数据存储过少会降低判断网络隔离的能力。
+    consequence_zh: 心跳数据存储过少会降低判断网络隔离的能力。
+    remediation_zh: 核对共享数据存储及 HA 实际心跳选择。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 核对共享数据存储及 HA 实际心跳选择。
+    - 复核业务连通性和配置，再运行本项检查。
+  references:
+  - title: HA 心跳数据存储可由多主机访问（官方参考）
+    url: https://knowledge.broadcom.com/external/article/420843
+  - title: vSphere 可用性
+    url: https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/vsphere/8-0/vsphere-availability-8-0.html
+  report:
+    bestpractice:
+      required_fields:
+      - ha_heartbeat_observed_count
+      observe:
+        HA 心跳数据存储: ha_heartbeat_observed_count
+      applies_when: ha_heartbeat_applicable == True
+      applicability_fields:
+      - ha_heartbeat_applicable
+- schema_version: 1.0
+  rule_id: VSL-BP-204
+  rule_name: HA 主机监控
+  category: cluster
+  object_type: ClusterComputeResource
+  risk_level: P2
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 6.5
+  - vSphere 6.7
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_cluster_config
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+    fail_when: host_monitoring == False
+    pass_when: not (host_monitoring == False)
+  severity_policy:
+    type: fixed
+    default_level: P2
+  evidence_schema:
+    current_value_path: host_monitoring
+    expected_value: 在 HA 集群启用主机监控。
+  report_fields:
+    title_zh: HA 主机监控
+    check_name_zh: HA 主机监控
+    plain_summary_zh: 检查HA 主机监控。
+    summary_zh: 核对HA 主机监控是否满足最佳实践基线。
+    failed_summary_zh: 发现不符合项。关闭主机监控会影响故障检测。
+    business_impact_zh: 关闭主机监控会影响故障检测。
+    technical_impact_zh: 关闭主机监控会影响故障检测。
+    consequence_zh: 关闭主机监控会影响故障检测。
+    remediation_zh: 检查 HA 主机监控与默认重启策略。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 检查 HA 主机监控与默认重启策略。
+    - 复核业务连通性和配置，再运行本项检查。
+  references:
+  - title: vSphere 可用性
+    url: https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/vsphere/8-0/vsphere-availability-8-0.html
+  report:
+    bestpractice:
+      required_fields:
+      - host_monitoring
+      observe:
+        主机监控: host_monitoring
+        虚拟机监控级别: vm_monitoring
+        重启优先级: restart_priority
+      applies_when: ha_enabled == True
+      applicability_fields:
+      - ha_enabled
+- schema_version: 1.0
+  rule_id: VSL-BP-205
+  rule_name: HA 存储 APD／PDL 响应
+  category: cluster
+  object_type: ClusterComputeResource
+  risk_level: P3
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 6.5
+  - vSphere 6.7
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - ha_vmcp_issue_count
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+    fail_when: ha_vmcp_issue_count > 0
+    pass_when: not (ha_vmcp_issue_count > 0)
+  severity_policy:
+    type: fixed
+    default_level: P3
+  evidence_schema:
+    current_value_path: ha_vmcp_issue_count
+    expected_value: 适用的 HA 集群配置 APD 和 PDL 响应。
+  report_fields:
+    title_zh: HA 存储 APD／PDL 响应
+    check_name_zh: HA 存储 APD／PDL 响应
+    plain_summary_zh: 检查HA 存储 APD／PDL 响应。
+    summary_zh: 核对HA 存储 APD／PDL 响应是否满足最佳实践基线。
+    failed_summary_zh: 发现不符合项。存储丢失或不可达时集群可能不执行预期恢复。
+    business_impact_zh: 存储丢失或不可达时集群可能不执行预期恢复。
+    technical_impact_zh: 存储丢失或不可达时集群可能不执行预期恢复。
+    consequence_zh: 存储丢失或不可达时集群可能不执行预期恢复。
+    remediation_zh: 按存储类型和应用恢复策略核对 VMCP 的 APD／PDL 响应。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 按存储类型和应用恢复策略核对 VMCP 的 APD／PDL 响应。
+    - 复核业务连通性和配置，再运行本项检查。
+  references:
+  - title: vSphere 可用性
+    url: https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/vsphere/8-0/vsphere-availability-8-0.html
+  report:
+    bestpractice:
+      required_fields:
+      - ha_vmcp_issue_count
+      observe:
+        缺少响应数量: ha_vmcp_issue_count
+        缺少响应: ha_vmcp_missing_responses
+      applies_when: ha_vmcp_applicable == True
+      applicability_fields:
+      - ha_vmcp_applicable
+- schema_version: 1.0
+  rule_id: VSL-BP-206
+  rule_name: 集群 DRS 自动化
+  category: cluster
+  object_type: ClusterComputeResource
+  risk_level: P3
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 6.5
+  - vSphere 6.7
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_cluster_config
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+    fail_when: drs_enabled == False or (drs_enabled == True and drs_mode == 'manual')
+    pass_when: drs_enabled == True and drs_mode in ['fullyAutomated', 'partiallyAutomated']
+  severity_policy:
+    type: fixed
+    default_level: P3
+  evidence_schema:
+    current_value_path: drs_enabled
+    expected_value: 启用 DRS，且自动化级别不为手动。
+  report_fields:
+    title_zh: 集群 DRS 自动化
+    check_name_zh: 集群 DRS 自动化
+    plain_summary_zh: 检查集群 DRS 自动化。
+    summary_zh: 核对集群 DRS 自动化是否满足最佳实践基线。
+    failed_summary_zh: 发现不符合项。不能自动执行预期的资源平衡决策。
+    business_impact_zh: 不能自动执行预期的资源平衡决策。
+    technical_impact_zh: 不能自动执行预期的资源平衡决策。
+    consequence_zh: 不能自动执行预期的资源平衡决策。
+    remediation_zh: 核对业务变更授权、DRS 自动化级别和迁移阈值。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 核对业务变更授权、DRS 自动化级别和迁移阈值。
+    - 复核业务连通性和配置，再运行本项检查。
+  references:
+  - title: vSphere 可用性
+    url: https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/vsphere/8-0/vsphere-availability-8-0.html
+  report:
+    bestpractice:
+      required_fields:
+      - drs_enabled
+      observe:
+        DRS 已启用: drs_enabled
+        自动化级别: drs_mode
+        迁移阈值: drs_vmotion_rate
+- schema_version: 1.0
+  rule_id: VSL-BP-207
+  rule_name: CPU 型号差异和 EVC
+  category: cluster
+  object_type: ClusterComputeResource
+  risk_level: P3
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 6.5
+  - vSphere 6.7
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_cluster_config
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+    fail_when: cpu_consistent == False and evc_enabled == False
+    pass_when: cpu_consistent == True or evc_enabled == True
+  severity_policy:
+    type: fixed
+    default_level: P3
+  evidence_schema:
+    current_value_path: bp_cluster_config
+    expected_value: 集群 CPU 型号一致，或启用 EVC。
+  report_fields:
+    title_zh: CPU 型号差异和 EVC
+    check_name_zh: CPU 型号差异和 EVC
+    plain_summary_zh: 检查CPU 型号差异和 EVC。
+    summary_zh: 核对CPU 型号差异和 EVC是否满足最佳实践基线。
+    failed_summary_zh: 发现不符合项。CPU 能力差异可能限制虚拟机热迁移。
+    business_impact_zh: CPU 能力差异可能限制虚拟机热迁移。
+    technical_impact_zh: CPU 能力差异可能限制虚拟机热迁移。
+    consequence_zh: CPU 能力差异可能限制虚拟机热迁移。
+    remediation_zh: 核对 CPU 兼容性及 EVC 适用等级。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 核对 CPU 兼容性及 EVC 适用等级。
+    - 复核业务连通性和配置，再运行本项检查。
+  references:
+  - title: vSphere 可用性
+    url: https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/vsphere/8-0/vsphere-availability-8-0.html
+  report:
+    bestpractice:
+      required_fields: []
+      observe:
+        CPU 型号: cpu_models
+        EVC 已启用: evc_enabled
+      applies_when: cluster_host_count >= 2
+      applicability_fields:
+      - cluster_host_count
+- schema_version: 1.0
+  rule_id: VSL-BP-208
+  rule_name: 集群主机数
+  category: cluster
+  object_type: ClusterComputeResource
+  risk_level: P2
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 6.5
+  - vSphere 6.7
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_cluster_config
+    - bp_vsan_config
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+    fail_when: cluster_host_count < 2 or (vsan_enabled == True and cluster_host_count == 2 and has_witness == False)
+    pass_when: cluster_host_count >= 2 and (vsan_enabled == False or (vsan_enabled == True and (cluster_host_count
+      >= 3 or has_witness == True)))
+  severity_policy:
+    type: fixed
+    default_level: P2
+  evidence_schema:
+    current_value_path: cluster_host_count
+    expected_value: 集群至少 2 台主机，vSAN 至少 3 台或已确认的双节点加见证。
+  report_fields:
+    title_zh: 集群主机数
+    check_name_zh: 集群主机数
+    plain_summary_zh: 检查集群主机数。
+    summary_zh: 核对集群主机数是否满足最佳实践基线。
+    failed_summary_zh: 发现不符合项。主机数不足会限制故障接管和数据可用性。
+    business_impact_zh: 主机数不足会限制故障接管和数据可用性。
+    technical_impact_zh: 主机数不足会限制故障接管和数据可用性。
+    consequence_zh: 主机数不足会限制故障接管和数据可用性。
+    remediation_zh: 核对实际成员与 vSAN 双节点见证，按支持拓扑补齐容量。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 核对实际成员与 vSAN 双节点见证，按支持拓扑补齐容量。
+    - 复核业务连通性和配置，再运行本项检查。
+  references:
+  - title: vSphere 可用性
+    url: https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/vsphere/8-0/vsphere-availability-8-0.html
+  report:
+    bestpractice:
+      required_fields:
+      - cluster_host_count
+      observe:
+        主机数: cluster_host_count
+        vSAN: vsan_enabled
+        已核实见证: has_witness
+- schema_version: 1.0
+  rule_id: VSL-BP-209
+  rule_name: 启用 DRS 的集群不长期处于 vCLS Retreat 模式
+  category: cluster
+  object_type: ClusterComputeResource
+  risk_level: P3
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_vcls_settings
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+    fail_when: vcls_enabled == False
+    pass_when: vcls_enabled == True
+  severity_policy:
+    type: fixed
+    default_level: P3
+  evidence_schema:
+    current_value_path: bp_vcls_settings
+    expected_value: 启用 DRS 的集群正常运行时采用系统管理模式。
+  report_fields:
+    title_zh: 启用 DRS 的集群不长期处于 vCLS Retreat 模式
+    check_name_zh: 启用 DRS 的集群不长期处于 vCLS Retreat 模式
+    plain_summary_zh: 启用 DRS 的集群不长期处于 vCLS Retreat 模式。
+    summary_zh: 启用 DRS 的集群不长期处于 vCLS Retreat 模式。
+    business_impact_zh: Retreat 模式会使 vSphere 9 之前的 DRS 无法工作。
+    technical_impact_zh: Retreat 模式会使 vSphere 9 之前的 DRS 无法工作。
+    consequence_zh: Retreat 模式会使 vSphere 9 之前的 DRS 无法工作。
+    remediation_zh: 核对 vCLS 模式及维护计划，完成维护后检查集群服务恢复。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 核对 vCLS 模式及维护计划，完成维护后检查集群服务恢复。
+    - 按业务变更流程核对并复查。
+  references:
+  - title: 启用 DRS 的集群不长期处于 vCLS Retreat 模式（官方参考）
+    url: https://knowledge.broadcom.com/external/article/316514
+  report:
+    bestpractice:
+      applicability_fields:
+      - vcls_applicable
+      applies_when: vcls_applicable == True
+      required_fields:
+      - vcls_enabled
+      observe:
+        vCLS 启用: vcls_enabled
+      missing_zh: 未读取到集群 vCLS 模式。

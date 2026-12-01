@@ -31,10 +31,18 @@ try {
     }
     $secret = ConvertTo-SecureString ([string]$request.password) -AsPlainText -Force
     $credential = [PSCredential]::new([string]$request.username, $secret)
-    $connection = Connect-VIServer -Server $request.server -Credential $credential -NotDefault -Force -ErrorAction Stop
+    $connectionArgs = @{Server=$request.server; Credential=$credential; NotDefault=$true; Force=$true; ErrorAction='Stop'}
+    if ($request.operation -eq 'hostname') { $connectionArgs.Port = [int]$request.port }
+    $connection = Connect-VIServer @connectionArgs
     $hosts = @(Get-VMHost -Server $connection -ErrorAction Stop)
     $matches = @($hosts | Where-Object { $_.Id -eq ('HostSystem-' + $request.host_id) })
     if ($matches.Count -eq 0) { $matches = @($hosts | Where-Object { $_.Name -eq $request.host_name }) }
+    if ($request.operation -eq 'hostname') {
+        $si = Get-View -Id ServiceInstance -Server $connection -ErrorAction Stop
+        if ($si.Content.About.ApiType -ne 'HostAgent') { throw 'Expected an ESXi HostAgent endpoint' }
+        $matches = @($hosts | Where-Object { $_.ExtensionData.Hardware.SystemInfo.Uuid -eq $request.host_uuid })
+        if ($hosts.Count -ne 1) { throw 'Expected a direct session to one ESXi host' }
+    }
     if ($matches.Count -ne 1) { throw 'Host identity is missing or ambiguous in connected inventory' }
     $hostObject = $matches[0]
     $cli = Get-EsxCli -VMHost $hostObject -Server $connection -V2 -ErrorAction Stop
@@ -51,6 +59,8 @@ try {
                 $result.data.hbas += @{kind=$entry.kind; data=$rows; status='ok'}
             } catch { $result.data.hbas += @{kind=$entry.kind; status='error'; error=$_.Exception.Message} }
         }
+    } elseif ($request.operation -eq 'hostname') {
+        $result.data = $cli.system.hostname.get.Invoke()
     } elseif ($request.operation -eq 'boot_devices') {
         $result.data = @($cli.storage.core.device.list.Invoke())
     } elseif ($request.operation -eq 'ping_large') {
@@ -67,6 +77,7 @@ if ($request.password) { $result.error = ([string]$result.error).Replace([string
 $request.password = $null
 $secret = $null
 $credential = $null
+$connectionArgs = $null
 [Console]::Out.Write(($result | ConvertTo-Json -Depth 30 -Compress))
 '''
 
@@ -79,9 +90,11 @@ class PowerCli:
         self.cancelled = cancelled or (lambda: False)
         self.timeout = timeout
 
-    def run(self, server, username, password, host_id, host_name, operation, *, ip="", vmk="", size=None):
-        if operation not in ("drivers", "ping", "ping_large", "boot_devices"):
+    def run(self, server, username, password, host_id, host_name, operation, *, ip="", vmk="", size=None, host_uuid="", port=443):
+        if operation not in ("drivers", "ping", "ping_large", "boot_devices", "hostname"):
             raise PermissionError("esxcli 操作不在只读白名单中")
+        if operation == "hostname" and not host_uuid:
+            raise ValueError("主机名直连读回需要核对硬件 UUID")
         if operation in ("ping", "ping_large"):
             address = ipaddress.ip_address(ip)
             if address.version != 4 or not vmk.startswith("vmk") or not vmk[3:].isdigit():
@@ -91,7 +104,8 @@ class PowerCli:
         if self.runtime is None:
             raise RuntimeError("自带 PowerCLI runtime 不存在；无法经 vSphere 读取 esxcli 数据")
         request = {"server": server, "username": username, "password": password, "host_id": host_id,
-                   "host_name": host_name, "operation": operation, "ip": ip, "vmk": vmk, "size": size}
+                   "host_name": host_name, "operation": operation, "ip": ip, "vmk": vmk, "size": size,
+                   "host_uuid": host_uuid, "port": port}
         env = os.environ.copy()
         env["PSModulePath"] = str(self.runtime / "modules") + os.pathsep + str(self.runtime / "powershell" / "Modules")
         env["POWERSHELL_TELEMETRY_OPTOUT"] = "1"

@@ -1,0 +1,309 @@
+{
+  "schema_version": "bp-1",
+  "meta": {
+    "run_id": "offline-bp-sample",
+    "report_name": "测试客户虚拟化巡检-正常环境（最佳实践）",
+    "environment_name": "测试环境",
+    "customer_name": "测试客户",
+    "vcenter": "192.0.2.10",
+    "vcenter_version": "8.0 U3",
+    "collected_at": "2026-11-30T02:00:00Z",
+    "tool_version": "开发验证版",
+    "rulepack_version": "1.0",
+    "rule_count": 8
+  },
+  "inventory_overview": {
+    "vcenters": 1,
+    "clusters": 2,
+    "hosts": 4,
+    "vms": 33,
+    "datastores": 2,
+    "vsan_clusters": 0
+  },
+  "summary": {
+    "checked": 8,
+    "passed": 8,
+    "failed": 0,
+    "not_applicable": 0,
+    "unavailable": 0,
+    "by_level": {
+      "P1": 0,
+      "P2": 0,
+      "P3": 0
+    },
+    "by_category": {
+      "network": {
+        "passed": 2,
+        "failed": 0,
+        "unavailable": 0,
+        "checked": 2
+      },
+      "host": {
+        "passed": 1,
+        "failed": 0,
+        "unavailable": 0,
+        "checked": 1
+      },
+      "cluster": {
+        "passed": 1,
+        "failed": 0,
+        "unavailable": 0,
+        "checked": 1
+      },
+      "storage": {
+        "passed": 1,
+        "failed": 0,
+        "unavailable": 0,
+        "checked": 1
+      },
+      "vm": {
+        "passed": 1,
+        "failed": 0,
+        "unavailable": 0,
+        "checked": 1
+      },
+      "vcenter": {
+        "passed": 1,
+        "failed": 0,
+        "unavailable": 0,
+        "checked": 1
+      },
+      "vsan": {
+        "passed": 1,
+        "failed": 0,
+        "unavailable": 0,
+        "checked": 1
+      }
+    }
+  },
+  "categories": [
+    {
+      "key": "network",
+      "name_zh": "网络",
+      "items": [
+        {
+          "rule_id": "VSL-BP-001",
+          "title_zh": "管理端口组上联冗余不足",
+          "check_zh": "核对本次采集的配置与运行状态",
+          "expected_zh": "配置应满足该用途的冗余与一致性要求",
+          "status": "passed",
+          "level": null,
+          "failed_count": 0,
+          "checked_count": 1,
+          "objects": [],
+          "impact_zh": "单上联故障可能中断该端口组承载的流量。",
+          "advice_zh": "补齐备用上联，并核对交换机配置。",
+          "steps_zh": [
+            "在管理界面核对所列对象的配置。",
+            "按环境设计调整配置后重新巡检。"
+          ],
+          "references": [
+            {
+              "title": "vSphere Networking 网络最佳实践",
+              "url": "https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/vsphere/8-0/vsphere-networking-8-0.html"
+            }
+          ]
+        },
+        {
+          "rule_id": "VSL-BP-013",
+          "title_zh": "VMkernel MTU 不大于交换机 MTU",
+          "check_zh": "核对本次采集的配置与运行状态",
+          "expected_zh": "配置应满足该用途的冗余与一致性要求",
+          "status": "passed",
+          "level": null,
+          "failed_count": 0,
+          "checked_count": 1,
+          "objects": [],
+          "impact_zh": "配置需要结合所列对象的用途复核。",
+          "advice_zh": "按明细核对配置，安排适当窗口处理。",
+          "steps_zh": [
+            "在管理界面核对所列对象的配置。",
+            "按环境设计调整配置后重新巡检。"
+          ],
+          "references": [
+            {
+              "title": "vSphere Networking 网络最佳实践",
+              "url": "https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/vsphere/8-0/vsphere-networking-8-0.html"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "key": "host",
+      "name_zh": "主机",
+      "items": [
+        {
+          "rule_id": "VSL-BP-101",
+          "title_zh": "NTP 未运行",
+          "check_zh": "核对本次采集的配置与运行状态",
+          "expected_zh": "配置应满足该用途的冗余与一致性要求",
+          "status": "passed",
+          "level": null,
+          "failed_count": 0,
+          "checked_count": 1,
+          "objects": [],
+          "impact_zh": "配置需要结合所列对象的用途复核。",
+          "advice_zh": "按明细核对配置，安排适当窗口处理。",
+          "steps_zh": [
+            "在管理界面核对所列对象的配置。",
+            "按环境设计调整配置后重新巡检。"
+          ],
+          "references": [
+            {
+              "title": "vSphere Networking 网络最佳实践",
+              "url": "https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/vsphere/8-0/vsphere-networking-8-0.html"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "key": "cluster",
+      "name_zh": "集群",
+      "items": [
+        {
+          "rule_id": "VSL-BP-201",
+          "title_zh": "集群 HA 配置",
+          "check_zh": "核对本次采集的配置与运行状态",
+          "expected_zh": "配置应满足该用途的冗余与一致性要求",
+          "status": "passed",
+          "level": null,
+          "failed_count": 0,
+          "checked_count": 1,
+          "objects": [],
+          "impact_zh": "配置需要结合所列对象的用途复核。",
+          "advice_zh": "按明细核对配置，安排适当窗口处理。",
+          "steps_zh": [
+            "在管理界面核对所列对象的配置。",
+            "按环境设计调整配置后重新巡检。"
+          ],
+          "references": [
+            {
+              "title": "vSphere Networking 网络最佳实践",
+              "url": "https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/vsphere/8-0/vsphere-networking-8-0.html"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "key": "storage",
+      "name_zh": "存储",
+      "items": [
+        {
+          "rule_id": "VSL-BP-306",
+          "title_zh": "数据存储不可访问",
+          "check_zh": "核对本次采集的配置与运行状态",
+          "expected_zh": "配置应满足该用途的冗余与一致性要求",
+          "status": "passed",
+          "level": null,
+          "failed_count": 0,
+          "checked_count": 1,
+          "objects": [],
+          "impact_zh": "配置需要结合所列对象的用途复核。",
+          "advice_zh": "按明细核对配置，安排适当窗口处理。",
+          "steps_zh": [
+            "在管理界面核对所列对象的配置。",
+            "按环境设计调整配置后重新巡检。"
+          ],
+          "references": [
+            {
+              "title": "vSphere Networking 网络最佳实践",
+              "url": "https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/vsphere/8-0/vsphere-networking-8-0.html"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "key": "vm",
+      "name_zh": "虚拟机",
+      "items": [
+        {
+          "rule_id": "VSL-BP-406",
+          "title_zh": "虚拟机 CPU 存在资源限制",
+          "check_zh": "核对本次采集的配置与运行状态",
+          "expected_zh": "配置应满足该用途的冗余与一致性要求",
+          "status": "passed",
+          "level": null,
+          "failed_count": 0,
+          "checked_count": 33,
+          "objects": [],
+          "impact_zh": "配置需要结合所列对象的用途复核。",
+          "advice_zh": "按明细核对配置，安排适当窗口处理。",
+          "steps_zh": [
+            "在管理界面核对所列对象的配置。",
+            "按环境设计调整配置后重新巡检。"
+          ],
+          "references": [
+            {
+              "title": "vSphere Networking 网络最佳实践",
+              "url": "https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/vsphere/8-0/vsphere-networking-8-0.html"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "key": "vcenter",
+      "name_zh": "vCenter",
+      "items": [
+        {
+          "rule_id": "VSL-BP-501",
+          "title_zh": "vCenter 文件备份",
+          "check_zh": "核对本次采集的配置与运行状态",
+          "expected_zh": "配置应满足该用途的冗余与一致性要求",
+          "status": "passed",
+          "level": null,
+          "failed_count": 0,
+          "checked_count": 1,
+          "objects": [],
+          "impact_zh": "配置需要结合所列对象的用途复核。",
+          "advice_zh": "按明细核对配置，安排适当窗口处理。",
+          "steps_zh": [
+            "在管理界面核对所列对象的配置。",
+            "按环境设计调整配置后重新巡检。"
+          ],
+          "references": [
+            {
+              "title": "vSphere Networking 网络最佳实践",
+              "url": "https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/vsphere/8-0/vsphere-networking-8-0.html"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "key": "vsan",
+      "name_zh": "vSAN",
+      "items": [
+        {
+          "rule_id": "VSL-BP-601",
+          "title_zh": "非 vSAN 集群的 vSAN 服务检查",
+          "check_zh": "核对本次采集的配置与运行状态",
+          "expected_zh": "配置应满足该用途的冗余与一致性要求",
+          "status": "passed",
+          "level": null,
+          "failed_count": 0,
+          "checked_count": 1,
+          "objects": [],
+          "impact_zh": "配置需要结合所列对象的用途复核。",
+          "advice_zh": "按明细核对配置，安排适当窗口处理。",
+          "steps_zh": [
+            "在管理界面核对所列对象的配置。",
+            "按环境设计调整配置后重新巡检。"
+          ],
+          "references": [
+            {
+              "title": "vSphere Networking 网络最佳实践",
+              "url": "https://techdocs.broadcom.com/us/en/vmware-cis/vsphere/vsphere/8-0/vsphere-networking-8-0.html"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "network_overview": [],
+  "collection_notes": []
+}

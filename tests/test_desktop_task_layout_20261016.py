@@ -28,18 +28,22 @@ def task_window(tmp_path,qt_application_lifetime,monkeypatch):
 def test_log_phases_reuse_inputs_and_keep_privacy_outside_collapsed_config(task_window):
     app,w=task_window;w.go_to_module('log_analysis');app.processEvents();w._nov_log_sync()
     assert w.log_workspace.phase=='idle' and w._nov_log_empty.isVisible()
+    right_column = w._nov_log_empty.parentWidget()
+    assert w._nov_log_empty.height() == right_column.height()
     assert not w._nov_log_result.isVisible() and not w._nov_log_progress.isVisible()
     w.log_customer_input.setText('隔离布局客户');w.log_problem_input.setPlainText('APD 原始判断依据')
     w.log_cloud_enabled_input.setChecked(True);app.processEvents();w._nov_log_sync()
     assert w._nov_log_models.isVisible() and w.log_cloud_enabled_input.isChecked()
     w._log_analysis_progress(LogAnalysisProgress(None,'cloud_diagnosing',68,'模拟形成判断'));app.processEvents();w._nov_log_sync()
     assert w.log_workspace.phase=='running' and w._nov_log_progress.isVisible()
+    assert w._nov_log_progress.height() == right_column.height()
     assert not w._nov_log_empty.isVisible() and not w._nov_log_result.isVisible()
     assert w._nov_log_config.isVisible() and w.log_cloud_enabled_input.isVisible()
     w._log_analysis_progress(LogAnalysisProgress(None,'cloud_diagnosing',69,'模拟继续'));app.processEvents()
     assert w.log_problem_input.toPlainText()=='APD 原始判断依据'
     w._log_analysis_failed('模拟失败：保留证据不足原因');app.processEvents();w._nov_log_sync()
     assert w.log_workspace.phase=='failed' and w._nov_log_result.isVisible()
+    assert w._nov_log_result.height() == right_column.height()
     assert '证据不足' in w._nov_log_values['判断'].text()
     assert w.log_customer_input.text()=='隔离布局客户' and w.log_problem_input.toPlainText()=='APD 原始判断依据'
     w.privacy_level_combo.setCurrentIndex(w.privacy_level_combo.findData('local-only'));app.processEvents()
@@ -57,7 +61,13 @@ def test_upgrade_states_sources_and_failure_are_accessible(task_window):
     w._upgrade_compat_progress(UpgradeCompatProgress(None,'collecting',31,'模拟继续读取','非终止告警'))
     assert w.upgrade_workspace.phase=='running'
     if w._nov_upgrade_hcl.body.isHidden():w._nov_upgrade_hcl.toggle.click()
-    app.processEvents();assert w._nov_upgrade_hcl.body.isVisible() and 'UI-SIMULATED' in w.upgrade_hcl_status_label.text()
+    app.processEvents()
+    assert w._nov_upgrade_hcl.body.isVisible()
+    assert w._nov_upgrade_hcl.title == '兼容性数据 · 2026-10-16'
+    assert w.upgrade_vcg_badge.text() == 'VCG · 1 条 · 2026-10-16 更新'
+    assert w.upgrade_vsan_badge.text() == 'vSAN HCL · 1 条 · 2026-10-16 更新'
+    assert w.upgrade_hcl_status_label.isHidden() and w.upgrade_hcl_import_status.isHidden()
+    assert '所在目录' in w.upgrade_hcl_path_input.placeholderText()
     w._upgrade_compat_failed('模拟失败：缺少必须资料');app.processEvents();w._nov_upgrade_sync()
     assert w.upgrade_workspace.phase=='failed' and w._nov_upgrade_failure.isVisible()
     assert '缺少必须资料' in w._nov_upgrade_failure.text()
@@ -70,7 +80,7 @@ def test_upgrade_states_sources_and_failure_are_accessible(task_window):
     assert w._nov_upgrade_numbers['unknown'].text()=='1'
 
 
-def test_reading_long_results_uses_outer_scroll_not_nested_result_scroll(task_window):
+def test_reading_long_results_scrolls_inside_the_result_card(task_window):
     app,w=task_window;w.go_to_module('log_analysis');w._batch2_log_state('failed','失败')
     content='\n'.join('完整证据与限制 '+str(i) for i in range(90));w.log_result_summary.setPlainText(content)
     w._nov_log_sync()
@@ -78,7 +88,8 @@ def test_reading_long_results_uses_outer_scroll_not_nested_result_scroll(task_wi
     label=w._nov_log_values['判断'];assert label.isVisible() and label.text()==content
     scroll=label.parentWidget()
     while scroll is not None and not isinstance(scroll,QScrollArea):scroll=scroll.parentWidget()
-    assert scroll is not None and scroll.isVisible()
+    assert scroll is w._nov_log_result_scroll and scroll.isVisible()
+    assert scroll.parentWidget() is w._nov_log_result
     assert scroll.verticalScrollBar().maximum()>0
     assert not label.findChildren(QScrollArea)
     scroll.verticalScrollBar().setValue(scroll.verticalScrollBar().maximum());app.processEvents()

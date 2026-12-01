@@ -143,6 +143,14 @@ $requiredResources = @(
     "_internal\vstacklens\reports\templates\report_v2.html.j2",
     "_internal\rulepacks\builtin-vsphere-v1\rulepack.yaml",
     "_internal\rulepacks\builtin-hcl-v1\rulepack.yaml",
+    "_internal\rulepacks\builtin-bestpractice-v1\rulepack.yaml",
+    "_internal\rulepacks\builtin-bestpractice-v1\rules\network.yaml",
+    "_internal\rulepacks\builtin-bestpractice-v1\rules\host.yaml",
+    "_internal\rulepacks\builtin-bestpractice-v1\rules\cluster.yaml",
+    "_internal\rulepacks\builtin-bestpractice-v1\rules\storage.yaml",
+    "_internal\rulepacks\builtin-bestpractice-v1\rules\vm.yaml",
+    "_internal\rulepacks\builtin-bestpractice-v1\rules\vcenter.yaml",
+    "_internal\rulepacks\builtin-bestpractice-v1\rules\vsan.yaml",
     "_internal\rulepacks\upgrade-compat-aliases.yaml",
     "_internal\vsanapiutils.py"
 )

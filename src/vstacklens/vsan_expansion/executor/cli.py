@@ -7,6 +7,7 @@ from uuid import uuid4
 
 from ..checks import cluster_checks, host_checks
 from ..model import now
+from ..read_status import READ_FAILED, critical_read_failures
 from ..planning import manual_steps, network_template, validate_plan
 from ..planning.preparation import manual_fingerprint
 from ..store import Repository
@@ -70,8 +71,8 @@ def run_scenario(name, *, archive=None, fault=None, confirm_all=False, exit_main
     report["simulation_template"] = name
     report["scenario_label"] = Path(archive).name if archive else SCENARIOS[name][2]
     report["checkpoints"] = checkpoints
-    known_block = any(f.grade == "block" and not f.unavailable for f in engine.final_findings)
-    report["exit_code"] = 0 if engine.status in ("completed", "rolled_back") else 1 if known_block else 2 if engine.snapshot.failures else 1
+    failed_read = (engine.error or {}).get("raw") == READ_FAILED or critical_read_failures(engine.snapshot)
+    report["exit_code"] = 2 if failed_read else 0 if engine.status in ("completed", "rolled_back", "waiting_exit") else 1
     return report
 
 

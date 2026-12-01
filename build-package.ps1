@@ -63,7 +63,7 @@ try {
     Write-Host "Package build finished."
     Write-Host "Desktop bundle: dist\VStackLens\VStackLens.exe"
     if (-not $SkipInstaller) {
-        Write-Host "Installer: dist\installer\VStackLens-Setup-0.3.2.exe"
+        Write-Host "Installer: dist\installer\VStackLens-Setup-0.3.6.exe"
     }
 }
 finally {

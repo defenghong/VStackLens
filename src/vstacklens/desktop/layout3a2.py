@@ -359,6 +359,11 @@ class Layout3a2Mixin:
         return result
 
     def _display_report_kind(self,item):
+        if item.payload_path:
+            metadata = self._report_metadata.get(str(item.payload_path), {})
+            if (metadata.get("desktop_record") or {}).get("kind") == "bestpractice":
+                from vstacklens.desktop.bestpractice_ui import BEST_PRACTICE
+                return BEST_PRACTICE
         if self._is_product_report_item(item):return self._product_run_kind(self._integrated_report_runs[item.run_id])
         return "日志分析" if self._is_log_report_item(item) else "升级兼容性" if self._is_upgrade_report_item(item) else "标准巡检" if item.run_id else item.report_type
 
@@ -442,6 +447,8 @@ class Layout3a2Mixin:
         for index,box in enumerate(self.report_filter_boxes):self.report_filter_grid.addWidget(box,index//2 if compact else 0,index%2 if compact else index)
         self.report_filter_grid.addWidget(self.report_search_input,2 if compact else 0,0 if compact else 4,1,2 if compact else 1)
         for widget,shares in ((self.asset_table,SIZES["asset_table_shares"]),(self.report_list,SIZES["report_table_shares"]),(self.history_risk_list,SIZES["history_table_shares"])):
+            if widget is self.report_list and hasattr(self, "_nov_report_page"):
+                continue
             if widget is not self.asset_table:
                 if widget is self.report_list:widget.horizontalHeader().setMinimumSectionSize(70)
                 width=widget.viewport().width()

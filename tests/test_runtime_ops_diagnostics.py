@@ -23,7 +23,8 @@ QTimer.singleShot(150, blocked)
 QTimer.singleShot(1200, app.quit)
 app.exec()
 '''
-    result = subprocess.run([sys.executable, '-c', code], env=env, capture_output=True, text=True, timeout=20)
+    result = subprocess.run([sys.executable, '-c', code], env=env, capture_output=True,
+                            encoding='utf-8', errors='replace', timeout=20)
     assert result.returncode == 0, result.stderr
     text = next(tmp_path.rglob('vstacklens-desktop.log')).read_text(encoding='utf-8')
     assert text.count('主线程堆栈') == 1
@@ -44,7 +45,8 @@ assert app._vstacklens_watchdog_timer.isActive()
 QTimer.singleShot(100, app.quit)
 app.exec()
 '''
-    result = subprocess.run([sys.executable, '-c', code], env=env, capture_output=True, text=True, timeout=20)
+    result = subprocess.run([sys.executable, '-c', code], env=env, capture_output=True,
+                            encoding='utf-8', errors='replace', timeout=20)
     assert result.returncode == 0, result.stderr
 
 
@@ -67,7 +69,8 @@ QTimer.singleShot(10, fail)
 QTimer.singleShot(100, app.quit)
 app.exec()
 '''
-    result = subprocess.run([sys.executable, '-c', code], env=env, capture_output=True, text=True, timeout=20)
+    result = subprocess.run([sys.executable, '-c', code], env=env, capture_output=True,
+                            encoding='utf-8', errors='replace', timeout=20)
     assert result.returncode == 0, result.stderr
     text = next(tmp_path.rglob('vstacklens-desktop.log')).read_text(encoding='utf-8')
     assert 'synthetic-worker' in text and text.count('ValueError') == 2

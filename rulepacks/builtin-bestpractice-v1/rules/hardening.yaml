@@ -1,0 +1,2475 @@
+rules:
+- schema_version: 1.0
+  rule_id: VSL-BP-701
+  rule_name: 关闭主机 MOB
+  category: hardening
+  object_type: HostSystem
+  risk_level: P3
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_host_option:Config.HostAgent.plugins.solo.enableMob
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+  severity_policy:
+    type: fixed
+    default_level: P3
+  evidence_schema:
+    current_value_path: bp_host_option:Config.HostAgent.plugins.solo.enableMob
+    expected_value: ESXi 7.0 U3：False；ESXi 8.0 U3：False。
+  report_fields:
+    title_zh: 关闭主机 MOB
+    check_name_zh: 关闭主机 MOB
+    plain_summary_zh: 核对 Config.HostAgent.plugins.solo.enableMob 当前取值和当前版本的安全配置指南。
+    summary_zh: 核对 Config.HostAgent.plugins.solo.enableMob 当前取值和当前版本的安全配置指南。
+    business_impact_zh: 原表建议值与安装默认一致，按本批规则列 P3。
+    technical_impact_zh: 原表建议值与安装默认一致，按本批规则列 P3。
+    consequence_zh: 原表建议值与安装默认一致，按本批规则列 P3。
+    remediation_zh: 核对 Config.HostAgent.plugins.solo.enableMob 与所用版本的官方基线，并先确认业务例外。核对 ESXi 主机高级系统设置中的 Config.HostAgent.plugins.solo.enableMob，评估业务影响后调整。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 核对 Config.HostAgent.plugins.solo.enableMob 与所用版本的官方基线，并先确认业务例外。核对 ESXi 主机高级系统设置中的 Config.HostAgent.plugins.solo.enableMob，评估业务影响后调整。
+    - 按业务变更流程核对并复查。
+  references:
+  - title: vSphere 7.0 U3 安全配置指南 · 关闭主机 MOB
+    url: https://github.com/vmware/vcf-security-and-compliance-guidelines/blob/main/security-configuration-hardening-guide/vsphere/7.0/VMware%20vSphere%20Security%20Configuration%20Guide%207%20-%20Controls.xlsx
+  - title: vSphere 8.0 U3 安全配置指南 · 关闭主机 MOB
+    url: https://github.com/vmware/vcf-security-and-compliance-guidelines/blob/main/security-configuration-hardening-guide/vsphere/8.0/vmware-vsphere-security-configuration-guide-8-controls.csv
+  report:
+    bestpractice:
+      option:
+        key: Config.HostAgent.plugins.solo.enableMob
+        versions:
+          '7':
+            minimum_version:
+            - 7
+            - 0
+            - 3
+            recommended: false
+            default: false
+            comparison: eq
+          '8':
+            minimum_version:
+            - 8
+            - 0
+            - 3
+            recommended: false
+            default: false
+            comparison: eq
+        use_vm_default: false
+      observe: {}
+- schema_version: 1.0
+  rule_id: VSL-BP-702
+  rule_name: 主机 API SOAP 会话超时
+  category: hardening
+  object_type: HostSystem
+  risk_level: P3
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_host_option:Config.HostAgent.vmacore.soap.sessionTimeout
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+  severity_policy:
+    type: fixed
+    default_level: P3
+  evidence_schema:
+    current_value_path: bp_host_option:Config.HostAgent.vmacore.soap.sessionTimeout
+    expected_value: ESXi 7.0 U3：30；ESXi 8.0 U3：10。
+  report_fields:
+    title_zh: 主机 API SOAP 会话超时
+    check_name_zh: 主机 API SOAP 会话超时
+    plain_summary_zh: 核对 Config.HostAgent.vmacore.soap.sessionTimeout 当前取值和当前版本的安全配置指南。
+    summary_zh: 核对 Config.HostAgent.vmacore.soap.sessionTimeout 当前取值和当前版本的安全配置指南。
+    business_impact_zh: 该配置影响安全基线；需结合业务例外和变更窗口评估。
+    technical_impact_zh: 该配置影响安全基线；需结合业务例外和变更窗口评估。
+    consequence_zh: 该配置影响安全基线；需结合业务例外和变更窗口评估。
+    remediation_zh: 核对 Config.HostAgent.vmacore.soap.sessionTimeout 与所用版本的官方基线，并先确认业务例外。核对 ESXi 主机高级系统设置中的 Config.HostAgent.vmacore.soap.sessionTimeout，评估业务影响后调整。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 核对 Config.HostAgent.vmacore.soap.sessionTimeout 与所用版本的官方基线，并先确认业务例外。核对 ESXi 主机高级系统设置中的 Config.HostAgent.vmacore.soap.sessionTimeout，评估业务影响后调整。
+    - 按业务变更流程核对并复查。
+  references:
+  - title: vSphere 8.0 U3 安全配置指南 · 主机 API SOAP 会话超时
+    url: https://github.com/vmware/vcf-security-and-compliance-guidelines/blob/main/security-configuration-hardening-guide/vsphere/8.0/vmware-vsphere-security-configuration-guide-8-controls.csv
+  - title: vSphere 7.0 U3 安全配置指南 · 主机 API SOAP 会话超时
+    url: https://github.com/vmware/vcf-security-and-compliance-guidelines/blob/main/security-configuration-hardening-guide/vsphere/7.0/VMware%20vSphere%20Security%20Configuration%20Guide%207%20-%20Controls.xlsx
+  report:
+    bestpractice:
+      option:
+        key: Config.HostAgent.vmacore.soap.sessionTimeout
+        versions:
+          '8':
+            minimum_version:
+            - 8
+            - 0
+            - 3
+            recommended: 10
+            default: 30
+            comparison: eq
+          '7':
+            minimum_version:
+            - 7
+            - 0
+            - 3
+            recommended: 30
+            default: 30
+            comparison: eq
+        use_vm_default: false
+      observe: {}
+- schema_version: 1.0
+  rule_id: VSL-BP-703
+  rule_name: 内存立即清零
+  category: hardening
+  object_type: HostSystem
+  risk_level: P3
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_host_option:Mem.MemEagerZero
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+  severity_policy:
+    type: fixed
+    default_level: P3
+  evidence_schema:
+    current_value_path: bp_host_option:Mem.MemEagerZero
+    expected_value: ESXi 8.0 U3：1。
+  report_fields:
+    title_zh: 内存立即清零
+    check_name_zh: 内存立即清零
+    plain_summary_zh: 核对 Mem.MemEagerZero 当前取值和当前版本的安全配置指南。
+    summary_zh: 核对 Mem.MemEagerZero 当前取值和当前版本的安全配置指南。
+    business_impact_zh: 该配置影响安全基线；需结合业务例外和变更窗口评估。
+    technical_impact_zh: 该配置影响安全基线；需结合业务例外和变更窗口评估。
+    consequence_zh: 该配置影响安全基线；需结合业务例外和变更窗口评估。
+    remediation_zh: 核对 Mem.MemEagerZero 与所用版本的官方基线，并先确认业务例外。核对 ESXi 主机高级系统设置中的 Mem.MemEagerZero，评估业务影响后调整。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 核对 Mem.MemEagerZero 与所用版本的官方基线，并先确认业务例外。核对 ESXi 主机高级系统设置中的 Mem.MemEagerZero，评估业务影响后调整。
+    - 按业务变更流程核对并复查。
+  references:
+  - title: vSphere 8.0 U3 安全配置指南 · 内存立即清零
+    url: https://github.com/vmware/vcf-security-and-compliance-guidelines/blob/main/security-configuration-hardening-guide/vsphere/8.0/vmware-vsphere-security-configuration-guide-8-controls.csv
+  report:
+    bestpractice:
+      option:
+        key: Mem.MemEagerZero
+        versions:
+          '8':
+            minimum_version:
+            - 8
+            - 0
+            - 3
+            recommended: 1
+            default: 0
+            comparison: eq
+        use_vm_default: false
+      observe: {}
+- schema_version: 1.0
+  rule_id: VSL-BP-704
+  rule_name: 内存页共享隔离盐值
+  category: hardening
+  object_type: HostSystem
+  risk_level: P3
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_host_option:Mem.ShareForceSalting
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+  severity_policy:
+    type: fixed
+    default_level: P3
+  evidence_schema:
+    current_value_path: bp_host_option:Mem.ShareForceSalting
+    expected_value: ESXi 7.0 U3：2；ESXi 8.0 U3：2。
+  report_fields:
+    title_zh: 内存页共享隔离盐值
+    check_name_zh: 内存页共享隔离盐值
+    plain_summary_zh: 核对 Mem.ShareForceSalting 当前取值和当前版本的安全配置指南。
+    summary_zh: 核对 Mem.ShareForceSalting 当前取值和当前版本的安全配置指南。
+    business_impact_zh: 原表建议值与安装默认一致，按本批规则列 P3。
+    technical_impact_zh: 原表建议值与安装默认一致，按本批规则列 P3。
+    consequence_zh: 原表建议值与安装默认一致，按本批规则列 P3。
+    remediation_zh: 核对 Mem.ShareForceSalting 与所用版本的官方基线，并先确认业务例外。核对 ESXi 主机高级系统设置中的 Mem.ShareForceSalting，评估业务影响后调整。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 核对 Mem.ShareForceSalting 与所用版本的官方基线，并先确认业务例外。核对 ESXi 主机高级系统设置中的 Mem.ShareForceSalting，评估业务影响后调整。
+    - 按业务变更流程核对并复查。
+  references:
+  - title: vSphere 7.0 U3 安全配置指南 · 内存页共享隔离盐值
+    url: https://github.com/vmware/vcf-security-and-compliance-guidelines/blob/main/security-configuration-hardening-guide/vsphere/7.0/VMware%20vSphere%20Security%20Configuration%20Guide%207%20-%20Controls.xlsx
+  - title: vSphere 8.0 U3 安全配置指南 · 内存页共享隔离盐值
+    url: https://github.com/vmware/vcf-security-and-compliance-guidelines/blob/main/security-configuration-hardening-guide/vsphere/8.0/vmware-vsphere-security-configuration-guide-8-controls.csv
+  report:
+    bestpractice:
+      option:
+        key: Mem.ShareForceSalting
+        versions:
+          '7':
+            minimum_version:
+            - 7
+            - 0
+            - 3
+            recommended: 2
+            default: 2
+            comparison: eq
+          '8':
+            minimum_version:
+            - 8
+            - 0
+            - 3
+            recommended: 2
+            default: 2
+            comparison: eq
+        use_vm_default: false
+      observe: {}
+- schema_version: 1.0
+  rule_id: VSL-BP-705
+  rule_name: BMC 虚拟管理网卡设置
+  category: hardening
+  object_type: HostSystem
+  risk_level: P3
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_host_option:Net.BMCNetworkEnable
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+  severity_policy:
+    type: fixed
+    default_level: P3
+  evidence_schema:
+    current_value_path: bp_host_option:Net.BMCNetworkEnable
+    expected_value: ESXi 8.0 U3：0。
+  report_fields:
+    title_zh: BMC 虚拟管理网卡设置
+    check_name_zh: BMC 虚拟管理网卡设置
+    plain_summary_zh: 核对 Net.BMCNetworkEnable 当前取值和当前版本的安全配置指南。
+    summary_zh: 核对 Net.BMCNetworkEnable 当前取值和当前版本的安全配置指南。
+    business_impact_zh: 该配置影响安全基线；需结合业务例外和变更窗口评估。
+    technical_impact_zh: 该配置影响安全基线；需结合业务例外和变更窗口评估。
+    consequence_zh: 该配置影响安全基线；需结合业务例外和变更窗口评估。
+    remediation_zh: 核对 Net.BMCNetworkEnable 与所用版本的官方基线，并先确认业务例外。核对 ESXi 主机高级系统设置中的 Net.BMCNetworkEnable，评估业务影响后调整。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 核对 Net.BMCNetworkEnable 与所用版本的官方基线，并先确认业务例外。核对 ESXi 主机高级系统设置中的 Net.BMCNetworkEnable，评估业务影响后调整。
+    - 按业务变更流程核对并复查。
+  references:
+  - title: vSphere 8.0 U3 安全配置指南 · BMC 虚拟管理网卡设置
+    url: https://github.com/vmware/vcf-security-and-compliance-guidelines/blob/main/security-configuration-hardening-guide/vsphere/8.0/vmware-vsphere-security-configuration-guide-8-controls.csv
+  report:
+    bestpractice:
+      option:
+        key: Net.BMCNetworkEnable
+        versions:
+          '8':
+            minimum_version:
+            - 8
+            - 0
+            - 3
+            recommended: 0
+            default: 1
+            comparison: eq
+        use_vm_default: false
+      observe: {}
+- schema_version: 1.0
+  rule_id: VSL-BP-706
+  rule_name: 阻止虚拟机发送 BPDU
+  category: hardening
+  object_type: HostSystem
+  risk_level: P3
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_host_option:Net.BlockGuestBPDU
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+  severity_policy:
+    type: fixed
+    default_level: P3
+  evidence_schema:
+    current_value_path: bp_host_option:Net.BlockGuestBPDU
+    expected_value: ESXi 7.0 U3：1；ESXi 8.0 U3：1。
+  report_fields:
+    title_zh: 阻止虚拟机发送 BPDU
+    check_name_zh: 阻止虚拟机发送 BPDU
+    plain_summary_zh: 核对 Net.BlockGuestBPDU 当前取值和当前版本的安全配置指南。
+    summary_zh: 核对 Net.BlockGuestBPDU 当前取值和当前版本的安全配置指南。
+    business_impact_zh: 该配置影响安全基线；需结合业务例外和变更窗口评估。
+    technical_impact_zh: 该配置影响安全基线；需结合业务例外和变更窗口评估。
+    consequence_zh: 该配置影响安全基线；需结合业务例外和变更窗口评估。
+    remediation_zh: 核对 Net.BlockGuestBPDU 与所用版本的官方基线，并先确认业务例外。核对 ESXi 主机高级系统设置中的 Net.BlockGuestBPDU，评估业务影响后调整。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 核对 Net.BlockGuestBPDU 与所用版本的官方基线，并先确认业务例外。核对 ESXi 主机高级系统设置中的 Net.BlockGuestBPDU，评估业务影响后调整。
+    - 按业务变更流程核对并复查。
+  references:
+  - title: vSphere 7.0 U3 安全配置指南 · 阻止虚拟机发送 BPDU
+    url: https://github.com/vmware/vcf-security-and-compliance-guidelines/blob/main/security-configuration-hardening-guide/vsphere/7.0/VMware%20vSphere%20Security%20Configuration%20Guide%207%20-%20Controls.xlsx
+  - title: vSphere 8.0 U3 安全配置指南 · 阻止虚拟机发送 BPDU
+    url: https://github.com/vmware/vcf-security-and-compliance-guidelines/blob/main/security-configuration-hardening-guide/vsphere/8.0/vmware-vsphere-security-configuration-guide-8-controls.csv
+  report:
+    bestpractice:
+      option:
+        key: Net.BlockGuestBPDU
+        versions:
+          '7':
+            minimum_version:
+            - 7
+            - 0
+            - 3
+            recommended: 1
+            default: 0
+            comparison: eq
+          '8':
+            minimum_version:
+            - 8
+            - 0
+            - 3
+            recommended: 1
+            default: 1
+            comparison: eq
+        use_vm_default: false
+      observe: {}
+- schema_version: 1.0
+  rule_id: VSL-BP-707
+  rule_name: 账户失败次数锁定
+  category: hardening
+  object_type: HostSystem
+  risk_level: P3
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_host_option:Security.AccountLockFailures
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+  severity_policy:
+    type: fixed
+    default_level: P3
+  evidence_schema:
+    current_value_path: bp_host_option:Security.AccountLockFailures
+    expected_value: ESXi 7.0 U3：5；ESXi 8.0 U3：5。
+  report_fields:
+    title_zh: 账户失败次数锁定
+    check_name_zh: 账户失败次数锁定
+    plain_summary_zh: 核对 Security.AccountLockFailures 当前取值和当前版本的安全配置指南。
+    summary_zh: 核对 Security.AccountLockFailures 当前取值和当前版本的安全配置指南。
+    business_impact_zh: 原表建议值与安装默认一致，按本批规则列 P3。
+    technical_impact_zh: 原表建议值与安装默认一致，按本批规则列 P3。
+    consequence_zh: 原表建议值与安装默认一致，按本批规则列 P3。
+    remediation_zh: 核对 Security.AccountLockFailures 与所用版本的官方基线，并先确认业务例外。核对 ESXi 主机高级系统设置中的 Security.AccountLockFailures，评估业务影响后调整。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 核对 Security.AccountLockFailures 与所用版本的官方基线，并先确认业务例外。核对 ESXi 主机高级系统设置中的 Security.AccountLockFailures，评估业务影响后调整。
+    - 按业务变更流程核对并复查。
+  references:
+  - title: vSphere 7.0 U3 安全配置指南 · 账户失败次数锁定
+    url: https://github.com/vmware/vcf-security-and-compliance-guidelines/blob/main/security-configuration-hardening-guide/vsphere/7.0/VMware%20vSphere%20Security%20Configuration%20Guide%207%20-%20Controls.xlsx
+  - title: vSphere 8.0 U3 安全配置指南 · 账户失败次数锁定
+    url: https://github.com/vmware/vcf-security-and-compliance-guidelines/blob/main/security-configuration-hardening-guide/vsphere/8.0/vmware-vsphere-security-configuration-guide-8-controls.csv
+  report:
+    bestpractice:
+      option:
+        key: Security.AccountLockFailures
+        versions:
+          '7':
+            minimum_version:
+            - 7
+            - 0
+            - 3
+            recommended: 5
+            default: 5
+            comparison: eq
+          '8':
+            minimum_version:
+            - 8
+            - 0
+            - 3
+            recommended: 5
+            default: 5
+            comparison: eq
+        use_vm_default: false
+      observe: {}
+- schema_version: 1.0
+  rule_id: VSL-BP-708
+  rule_name: 账户解锁等待时间
+  category: hardening
+  object_type: HostSystem
+  risk_level: P3
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_host_option:Security.AccountUnlockTime
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+  severity_policy:
+    type: fixed
+    default_level: P3
+  evidence_schema:
+    current_value_path: bp_host_option:Security.AccountUnlockTime
+    expected_value: ESXi 7.0 U3：900；ESXi 8.0 U3：900。
+  report_fields:
+    title_zh: 账户解锁等待时间
+    check_name_zh: 账户解锁等待时间
+    plain_summary_zh: 核对 Security.AccountUnlockTime 当前取值和当前版本的安全配置指南。
+    summary_zh: 核对 Security.AccountUnlockTime 当前取值和当前版本的安全配置指南。
+    business_impact_zh: 原表建议值与安装默认一致，按本批规则列 P3。
+    technical_impact_zh: 原表建议值与安装默认一致，按本批规则列 P3。
+    consequence_zh: 原表建议值与安装默认一致，按本批规则列 P3。
+    remediation_zh: 核对 Security.AccountUnlockTime 与所用版本的官方基线，并先确认业务例外。核对 ESXi 主机高级系统设置中的 Security.AccountUnlockTime，评估业务影响后调整。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 核对 Security.AccountUnlockTime 与所用版本的官方基线，并先确认业务例外。核对 ESXi 主机高级系统设置中的 Security.AccountUnlockTime，评估业务影响后调整。
+    - 按业务变更流程核对并复查。
+  references:
+  - title: vSphere 7.0 U3 安全配置指南 · 账户解锁等待时间
+    url: https://github.com/vmware/vcf-security-and-compliance-guidelines/blob/main/security-configuration-hardening-guide/vsphere/7.0/VMware%20vSphere%20Security%20Configuration%20Guide%207%20-%20Controls.xlsx
+  - title: vSphere 8.0 U3 安全配置指南 · 账户解锁等待时间
+    url: https://github.com/vmware/vcf-security-and-compliance-guidelines/blob/main/security-configuration-hardening-guide/vsphere/8.0/vmware-vsphere-security-configuration-guide-8-controls.csv
+  report:
+    bestpractice:
+      option:
+        key: Security.AccountUnlockTime
+        versions:
+          '7':
+            minimum_version:
+            - 7
+            - 0
+            - 3
+            recommended: 900
+            default: 900
+            comparison: eq
+          '8':
+            minimum_version:
+            - 8
+            - 0
+            - 3
+            recommended: 900
+            default: 900
+            comparison: eq
+        use_vm_default: false
+      observe: {}
+- schema_version: 1.0
+  rule_id: VSL-BP-709
+  rule_name: 密码历史记录数量
+  category: hardening
+  object_type: HostSystem
+  risk_level: P3
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_host_option:Security.PasswordHistory
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+  severity_policy:
+    type: fixed
+    default_level: P3
+  evidence_schema:
+    current_value_path: bp_host_option:Security.PasswordHistory
+    expected_value: ESXi 7.0 U3：5；ESXi 8.0 U3：5。
+  report_fields:
+    title_zh: 密码历史记录数量
+    check_name_zh: 密码历史记录数量
+    plain_summary_zh: 核对 Security.PasswordHistory 当前取值和当前版本的安全配置指南。
+    summary_zh: 核对 Security.PasswordHistory 当前取值和当前版本的安全配置指南。
+    business_impact_zh: 该配置影响安全基线；需结合业务例外和变更窗口评估。
+    technical_impact_zh: 该配置影响安全基线；需结合业务例外和变更窗口评估。
+    consequence_zh: 该配置影响安全基线；需结合业务例外和变更窗口评估。
+    remediation_zh: 核对 Security.PasswordHistory 与所用版本的官方基线，并先确认业务例外。核对 ESXi 主机高级系统设置中的 Security.PasswordHistory，评估业务影响后调整。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 核对 Security.PasswordHistory 与所用版本的官方基线，并先确认业务例外。核对 ESXi 主机高级系统设置中的 Security.PasswordHistory，评估业务影响后调整。
+    - 按业务变更流程核对并复查。
+  references:
+  - title: vSphere 7.0 U3 安全配置指南 · 密码历史记录数量
+    url: https://github.com/vmware/vcf-security-and-compliance-guidelines/blob/main/security-configuration-hardening-guide/vsphere/7.0/VMware%20vSphere%20Security%20Configuration%20Guide%207%20-%20Controls.xlsx
+  - title: vSphere 8.0 U3 安全配置指南 · 密码历史记录数量
+    url: https://github.com/vmware/vcf-security-and-compliance-guidelines/blob/main/security-configuration-hardening-guide/vsphere/8.0/vmware-vsphere-security-configuration-guide-8-controls.csv
+  report:
+    bestpractice:
+      option:
+        key: Security.PasswordHistory
+        versions:
+          '7':
+            minimum_version:
+            - 7
+            - 0
+            - 3
+            recommended: 5
+            default: 0
+            comparison: eq
+          '8':
+            minimum_version:
+            - 8
+            - 0
+            - 3
+            recommended: 5
+            default: 5
+            comparison: eq
+        use_vm_default: false
+      observe: {}
+- schema_version: 1.0
+  rule_id: VSL-BP-710
+  rule_name: 账户密码最大有效天数
+  category: hardening
+  object_type: HostSystem
+  risk_level: P3
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_host_option:Security.PasswordMaxDays
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+  severity_policy:
+    type: fixed
+    default_level: P3
+  evidence_schema:
+    current_value_path: bp_host_option:Security.PasswordMaxDays
+    expected_value: ESXi 7.0 U3：9999；ESXi 8.0 U3：9999。
+  report_fields:
+    title_zh: 账户密码最大有效天数
+    check_name_zh: 账户密码最大有效天数
+    plain_summary_zh: 核对 Security.PasswordMaxDays 当前取值和当前版本的安全配置指南。
+    summary_zh: 核对 Security.PasswordMaxDays 当前取值和当前版本的安全配置指南。
+    business_impact_zh: 原表建议值与安装默认一致，按本批规则列 P3。
+    technical_impact_zh: 原表建议值与安装默认一致，按本批规则列 P3。
+    consequence_zh: 原表建议值与安装默认一致，按本批规则列 P3。
+    remediation_zh: 核对 Security.PasswordMaxDays 与所用版本的官方基线，并先确认业务例外。核对 ESXi 主机高级系统设置中的 Security.PasswordMaxDays，评估业务影响后调整。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 核对 Security.PasswordMaxDays 与所用版本的官方基线，并先确认业务例外。核对 ESXi 主机高级系统设置中的 Security.PasswordMaxDays，评估业务影响后调整。
+    - 按业务变更流程核对并复查。
+  references:
+  - title: vSphere 7.0 U3 安全配置指南 · 账户密码最大有效天数
+    url: https://github.com/vmware/vcf-security-and-compliance-guidelines/blob/main/security-configuration-hardening-guide/vsphere/7.0/VMware%20vSphere%20Security%20Configuration%20Guide%207%20-%20Controls.xlsx
+  - title: vSphere 8.0 U3 安全配置指南 · 账户密码最大有效天数
+    url: https://github.com/vmware/vcf-security-and-compliance-guidelines/blob/main/security-configuration-hardening-guide/vsphere/8.0/vmware-vsphere-security-configuration-guide-8-controls.csv
+  report:
+    bestpractice:
+      option:
+        key: Security.PasswordMaxDays
+        versions:
+          '7':
+            minimum_version:
+            - 7
+            - 0
+            - 3
+            recommended: 9999
+            default: 9999
+            comparison: eq
+          '8':
+            minimum_version:
+            - 8
+            - 0
+            - 3
+            recommended: 9999
+            default: 9999
+            comparison: eq
+        use_vm_default: false
+      observe: {}
+- schema_version: 1.0
+  rule_id: VSL-BP-711
+  rule_name: 审计记录远程转发
+  category: hardening
+  object_type: HostSystem
+  risk_level: P3
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_host_option:Syslog.global.auditRecord.remoteEnable
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+  severity_policy:
+    type: fixed
+    default_level: P3
+  evidence_schema:
+    current_value_path: bp_host_option:Syslog.global.auditRecord.remoteEnable
+    expected_value: ESXi 7.0 U3：TRUE；ESXi 8.0 U3：TRUE。
+  report_fields:
+    title_zh: 审计记录远程转发
+    check_name_zh: 审计记录远程转发
+    plain_summary_zh: 核对 Syslog.global.auditRecord.remoteEnable 当前取值和当前版本的安全配置指南。
+    summary_zh: 核对 Syslog.global.auditRecord.remoteEnable 当前取值和当前版本的安全配置指南。
+    business_impact_zh: 该配置影响安全基线；需结合业务例外和变更窗口评估。
+    technical_impact_zh: 该配置影响安全基线；需结合业务例外和变更窗口评估。
+    consequence_zh: 该配置影响安全基线；需结合业务例外和变更窗口评估。
+    remediation_zh: 核对 Syslog.global.auditRecord.remoteEnable 与所用版本的官方基线，并先确认业务例外。核对 ESXi 主机高级系统设置中的 Syslog.global.auditRecord.remoteEnable，评估业务影响后调整。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 核对 Syslog.global.auditRecord.remoteEnable 与所用版本的官方基线，并先确认业务例外。核对 ESXi 主机高级系统设置中的 Syslog.global.auditRecord.remoteEnable，评估业务影响后调整。
+    - 按业务变更流程核对并复查。
+  references:
+  - title: vSphere 7.0 U3 安全配置指南 · 审计记录远程转发
+    url: https://github.com/vmware/vcf-security-and-compliance-guidelines/blob/main/security-configuration-hardening-guide/vsphere/7.0/VMware%20vSphere%20Security%20Configuration%20Guide%207%20-%20Controls.xlsx
+  - title: vSphere 8.0 U3 安全配置指南 · 审计记录远程转发
+    url: https://github.com/vmware/vcf-security-and-compliance-guidelines/blob/main/security-configuration-hardening-guide/vsphere/8.0/vmware-vsphere-security-configuration-guide-8-controls.csv
+  report:
+    bestpractice:
+      option:
+        key: Syslog.global.auditRecord.remoteEnable
+        versions:
+          '7':
+            minimum_version:
+            - 7
+            - 0
+            - 3
+            recommended: true
+            default: false
+            comparison: eq
+          '8':
+            minimum_version:
+            - 8
+            - 0
+            - 3
+            recommended: true
+            default: false
+            comparison: eq
+        use_vm_default: false
+      observe: {}
+- schema_version: 1.0
+  rule_id: VSL-BP-712
+  rule_name: 审计记录容量设置
+  category: hardening
+  object_type: HostSystem
+  risk_level: P3
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_host_option:Syslog.global.auditRecord.storageCapacity
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+  severity_policy:
+    type: fixed
+    default_level: P3
+  evidence_schema:
+    current_value_path: bp_host_option:Syslog.global.auditRecord.storageCapacity
+    expected_value: ESXi 7.0 U3：100；ESXi 8.0 U3：100。
+  report_fields:
+    title_zh: 审计记录容量设置
+    check_name_zh: 审计记录容量设置
+    plain_summary_zh: 核对 Syslog.global.auditRecord.storageCapacity 当前取值和当前版本的安全配置指南。
+    summary_zh: 核对 Syslog.global.auditRecord.storageCapacity 当前取值和当前版本的安全配置指南。
+    business_impact_zh: 该配置影响安全基线；需结合业务例外和变更窗口评估。
+    technical_impact_zh: 该配置影响安全基线；需结合业务例外和变更窗口评估。
+    consequence_zh: 该配置影响安全基线；需结合业务例外和变更窗口评估。
+    remediation_zh: 核对 Syslog.global.auditRecord.storageCapacity 与所用版本的官方基线，并先确认业务例外。核对 ESXi 主机高级系统设置中的 Syslog.global.auditRecord.storageCapacity，评估业务影响后调整。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 核对 Syslog.global.auditRecord.storageCapacity 与所用版本的官方基线，并先确认业务例外。核对 ESXi 主机高级系统设置中的 Syslog.global.auditRecord.storageCapacity，评估业务影响后调整。
+    - 按业务变更流程核对并复查。
+  references:
+  - title: vSphere 7.0 U3 安全配置指南 · 审计记录容量设置
+    url: https://github.com/vmware/vcf-security-and-compliance-guidelines/blob/main/security-configuration-hardening-guide/vsphere/7.0/VMware%20vSphere%20Security%20Configuration%20Guide%207%20-%20Controls.xlsx
+  - title: vSphere 8.0 U3 安全配置指南 · 审计记录容量设置
+    url: https://github.com/vmware/vcf-security-and-compliance-guidelines/blob/main/security-configuration-hardening-guide/vsphere/8.0/vmware-vsphere-security-configuration-guide-8-controls.csv
+  report:
+    bestpractice:
+      option:
+        key: Syslog.global.auditRecord.storageCapacity
+        versions:
+          '7':
+            minimum_version:
+            - 7
+            - 0
+            - 3
+            recommended: 100
+            default: 4
+            comparison: eq
+          '8':
+            minimum_version:
+            - 8
+            - 0
+            - 3
+            recommended: 100
+            default: 4
+            comparison: eq
+        use_vm_default: false
+      observe: {}
+- schema_version: 1.0
+  rule_id: VSL-BP-713
+  rule_name: 启用本地审计记录
+  category: hardening
+  object_type: HostSystem
+  risk_level: P3
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_host_option:Syslog.global.auditRecord.storageEnable
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+  severity_policy:
+    type: fixed
+    default_level: P3
+  evidence_schema:
+    current_value_path: bp_host_option:Syslog.global.auditRecord.storageEnable
+    expected_value: ESXi 7.0 U3：TRUE；ESXi 8.0 U3：TRUE。
+  report_fields:
+    title_zh: 启用本地审计记录
+    check_name_zh: 启用本地审计记录
+    plain_summary_zh: 核对 Syslog.global.auditRecord.storageEnable 当前取值和当前版本的安全配置指南。
+    summary_zh: 核对 Syslog.global.auditRecord.storageEnable 当前取值和当前版本的安全配置指南。
+    business_impact_zh: 该配置影响安全基线；需结合业务例外和变更窗口评估。
+    technical_impact_zh: 该配置影响安全基线；需结合业务例外和变更窗口评估。
+    consequence_zh: 该配置影响安全基线；需结合业务例外和变更窗口评估。
+    remediation_zh: 核对 Syslog.global.auditRecord.storageEnable 与所用版本的官方基线，并先确认业务例外。核对 ESXi 主机高级系统设置中的 Syslog.global.auditRecord.storageEnable，评估业务影响后调整。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 核对 Syslog.global.auditRecord.storageEnable 与所用版本的官方基线，并先确认业务例外。核对 ESXi 主机高级系统设置中的 Syslog.global.auditRecord.storageEnable，评估业务影响后调整。
+    - 按业务变更流程核对并复查。
+  references:
+  - title: vSphere 7.0 U3 安全配置指南 · 启用本地审计记录
+    url: https://github.com/vmware/vcf-security-and-compliance-guidelines/blob/main/security-configuration-hardening-guide/vsphere/7.0/VMware%20vSphere%20Security%20Configuration%20Guide%207%20-%20Controls.xlsx
+  - title: vSphere 8.0 U3 安全配置指南 · 启用本地审计记录
+    url: https://github.com/vmware/vcf-security-and-compliance-guidelines/blob/main/security-configuration-hardening-guide/vsphere/8.0/vmware-vsphere-security-configuration-guide-8-controls.csv
+  report:
+    bestpractice:
+      option:
+        key: Syslog.global.auditRecord.storageEnable
+        versions:
+          '7':
+            minimum_version:
+            - 7
+            - 0
+            - 3
+            recommended: true
+            default: false
+            comparison: eq
+          '8':
+            minimum_version:
+            - 8
+            - 0
+            - 3
+            recommended: true
+            default: false
+            comparison: eq
+        use_vm_default: false
+      observe: {}
+- schema_version: 1.0
+  rule_id: VSL-BP-714
+  rule_name: 远程日志证书校验
+  category: hardening
+  object_type: HostSystem
+  risk_level: P3
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_host_option:Syslog.global.certificate.checkSSLCerts
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+  severity_policy:
+    type: fixed
+    default_level: P3
+  evidence_schema:
+    current_value_path: bp_host_option:Syslog.global.certificate.checkSSLCerts
+    expected_value: ESXi 7.0 U3：TRUE；ESXi 8.0 U3：TRUE。
+  report_fields:
+    title_zh: 远程日志证书校验
+    check_name_zh: 远程日志证书校验
+    plain_summary_zh: 核对 Syslog.global.certificate.checkSSLCerts 当前取值和当前版本的安全配置指南。
+    summary_zh: 核对 Syslog.global.certificate.checkSSLCerts 当前取值和当前版本的安全配置指南。
+    business_impact_zh: 原表建议值与安装默认一致，按本批规则列 P3。
+    technical_impact_zh: 原表建议值与安装默认一致，按本批规则列 P3。
+    consequence_zh: 原表建议值与安装默认一致，按本批规则列 P3。
+    remediation_zh: 核对 Syslog.global.certificate.checkSSLCerts 与所用版本的官方基线，并先确认业务例外。核对 ESXi 主机高级系统设置中的 Syslog.global.certificate.checkSSLCerts，评估业务影响后调整。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 核对 Syslog.global.certificate.checkSSLCerts 与所用版本的官方基线，并先确认业务例外。核对 ESXi 主机高级系统设置中的 Syslog.global.certificate.checkSSLCerts，评估业务影响后调整。
+    - 按业务变更流程核对并复查。
+  references:
+  - title: vSphere 7.0 U3 安全配置指南 · 远程日志证书校验
+    url: https://github.com/vmware/vcf-security-and-compliance-guidelines/blob/main/security-configuration-hardening-guide/vsphere/7.0/VMware%20vSphere%20Security%20Configuration%20Guide%207%20-%20Controls.xlsx
+  - title: vSphere 8.0 U3 安全配置指南 · 远程日志证书校验
+    url: https://github.com/vmware/vcf-security-and-compliance-guidelines/blob/main/security-configuration-hardening-guide/vsphere/8.0/vmware-vsphere-security-configuration-guide-8-controls.csv
+  report:
+    bestpractice:
+      option:
+        key: Syslog.global.certificate.checkSSLCerts
+        versions:
+          '7':
+            minimum_version:
+            - 7
+            - 0
+            - 3
+            recommended: true
+            default: true
+            comparison: eq
+          '8':
+            minimum_version:
+            - 8
+            - 0
+            - 3
+            recommended: true
+            default: true
+            comparison: eq
+        use_vm_default: false
+      observe: {}
+- schema_version: 1.0
+  rule_id: VSL-BP-715
+  rule_name: 远程日志证书 X.509 严格校验
+  category: hardening
+  object_type: HostSystem
+  risk_level: P3
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_host_option:Syslog.global.certificate.strictX509Compliance
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+  severity_policy:
+    type: fixed
+    default_level: P3
+  evidence_schema:
+    current_value_path: bp_host_option:Syslog.global.certificate.strictX509Compliance
+    expected_value: ESXi 7.0 U3：TRUE；ESXi 8.0 U3：TRUE。
+  report_fields:
+    title_zh: 远程日志证书 X.509 严格校验
+    check_name_zh: 远程日志证书 X.509 严格校验
+    plain_summary_zh: 核对 Syslog.global.certificate.strictX509Compliance 当前取值和当前版本的安全配置指南。
+    summary_zh: 核对 Syslog.global.certificate.strictX509Compliance 当前取值和当前版本的安全配置指南。
+    business_impact_zh: 该配置影响安全基线；需结合业务例外和变更窗口评估。
+    technical_impact_zh: 该配置影响安全基线；需结合业务例外和变更窗口评估。
+    consequence_zh: 该配置影响安全基线；需结合业务例外和变更窗口评估。
+    remediation_zh: 核对 Syslog.global.certificate.strictX509Compliance 与所用版本的官方基线，并先确认业务例外。核对 ESXi 主机高级系统设置中的 Syslog.global.certificate.strictX509Compliance，评估业务影响后调整。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 核对 Syslog.global.certificate.strictX509Compliance 与所用版本的官方基线，并先确认业务例外。核对 ESXi 主机高级系统设置中的 Syslog.global.certificate.strictX509Compliance，评估业务影响后调整。
+    - 按业务变更流程核对并复查。
+  references:
+  - title: vSphere 7.0 U3 安全配置指南 · 远程日志证书 X.509 严格校验
+    url: https://github.com/vmware/vcf-security-and-compliance-guidelines/blob/main/security-configuration-hardening-guide/vsphere/7.0/VMware%20vSphere%20Security%20Configuration%20Guide%207%20-%20Controls.xlsx
+  - title: vSphere 8.0 U3 安全配置指南 · 远程日志证书 X.509 严格校验
+    url: https://github.com/vmware/vcf-security-and-compliance-guidelines/blob/main/security-configuration-hardening-guide/vsphere/8.0/vmware-vsphere-security-configuration-guide-8-controls.csv
+  report:
+    bestpractice:
+      option:
+        key: Syslog.global.certificate.strictX509Compliance
+        versions:
+          '7':
+            minimum_version:
+            - 7
+            - 0
+            - 3
+            recommended: true
+            default: false
+            comparison: eq
+          '8':
+            minimum_version:
+            - 8
+            - 0
+            - 3
+            recommended: true
+            default: false
+            comparison: eq
+        use_vm_default: false
+      observe: {}
+- schema_version: 1.0
+  rule_id: VSL-BP-716
+  rule_name: 日志过滤功能设置
+  category: hardening
+  object_type: HostSystem
+  risk_level: P3
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_host_option:Syslog.global.logFiltersEnable
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+  severity_policy:
+    type: fixed
+    default_level: P3
+  evidence_schema:
+    current_value_path: bp_host_option:Syslog.global.logFiltersEnable
+    expected_value: ESXi 7.0 U3：FALSE。
+  report_fields:
+    title_zh: 日志过滤功能设置
+    check_name_zh: 日志过滤功能设置
+    plain_summary_zh: 核对 Syslog.global.logFiltersEnable 当前取值和当前版本的安全配置指南。
+    summary_zh: 核对 Syslog.global.logFiltersEnable 当前取值和当前版本的安全配置指南。
+    business_impact_zh: 该配置影响安全基线；需结合业务例外和变更窗口评估。
+    technical_impact_zh: 该配置影响安全基线；需结合业务例外和变更窗口评估。
+    consequence_zh: 该配置影响安全基线；需结合业务例外和变更窗口评估。
+    remediation_zh: 核对 Syslog.global.logFiltersEnable 与所用版本的官方基线，并先确认业务例外。核对 ESXi 主机高级系统设置中的 Syslog.global.logFiltersEnable，评估业务影响后调整。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 核对 Syslog.global.logFiltersEnable 与所用版本的官方基线，并先确认业务例外。核对 ESXi 主机高级系统设置中的 Syslog.global.logFiltersEnable，评估业务影响后调整。
+    - 按业务变更流程核对并复查。
+  references:
+  - title: vSphere 7.0 U3 安全配置指南 · 日志过滤功能设置
+    url: https://github.com/vmware/vcf-security-and-compliance-guidelines/blob/main/security-configuration-hardening-guide/vsphere/7.0/VMware%20vSphere%20Security%20Configuration%20Guide%207%20-%20Controls.xlsx
+  report:
+    bestpractice:
+      option:
+        key: Syslog.global.logFiltersEnable
+        versions:
+          '7':
+            minimum_version:
+            - 7
+            - 0
+            - 3
+            recommended: false
+            default: false
+            comparison: eq
+        use_vm_default: false
+      observe: {}
+- schema_version: 1.0
+  rule_id: VSL-BP-717
+  rule_name: DCUI 空闲会话超时
+  category: hardening
+  object_type: HostSystem
+  risk_level: P3
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_host_option:UserVars.DcuiTimeOut
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+  severity_policy:
+    type: fixed
+    default_level: P3
+  evidence_schema:
+    current_value_path: bp_host_option:UserVars.DcuiTimeOut
+    expected_value: ESXi 7.0 U3：600；ESXi 8.0 U3：600。
+  report_fields:
+    title_zh: DCUI 空闲会话超时
+    check_name_zh: DCUI 空闲会话超时
+    plain_summary_zh: 核对 UserVars.DcuiTimeOut 当前取值和当前版本的安全配置指南。
+    summary_zh: 核对 UserVars.DcuiTimeOut 当前取值和当前版本的安全配置指南。
+    business_impact_zh: 原表建议值与安装默认一致，按本批规则列 P3。
+    technical_impact_zh: 原表建议值与安装默认一致，按本批规则列 P3。
+    consequence_zh: 原表建议值与安装默认一致，按本批规则列 P3。
+    remediation_zh: 核对 UserVars.DcuiTimeOut 与所用版本的官方基线，并先确认业务例外。核对 ESXi 主机高级系统设置中的 UserVars.DcuiTimeOut，评估业务影响后调整。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 核对 UserVars.DcuiTimeOut 与所用版本的官方基线，并先确认业务例外。核对 ESXi 主机高级系统设置中的 UserVars.DcuiTimeOut，评估业务影响后调整。
+    - 按业务变更流程核对并复查。
+  references:
+  - title: vSphere 7.0 U3 安全配置指南 · DCUI 空闲会话超时
+    url: https://github.com/vmware/vcf-security-and-compliance-guidelines/blob/main/security-configuration-hardening-guide/vsphere/7.0/VMware%20vSphere%20Security%20Configuration%20Guide%207%20-%20Controls.xlsx
+  - title: vSphere 8.0 U3 安全配置指南 · DCUI 空闲会话超时
+    url: https://github.com/vmware/vcf-security-and-compliance-guidelines/blob/main/security-configuration-hardening-guide/vsphere/8.0/vmware-vsphere-security-configuration-guide-8-controls.csv
+  report:
+    bestpractice:
+      option:
+        key: UserVars.DcuiTimeOut
+        versions:
+          '7':
+            minimum_version:
+            - 7
+            - 0
+            - 3
+            recommended: 600
+            default: 600
+            comparison: eq
+          '8':
+            minimum_version:
+            - 8
+            - 0
+            - 3
+            recommended: 600
+            default: 600
+            comparison: eq
+        use_vm_default: false
+      observe: {}
+- schema_version: 1.0
+  rule_id: VSL-BP-718
+  rule_name: ESXi Shell 空闲会话超时
+  category: hardening
+  object_type: HostSystem
+  risk_level: P3
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_host_option:UserVars.ESXiShellInteractiveTimeOut
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+  severity_policy:
+    type: fixed
+    default_level: P3
+  evidence_schema:
+    current_value_path: bp_host_option:UserVars.ESXiShellInteractiveTimeOut
+    expected_value: ESXi 7.0 U3：900；ESXi 8.0 U3：900。
+  report_fields:
+    title_zh: ESXi Shell 空闲会话超时
+    check_name_zh: ESXi Shell 空闲会话超时
+    plain_summary_zh: 核对 UserVars.ESXiShellInteractiveTimeOut 当前取值和当前版本的安全配置指南。
+    summary_zh: 核对 UserVars.ESXiShellInteractiveTimeOut 当前取值和当前版本的安全配置指南。
+    business_impact_zh: 该配置影响安全基线；需结合业务例外和变更窗口评估。
+    technical_impact_zh: 该配置影响安全基线；需结合业务例外和变更窗口评估。
+    consequence_zh: 该配置影响安全基线；需结合业务例外和变更窗口评估。
+    remediation_zh: 核对 UserVars.ESXiShellInteractiveTimeOut 与所用版本的官方基线，并先确认业务例外。核对 ESXi 主机高级系统设置中的 UserVars.ESXiShellInteractiveTimeOut，评估业务影响后调整。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 核对 UserVars.ESXiShellInteractiveTimeOut 与所用版本的官方基线，并先确认业务例外。核对 ESXi 主机高级系统设置中的 UserVars.ESXiShellInteractiveTimeOut，评估业务影响后调整。
+    - 按业务变更流程核对并复查。
+  references:
+  - title: vSphere 7.0 U3 安全配置指南 · ESXi Shell 空闲会话超时
+    url: https://github.com/vmware/vcf-security-and-compliance-guidelines/blob/main/security-configuration-hardening-guide/vsphere/7.0/VMware%20vSphere%20Security%20Configuration%20Guide%207%20-%20Controls.xlsx
+  - title: vSphere 8.0 U3 安全配置指南 · ESXi Shell 空闲会话超时
+    url: https://github.com/vmware/vcf-security-and-compliance-guidelines/blob/main/security-configuration-hardening-guide/vsphere/8.0/vmware-vsphere-security-configuration-guide-8-controls.csv
+  report:
+    bestpractice:
+      option:
+        key: UserVars.ESXiShellInteractiveTimeOut
+        versions:
+          '7':
+            minimum_version:
+            - 7
+            - 0
+            - 3
+            recommended: 900
+            default: 0
+            comparison: eq
+          '8':
+            minimum_version:
+            - 8
+            - 0
+            - 3
+            recommended: 900
+            default: 0
+            comparison: eq
+        use_vm_default: false
+      observe: {}
+- schema_version: 1.0
+  rule_id: VSL-BP-719
+  rule_name: ESXi Shell 启用超时
+  category: hardening
+  object_type: HostSystem
+  risk_level: P3
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_host_option:UserVars.ESXiShellTimeOut
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+  severity_policy:
+    type: fixed
+    default_level: P3
+  evidence_schema:
+    current_value_path: bp_host_option:UserVars.ESXiShellTimeOut
+    expected_value: ESXi 7.0 U3：900；ESXi 8.0 U3：600。
+  report_fields:
+    title_zh: ESXi Shell 启用超时
+    check_name_zh: ESXi Shell 启用超时
+    plain_summary_zh: 核对 UserVars.ESXiShellTimeOut 当前取值和当前版本的安全配置指南。
+    summary_zh: 核对 UserVars.ESXiShellTimeOut 当前取值和当前版本的安全配置指南。
+    business_impact_zh: 该配置影响安全基线；需结合业务例外和变更窗口评估。
+    technical_impact_zh: 该配置影响安全基线；需结合业务例外和变更窗口评估。
+    consequence_zh: 该配置影响安全基线；需结合业务例外和变更窗口评估。
+    remediation_zh: 核对 UserVars.ESXiShellTimeOut 与所用版本的官方基线，并先确认业务例外。核对 ESXi 主机高级系统设置中的 UserVars.ESXiShellTimeOut，评估业务影响后调整。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 核对 UserVars.ESXiShellTimeOut 与所用版本的官方基线，并先确认业务例外。核对 ESXi 主机高级系统设置中的 UserVars.ESXiShellTimeOut，评估业务影响后调整。
+    - 按业务变更流程核对并复查。
+  references:
+  - title: vSphere 8.0 U3 安全配置指南 · ESXi Shell 启用超时
+    url: https://github.com/vmware/vcf-security-and-compliance-guidelines/blob/main/security-configuration-hardening-guide/vsphere/8.0/vmware-vsphere-security-configuration-guide-8-controls.csv
+  - title: vSphere 7.0 U3 安全配置指南 · ESXi Shell 启用超时
+    url: https://github.com/vmware/vcf-security-and-compliance-guidelines/blob/main/security-configuration-hardening-guide/vsphere/7.0/VMware%20vSphere%20Security%20Configuration%20Guide%207%20-%20Controls.xlsx
+  report:
+    bestpractice:
+      option:
+        key: UserVars.ESXiShellTimeOut
+        versions:
+          '8':
+            minimum_version:
+            - 8
+            - 0
+            - 3
+            recommended: 600
+            default: 0
+            comparison: eq
+          '7':
+            minimum_version:
+            - 7
+            - 0
+            - 3
+            recommended: 900
+            default: 0
+            comparison: eq
+        use_vm_default: false
+      observe: {}
+- schema_version: 1.0
+  rule_id: VSL-BP-720
+  rule_name: Host Client 会话超时
+  category: hardening
+  object_type: HostSystem
+  risk_level: P3
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_host_option:UserVars.HostClientSessionTimeout
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+  severity_policy:
+    type: fixed
+    default_level: P3
+  evidence_schema:
+    current_value_path: bp_host_option:UserVars.HostClientSessionTimeout
+    expected_value: ESXi 7.0 U3：900；ESXi 8.0 U3：900。
+  report_fields:
+    title_zh: Host Client 会话超时
+    check_name_zh: Host Client 会话超时
+    plain_summary_zh: 核对 UserVars.HostClientSessionTimeout 当前取值和当前版本的安全配置指南。
+    summary_zh: 核对 UserVars.HostClientSessionTimeout 当前取值和当前版本的安全配置指南。
+    business_impact_zh: 原表建议值与安装默认一致，按本批规则列 P3。
+    technical_impact_zh: 原表建议值与安装默认一致，按本批规则列 P3。
+    consequence_zh: 原表建议值与安装默认一致，按本批规则列 P3。
+    remediation_zh: 核对 UserVars.HostClientSessionTimeout 与所用版本的官方基线，并先确认业务例外。核对 ESXi 主机高级系统设置中的 UserVars.HostClientSessionTimeout，评估业务影响后调整。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 核对 UserVars.HostClientSessionTimeout 与所用版本的官方基线，并先确认业务例外。核对 ESXi 主机高级系统设置中的 UserVars.HostClientSessionTimeout，评估业务影响后调整。
+    - 按业务变更流程核对并复查。
+  references:
+  - title: vSphere 7.0 U3 安全配置指南 · Host Client 会话超时
+    url: https://github.com/vmware/vcf-security-and-compliance-guidelines/blob/main/security-configuration-hardening-guide/vsphere/7.0/VMware%20vSphere%20Security%20Configuration%20Guide%207%20-%20Controls.xlsx
+  - title: vSphere 8.0 U3 安全配置指南 · Host Client 会话超时
+    url: https://github.com/vmware/vcf-security-and-compliance-guidelines/blob/main/security-configuration-hardening-guide/vsphere/8.0/vmware-vsphere-security-configuration-guide-8-controls.csv
+  report:
+    bestpractice:
+      option:
+        key: UserVars.HostClientSessionTimeout
+        versions:
+          '7':
+            minimum_version:
+            - 7
+            - 0
+            - 3
+            recommended: 900
+            default: 900
+            comparison: eq
+          '8':
+            minimum_version:
+            - 8
+            - 0
+            - 3
+            recommended: 900
+            default: 900
+            comparison: eq
+        use_vm_default: false
+      observe: {}
+- schema_version: 1.0
+  rule_id: VSL-BP-721
+  rule_name: 保留超线程安全告警
+  category: hardening
+  object_type: HostSystem
+  risk_level: P3
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_host_option:UserVars.SuppressHyperthreadWarning
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+  severity_policy:
+    type: fixed
+    default_level: P3
+  evidence_schema:
+    current_value_path: bp_host_option:UserVars.SuppressHyperthreadWarning
+    expected_value: ESXi 8.0 U3：0。
+  report_fields:
+    title_zh: 保留超线程安全告警
+    check_name_zh: 保留超线程安全告警
+    plain_summary_zh: 核对 UserVars.SuppressHyperthreadWarning 当前取值和当前版本的安全配置指南。
+    summary_zh: 核对 UserVars.SuppressHyperthreadWarning 当前取值和当前版本的安全配置指南。
+    business_impact_zh: 原表建议值与安装默认一致，按本批规则列 P3。
+    technical_impact_zh: 原表建议值与安装默认一致，按本批规则列 P3。
+    consequence_zh: 原表建议值与安装默认一致，按本批规则列 P3。
+    remediation_zh: 核对 UserVars.SuppressHyperthreadWarning 与所用版本的官方基线，并先确认业务例外。核对 ESXi 主机高级系统设置中的 UserVars.SuppressHyperthreadWarning，评估业务影响后调整。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 核对 UserVars.SuppressHyperthreadWarning 与所用版本的官方基线，并先确认业务例外。核对 ESXi 主机高级系统设置中的 UserVars.SuppressHyperthreadWarning，评估业务影响后调整。
+    - 按业务变更流程核对并复查。
+  references:
+  - title: vSphere 8.0 U3 安全配置指南 · 保留超线程安全告警
+    url: https://github.com/vmware/vcf-security-and-compliance-guidelines/blob/main/security-configuration-hardening-guide/vsphere/8.0/vmware-vsphere-security-configuration-guide-8-controls.csv
+  report:
+    bestpractice:
+      option:
+        key: UserVars.SuppressHyperthreadWarning
+        versions:
+          '8':
+            minimum_version:
+            - 8
+            - 0
+            - 3
+            recommended: 0
+            default: 0
+            comparison: eq
+        use_vm_default: false
+      observe: {}
+- schema_version: 1.0
+  rule_id: VSL-BP-722
+  rule_name: 保留 Shell 与 SSH 提示
+  category: hardening
+  object_type: HostSystem
+  risk_level: P3
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_host_option:UserVars.SuppressShellWarning
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+  severity_policy:
+    type: fixed
+    default_level: P3
+  evidence_schema:
+    current_value_path: bp_host_option:UserVars.SuppressShellWarning
+    expected_value: ESXi 8.0 U3：0。
+  report_fields:
+    title_zh: 保留 Shell 与 SSH 提示
+    check_name_zh: 保留 Shell 与 SSH 提示
+    plain_summary_zh: 核对 UserVars.SuppressShellWarning 当前取值和当前版本的安全配置指南。
+    summary_zh: 核对 UserVars.SuppressShellWarning 当前取值和当前版本的安全配置指南。
+    business_impact_zh: 原表建议值与安装默认一致，按本批规则列 P3。
+    technical_impact_zh: 原表建议值与安装默认一致，按本批规则列 P3。
+    consequence_zh: 原表建议值与安装默认一致，按本批规则列 P3。
+    remediation_zh: 核对 UserVars.SuppressShellWarning 与所用版本的官方基线，并先确认业务例外。核对 ESXi 主机高级系统设置中的 UserVars.SuppressShellWarning，评估业务影响后调整。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 核对 UserVars.SuppressShellWarning 与所用版本的官方基线，并先确认业务例外。核对 ESXi 主机高级系统设置中的 UserVars.SuppressShellWarning，评估业务影响后调整。
+    - 按业务变更流程核对并复查。
+  references:
+  - title: vSphere 8.0 U3 安全配置指南 · 保留 Shell 与 SSH 提示
+    url: https://github.com/vmware/vcf-security-and-compliance-guidelines/blob/main/security-configuration-hardening-guide/vsphere/8.0/vmware-vsphere-security-configuration-guide-8-controls.csv
+  report:
+    bestpractice:
+      option:
+        key: UserVars.SuppressShellWarning
+        versions:
+          '8':
+            minimum_version:
+            - 8
+            - 0
+            - 3
+            recommended: 0
+            default: 0
+            comparison: eq
+        use_vm_default: false
+      observe: {}
+- schema_version: 1.0
+  rule_id: VSL-BP-723
+  rule_name: 仅允许运行已安装的受信程序
+  category: hardening
+  object_type: HostSystem
+  risk_level: P3
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_host_option:VMkernel.Boot.execInstalledOnly
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+  severity_policy:
+    type: fixed
+    default_level: P3
+  evidence_schema:
+    current_value_path: bp_host_option:VMkernel.Boot.execInstalledOnly
+    expected_value: ESXi 8.0 U3：True。
+  report_fields:
+    title_zh: 仅允许运行已安装的受信程序
+    check_name_zh: 仅允许运行已安装的受信程序
+    plain_summary_zh: 核对 VMkernel.Boot.execInstalledOnly 当前取值和当前版本的安全配置指南。
+    summary_zh: 核对 VMkernel.Boot.execInstalledOnly 当前取值和当前版本的安全配置指南。
+    business_impact_zh: 该配置影响安全基线；需结合业务例外和变更窗口评估。
+    technical_impact_zh: 该配置影响安全基线；需结合业务例外和变更窗口评估。
+    consequence_zh: 该配置影响安全基线；需结合业务例外和变更窗口评估。
+    remediation_zh: 核对 VMkernel.Boot.execInstalledOnly 与所用版本的官方基线，并先确认业务例外。核对 ESXi 主机高级系统设置中的 VMkernel.Boot.execInstalledOnly，评估业务影响后调整。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 核对 VMkernel.Boot.execInstalledOnly 与所用版本的官方基线，并先确认业务例外。核对 ESXi 主机高级系统设置中的 VMkernel.Boot.execInstalledOnly，评估业务影响后调整。
+    - 按业务变更流程核对并复查。
+  references:
+  - title: vSphere 8.0 U3 安全配置指南 · 仅允许运行已安装的受信程序
+    url: https://github.com/vmware/vcf-security-and-compliance-guidelines/blob/main/security-configuration-hardening-guide/vsphere/8.0/vmware-vsphere-security-configuration-guide-8-controls.csv
+  report:
+    bestpractice:
+      option:
+        key: VMkernel.Boot.execInstalledOnly
+        versions:
+          '8':
+            minimum_version:
+            - 8
+            - 0
+            - 3
+            recommended: true
+            default: false
+            comparison: eq
+        use_vm_default: false
+      observe: {}
+- schema_version: 1.0
+  rule_id: VSL-BP-724
+  rule_name: 限制虚拟机控制台连接数
+  category: hardening
+  object_type: VirtualMachine
+  risk_level: P3
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_vm_option:RemoteDisplay.maxConnections
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+  severity_policy:
+    type: fixed
+    default_level: P3
+  evidence_schema:
+    current_value_path: bp_vm_option:RemoteDisplay.maxConnections
+    expected_value: ESXi 7.0 U3：1；ESXi 8.0 U3：1。
+  report_fields:
+    title_zh: 限制虚拟机控制台连接数
+    check_name_zh: 限制虚拟机控制台连接数
+    plain_summary_zh: 核对 RemoteDisplay.maxConnections 当前取值和当前版本的安全配置指南。
+    summary_zh: 核对 RemoteDisplay.maxConnections 当前取值和当前版本的安全配置指南。
+    business_impact_zh: 该配置影响安全基线；需结合业务例外和变更窗口评估。
+    technical_impact_zh: 该配置影响安全基线；需结合业务例外和变更窗口评估。
+    consequence_zh: 该配置影响安全基线；需结合业务例外和变更窗口评估。
+    remediation_zh: 核对 RemoteDisplay.maxConnections 与所用版本的官方基线，并先确认业务例外。核对 虚拟机高级配置中的 RemoteDisplay.maxConnections，评估业务影响后调整。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 核对 RemoteDisplay.maxConnections 与所用版本的官方基线，并先确认业务例外。核对 虚拟机高级配置中的 RemoteDisplay.maxConnections，评估业务影响后调整。
+    - 按业务变更流程核对并复查。
+  references:
+  - title: vSphere 8.0 U3 安全配置指南 · 限制虚拟机控制台连接数
+    url: https://github.com/vmware/vcf-security-and-compliance-guidelines/blob/main/security-configuration-hardening-guide/vsphere/8.0/vmware-vsphere-security-configuration-guide-8-controls.csv
+  - title: vSphere 7.0 U3 安全配置指南 · 限制虚拟机控制台连接数
+    url: https://github.com/vmware/vcf-security-and-compliance-guidelines/blob/main/security-configuration-hardening-guide/vsphere/7.0/VMware%20vSphere%20Security%20Configuration%20Guide%207%20-%20Controls.xlsx
+  report:
+    bestpractice:
+      option:
+        key: RemoteDisplay.maxConnections
+        versions:
+          '8':
+            minimum_version:
+            - 8
+            - 0
+            - 3
+            recommended: 1
+            default: -1
+            comparison: eq
+          '7':
+            minimum_version:
+            - 7
+            - 0
+            - 3
+            recommended: 1
+            default: 40
+            comparison: eq
+        use_vm_default: true
+      observe: {}
+      scope_fields:
+      - is_system_vm
+      - is_template
+      scope_when: is_system_vm == False and is_template == False
+- schema_version: 1.0
+  rule_id: VSL-BP-725
+  rule_name: 限制虚拟设备连接操作
+  category: hardening
+  object_type: VirtualMachine
+  risk_level: P3
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_vm_option:isolation.device.connectable.disable
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+  severity_policy:
+    type: fixed
+    default_level: P3
+  evidence_schema:
+    current_value_path: bp_vm_option:isolation.device.connectable.disable
+    expected_value: ESXi 8.0 U3：TRUE（可不显式设置）。
+  report_fields:
+    title_zh: 限制虚拟设备连接操作
+    check_name_zh: 限制虚拟设备连接操作
+    plain_summary_zh: 核对 isolation.device.connectable.disable 当前取值和当前版本的安全配置指南。
+    summary_zh: 核对 isolation.device.connectable.disable 当前取值和当前版本的安全配置指南。
+    business_impact_zh: 原表建议值与安装默认一致，按本批规则列 P3。
+    technical_impact_zh: 原表建议值与安装默认一致，按本批规则列 P3。
+    consequence_zh: 原表建议值与安装默认一致，按本批规则列 P3。
+    remediation_zh: 核对 isolation.device.connectable.disable 与所用版本的官方基线，并先确认业务例外。核对 虚拟机高级配置中的 isolation.device.connectable.disable，评估业务影响后调整。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 核对 isolation.device.connectable.disable 与所用版本的官方基线，并先确认业务例外。核对 虚拟机高级配置中的 isolation.device.connectable.disable，评估业务影响后调整。
+    - 按业务变更流程核对并复查。
+  references:
+  - title: vSphere 8.0 U3 安全配置指南 · 限制虚拟设备连接操作
+    url: https://github.com/vmware/vcf-security-and-compliance-guidelines/blob/main/security-configuration-hardening-guide/vsphere/8.0/vmware-vsphere-security-configuration-guide-8-controls.csv
+  report:
+    bestpractice:
+      option:
+        key: isolation.device.connectable.disable
+        versions:
+          '8':
+            minimum_version:
+            - 8
+            - 0
+            - 3
+            recommended: true
+            default: true
+            comparison: eq
+        use_vm_default: true
+      observe: {}
+      scope_fields:
+      - is_system_vm
+      - is_template
+      scope_when: is_system_vm == False and is_template == False
+- schema_version: 1.0
+  rule_id: VSL-BP-726
+  rule_name: 禁用控制台复制
+  category: hardening
+  object_type: VirtualMachine
+  risk_level: P3
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_vm_option:isolation.tools.copy.disable
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+  severity_policy:
+    type: fixed
+    default_level: P3
+  evidence_schema:
+    current_value_path: bp_vm_option:isolation.tools.copy.disable
+    expected_value: ESXi 8.0 U3：TRUE（可不显式设置）。
+  report_fields:
+    title_zh: 禁用控制台复制
+    check_name_zh: 禁用控制台复制
+    plain_summary_zh: 核对 isolation.tools.copy.disable 当前取值和当前版本的安全配置指南。
+    summary_zh: 核对 isolation.tools.copy.disable 当前取值和当前版本的安全配置指南。
+    business_impact_zh: 原表建议值与安装默认一致，按本批规则列 P3。
+    technical_impact_zh: 原表建议值与安装默认一致，按本批规则列 P3。
+    consequence_zh: 原表建议值与安装默认一致，按本批规则列 P3。
+    remediation_zh: 核对 isolation.tools.copy.disable 与所用版本的官方基线，并先确认业务例外。核对 虚拟机高级配置中的 isolation.tools.copy.disable，评估业务影响后调整。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 核对 isolation.tools.copy.disable 与所用版本的官方基线，并先确认业务例外。核对 虚拟机高级配置中的 isolation.tools.copy.disable，评估业务影响后调整。
+    - 按业务变更流程核对并复查。
+  references:
+  - title: vSphere 8.0 U3 安全配置指南 · 禁用控制台复制
+    url: https://github.com/vmware/vcf-security-and-compliance-guidelines/blob/main/security-configuration-hardening-guide/vsphere/8.0/vmware-vsphere-security-configuration-guide-8-controls.csv
+  report:
+    bestpractice:
+      option:
+        key: isolation.tools.copy.disable
+        versions:
+          '8':
+            minimum_version:
+            - 8
+            - 0
+            - 3
+            recommended: true
+            default: true
+            comparison: eq
+        use_vm_default: true
+      observe: {}
+      scope_fields:
+      - is_system_vm
+      - is_template
+      scope_when: is_system_vm == False and is_template == False
+- schema_version: 1.0
+  rule_id: VSL-BP-727
+  rule_name: 禁用虚拟磁盘收缩
+  category: hardening
+  object_type: VirtualMachine
+  risk_level: P3
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_vm_option:isolation.tools.diskShrink.disable
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+  severity_policy:
+    type: fixed
+    default_level: P3
+  evidence_schema:
+    current_value_path: bp_vm_option:isolation.tools.diskShrink.disable
+    expected_value: ESXi 8.0 U3：TRUE（可不显式设置）。
+  report_fields:
+    title_zh: 禁用虚拟磁盘收缩
+    check_name_zh: 禁用虚拟磁盘收缩
+    plain_summary_zh: 核对 isolation.tools.diskShrink.disable 当前取值和当前版本的安全配置指南。
+    summary_zh: 核对 isolation.tools.diskShrink.disable 当前取值和当前版本的安全配置指南。
+    business_impact_zh: 原表建议值与安装默认一致，按本批规则列 P3。
+    technical_impact_zh: 原表建议值与安装默认一致，按本批规则列 P3。
+    consequence_zh: 原表建议值与安装默认一致，按本批规则列 P3。
+    remediation_zh: 核对 isolation.tools.diskShrink.disable 与所用版本的官方基线，并先确认业务例外。核对 虚拟机高级配置中的 isolation.tools.diskShrink.disable，评估业务影响后调整。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 核对 isolation.tools.diskShrink.disable 与所用版本的官方基线，并先确认业务例外。核对 虚拟机高级配置中的 isolation.tools.diskShrink.disable，评估业务影响后调整。
+    - 按业务变更流程核对并复查。
+  references:
+  - title: vSphere 8.0 U3 安全配置指南 · 禁用虚拟磁盘收缩
+    url: https://github.com/vmware/vcf-security-and-compliance-guidelines/blob/main/security-configuration-hardening-guide/vsphere/8.0/vmware-vsphere-security-configuration-guide-8-controls.csv
+  report:
+    bestpractice:
+      option:
+        key: isolation.tools.diskShrink.disable
+        versions:
+          '8':
+            minimum_version:
+            - 8
+            - 0
+            - 3
+            recommended: true
+            default: true
+            comparison: eq
+        use_vm_default: true
+      observe: {}
+      scope_fields:
+      - is_system_vm
+      - is_template
+      scope_when: is_system_vm == False and is_template == False
+- schema_version: 1.0
+  rule_id: VSL-BP-728
+  rule_name: 禁用虚拟磁盘擦除
+  category: hardening
+  object_type: VirtualMachine
+  risk_level: P3
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_vm_option:isolation.tools.diskWiper.disable
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+  severity_policy:
+    type: fixed
+    default_level: P3
+  evidence_schema:
+    current_value_path: bp_vm_option:isolation.tools.diskWiper.disable
+    expected_value: ESXi 8.0 U3：TRUE（可不显式设置）。
+  report_fields:
+    title_zh: 禁用虚拟磁盘擦除
+    check_name_zh: 禁用虚拟磁盘擦除
+    plain_summary_zh: 核对 isolation.tools.diskWiper.disable 当前取值和当前版本的安全配置指南。
+    summary_zh: 核对 isolation.tools.diskWiper.disable 当前取值和当前版本的安全配置指南。
+    business_impact_zh: 原表建议值与安装默认一致，按本批规则列 P3。
+    technical_impact_zh: 原表建议值与安装默认一致，按本批规则列 P3。
+    consequence_zh: 原表建议值与安装默认一致，按本批规则列 P3。
+    remediation_zh: 核对 isolation.tools.diskWiper.disable 与所用版本的官方基线，并先确认业务例外。核对 虚拟机高级配置中的 isolation.tools.diskWiper.disable，评估业务影响后调整。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 核对 isolation.tools.diskWiper.disable 与所用版本的官方基线，并先确认业务例外。核对 虚拟机高级配置中的 isolation.tools.diskWiper.disable，评估业务影响后调整。
+    - 按业务变更流程核对并复查。
+  references:
+  - title: vSphere 8.0 U3 安全配置指南 · 禁用虚拟磁盘擦除
+    url: https://github.com/vmware/vcf-security-and-compliance-guidelines/blob/main/security-configuration-hardening-guide/vsphere/8.0/vmware-vsphere-security-configuration-guide-8-controls.csv
+  report:
+    bestpractice:
+      option:
+        key: isolation.tools.diskWiper.disable
+        versions:
+          '8':
+            minimum_version:
+            - 8
+            - 0
+            - 3
+            recommended: true
+            default: true
+            comparison: eq
+        use_vm_default: true
+      observe: {}
+      scope_fields:
+      - is_system_vm
+      - is_template
+      scope_when: is_system_vm == False and is_template == False
+- schema_version: 1.0
+  rule_id: VSL-BP-729
+  rule_name: 禁用控制台拖放
+  category: hardening
+  object_type: VirtualMachine
+  risk_level: P3
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_vm_option:isolation.tools.dnd.disable
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+  severity_policy:
+    type: fixed
+    default_level: P3
+  evidence_schema:
+    current_value_path: bp_vm_option:isolation.tools.dnd.disable
+    expected_value: ESXi 8.0 U3：TRUE（可不显式设置）。
+  report_fields:
+    title_zh: 禁用控制台拖放
+    check_name_zh: 禁用控制台拖放
+    plain_summary_zh: 核对 isolation.tools.dnd.disable 当前取值和当前版本的安全配置指南。
+    summary_zh: 核对 isolation.tools.dnd.disable 当前取值和当前版本的安全配置指南。
+    business_impact_zh: 原表建议值与安装默认一致，按本批规则列 P3。
+    technical_impact_zh: 原表建议值与安装默认一致，按本批规则列 P3。
+    consequence_zh: 原表建议值与安装默认一致，按本批规则列 P3。
+    remediation_zh: 核对 isolation.tools.dnd.disable 与所用版本的官方基线，并先确认业务例外。核对 虚拟机高级配置中的 isolation.tools.dnd.disable，评估业务影响后调整。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 核对 isolation.tools.dnd.disable 与所用版本的官方基线，并先确认业务例外。核对 虚拟机高级配置中的 isolation.tools.dnd.disable，评估业务影响后调整。
+    - 按业务变更流程核对并复查。
+  references:
+  - title: vSphere 8.0 U3 安全配置指南 · 禁用控制台拖放
+    url: https://github.com/vmware/vcf-security-and-compliance-guidelines/blob/main/security-configuration-hardening-guide/vsphere/8.0/vmware-vsphere-security-configuration-guide-8-controls.csv
+  report:
+    bestpractice:
+      option:
+        key: isolation.tools.dnd.disable
+        versions:
+          '8':
+            minimum_version:
+            - 8
+            - 0
+            - 3
+            recommended: true
+            default: true
+            comparison: eq
+        use_vm_default: true
+      observe: {}
+      scope_fields:
+      - is_system_vm
+      - is_template
+      scope_when: is_system_vm == False and is_template == False
+- schema_version: 1.0
+  rule_id: VSL-BP-730
+  rule_name: 禁用控制台粘贴
+  category: hardening
+  object_type: VirtualMachine
+  risk_level: P3
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_vm_option:isolation.tools.paste.disable
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+  severity_policy:
+    type: fixed
+    default_level: P3
+  evidence_schema:
+    current_value_path: bp_vm_option:isolation.tools.paste.disable
+    expected_value: ESXi 8.0 U3：TRUE（可不显式设置）。
+  report_fields:
+    title_zh: 禁用控制台粘贴
+    check_name_zh: 禁用控制台粘贴
+    plain_summary_zh: 核对 isolation.tools.paste.disable 当前取值和当前版本的安全配置指南。
+    summary_zh: 核对 isolation.tools.paste.disable 当前取值和当前版本的安全配置指南。
+    business_impact_zh: 原表建议值与安装默认一致，按本批规则列 P3。
+    technical_impact_zh: 原表建议值与安装默认一致，按本批规则列 P3。
+    consequence_zh: 原表建议值与安装默认一致，按本批规则列 P3。
+    remediation_zh: 核对 isolation.tools.paste.disable 与所用版本的官方基线，并先确认业务例外。核对 虚拟机高级配置中的 isolation.tools.paste.disable，评估业务影响后调整。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 核对 isolation.tools.paste.disable 与所用版本的官方基线，并先确认业务例外。核对 虚拟机高级配置中的 isolation.tools.paste.disable，评估业务影响后调整。
+    - 按业务变更流程核对并复查。
+  references:
+  - title: vSphere 8.0 U3 安全配置指南 · 禁用控制台粘贴
+    url: https://github.com/vmware/vcf-security-and-compliance-guidelines/blob/main/security-configuration-hardening-guide/vsphere/8.0/vmware-vsphere-security-configuration-guide-8-controls.csv
+  report:
+    bestpractice:
+      option:
+        key: isolation.tools.paste.disable
+        versions:
+          '8':
+            minimum_version:
+            - 8
+            - 0
+            - 3
+            recommended: true
+            default: true
+            comparison: eq
+        use_vm_default: true
+      observe: {}
+      scope_fields:
+      - is_system_vm
+      - is_template
+      scope_when: is_system_vm == False and is_template == False
+- schema_version: 1.0
+  rule_id: VSL-BP-731
+  rule_name: 虚拟机日志保留数量
+  category: hardening
+  object_type: VirtualMachine
+  risk_level: P3
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_vm_option:log.keepOld
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+  severity_policy:
+    type: fixed
+    default_level: P3
+  evidence_schema:
+    current_value_path: bp_vm_option:log.keepOld
+    expected_value: ESXi 8.0 U3：10（可不显式设置）。
+  report_fields:
+    title_zh: 虚拟机日志保留数量
+    check_name_zh: 虚拟机日志保留数量
+    plain_summary_zh: 核对 log.keepOld 当前取值和当前版本的安全配置指南。
+    summary_zh: 核对 log.keepOld 当前取值和当前版本的安全配置指南。
+    business_impact_zh: 原表建议值与安装默认一致，按本批规则列 P3。
+    technical_impact_zh: 原表建议值与安装默认一致，按本批规则列 P3。
+    consequence_zh: 原表建议值与安装默认一致，按本批规则列 P3。
+    remediation_zh: 核对 log.keepOld 与所用版本的官方基线，并先确认业务例外。核对 虚拟机高级配置中的 log.keepOld，评估业务影响后调整。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 核对 log.keepOld 与所用版本的官方基线，并先确认业务例外。核对 虚拟机高级配置中的 log.keepOld，评估业务影响后调整。
+    - 按业务变更流程核对并复查。
+  references:
+  - title: vSphere 8.0 U3 安全配置指南 · 虚拟机日志保留数量
+    url: https://github.com/vmware/vcf-security-and-compliance-guidelines/blob/main/security-configuration-hardening-guide/vsphere/8.0/vmware-vsphere-security-configuration-guide-8-controls.csv
+  report:
+    bestpractice:
+      option:
+        key: log.keepOld
+        versions:
+          '8':
+            minimum_version:
+            - 8
+            - 0
+            - 3
+            recommended: 10
+            default: 10
+            comparison: eq
+        use_vm_default: true
+      observe: {}
+      scope_fields:
+      - is_system_vm
+      - is_template
+      scope_when: is_system_vm == False and is_template == False
+- schema_version: 1.0
+  rule_id: VSL-BP-732
+  rule_name: 虚拟机日志轮转大小
+  category: hardening
+  object_type: VirtualMachine
+  risk_level: P3
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_vm_option:log.rotateSize
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+  severity_policy:
+    type: fixed
+    default_level: P3
+  evidence_schema:
+    current_value_path: bp_vm_option:log.rotateSize
+    expected_value: ESXi 8.0 U3：2048000（可不显式设置）。
+  report_fields:
+    title_zh: 虚拟机日志轮转大小
+    check_name_zh: 虚拟机日志轮转大小
+    plain_summary_zh: 核对 log.rotateSize 当前取值和当前版本的安全配置指南。
+    summary_zh: 核对 log.rotateSize 当前取值和当前版本的安全配置指南。
+    business_impact_zh: 原表建议值与安装默认一致，按本批规则列 P3。
+    technical_impact_zh: 原表建议值与安装默认一致，按本批规则列 P3。
+    consequence_zh: 原表建议值与安装默认一致，按本批规则列 P3。
+    remediation_zh: 核对 log.rotateSize 与所用版本的官方基线，并先确认业务例外。核对 虚拟机高级配置中的 log.rotateSize，评估业务影响后调整。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 核对 log.rotateSize 与所用版本的官方基线，并先确认业务例外。核对 虚拟机高级配置中的 log.rotateSize，评估业务影响后调整。
+    - 按业务变更流程核对并复查。
+  references:
+  - title: vSphere 8.0 U3 安全配置指南 · 虚拟机日志轮转大小
+    url: https://github.com/vmware/vcf-security-and-compliance-guidelines/blob/main/security-configuration-hardening-guide/vsphere/8.0/vmware-vsphere-security-configuration-guide-8-controls.csv
+  report:
+    bestpractice:
+      option:
+        key: log.rotateSize
+        versions:
+          '8':
+            minimum_version:
+            - 8
+            - 0
+            - 3
+            recommended: 2048000
+            default: 2048000
+            comparison: eq
+        use_vm_default: true
+      observe: {}
+      scope_fields:
+      - is_system_vm
+      - is_template
+      scope_when: is_system_vm == False and is_template == False
+- schema_version: 1.0
+  rule_id: VSL-BP-733
+  rule_name: 无需时禁用虚拟机 3D 图形
+  category: hardening
+  object_type: VirtualMachine
+  risk_level: P3
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_vm_option:mks.enable3d
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+  severity_policy:
+    type: fixed
+    default_level: P3
+  evidence_schema:
+    current_value_path: bp_vm_option:mks.enable3d
+    expected_value: ESXi 7.0 U3：FALSE；ESXi 8.0 U3：FALSE。
+  report_fields:
+    title_zh: 无需时禁用虚拟机 3D 图形
+    check_name_zh: 无需时禁用虚拟机 3D 图形
+    plain_summary_zh: 核对 mks.enable3d 当前取值和当前版本的安全配置指南。
+    summary_zh: 核对 mks.enable3d 当前取值和当前版本的安全配置指南。
+    business_impact_zh: 原表建议值与安装默认一致，按本批规则列 P3。
+    technical_impact_zh: 原表建议值与安装默认一致，按本批规则列 P3。
+    consequence_zh: 原表建议值与安装默认一致，按本批规则列 P3。
+    remediation_zh: 核对 mks.enable3d 与所用版本的官方基线，并先确认业务例外。核对 虚拟机高级配置中的 mks.enable3d，评估业务影响后调整。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 核对 mks.enable3d 与所用版本的官方基线，并先确认业务例外。核对 虚拟机高级配置中的 mks.enable3d，评估业务影响后调整。
+    - 按业务变更流程核对并复查。
+  references:
+  - title: vSphere 8.0 U3 安全配置指南 · 无需时禁用虚拟机 3D 图形
+    url: https://github.com/vmware/vcf-security-and-compliance-guidelines/blob/main/security-configuration-hardening-guide/vsphere/8.0/vmware-vsphere-security-configuration-guide-8-controls.csv
+  - title: vSphere 7.0 U3 安全配置指南 · 无需时禁用虚拟机 3D 图形
+    url: https://github.com/vmware/vcf-security-and-compliance-guidelines/blob/main/security-configuration-hardening-guide/vsphere/7.0/VMware%20vSphere%20Security%20Configuration%20Guide%207%20-%20Controls.xlsx
+  report:
+    bestpractice:
+      option:
+        key: mks.enable3d
+        versions:
+          '8':
+            minimum_version:
+            - 8
+            - 0
+            - 3
+            recommended: false
+            default: false
+            comparison: eq
+          '7':
+            minimum_version:
+            - 7
+            - 0
+            - 3
+            recommended: false
+            default: true
+            comparison: eq
+        use_vm_default: true
+      observe: {}
+      scope_fields:
+      - is_system_vm
+      - is_template
+      scope_when: is_system_vm == False and is_template == False
+- schema_version: 1.0
+  rule_id: VSL-BP-734
+  rule_name: 最后一个控制台断开后锁定桌面
+  category: hardening
+  object_type: VirtualMachine
+  risk_level: P3
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_vm_option:tools.guest.desktop.autolock
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+  severity_policy:
+    type: fixed
+    default_level: P3
+  evidence_schema:
+    current_value_path: bp_vm_option:tools.guest.desktop.autolock
+    expected_value: ESXi 8.0 U3：TRUE。
+  report_fields:
+    title_zh: 最后一个控制台断开后锁定桌面
+    check_name_zh: 最后一个控制台断开后锁定桌面
+    plain_summary_zh: 核对 tools.guest.desktop.autolock 当前取值和当前版本的安全配置指南。
+    summary_zh: 核对 tools.guest.desktop.autolock 当前取值和当前版本的安全配置指南。
+    business_impact_zh: 该配置影响安全基线；需结合业务例外和变更窗口评估。
+    technical_impact_zh: 该配置影响安全基线；需结合业务例外和变更窗口评估。
+    consequence_zh: 该配置影响安全基线；需结合业务例外和变更窗口评估。
+    remediation_zh: 核对 tools.guest.desktop.autolock 与所用版本的官方基线，并先确认业务例外。核对 虚拟机高级配置中的 tools.guest.desktop.autolock，评估业务影响后调整。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 核对 tools.guest.desktop.autolock 与所用版本的官方基线，并先确认业务例外。核对 虚拟机高级配置中的 tools.guest.desktop.autolock，评估业务影响后调整。
+    - 按业务变更流程核对并复查。
+  references:
+  - title: vSphere 8.0 U3 安全配置指南 · 最后一个控制台断开后锁定桌面
+    url: https://github.com/vmware/vcf-security-and-compliance-guidelines/blob/main/security-configuration-hardening-guide/vsphere/8.0/vmware-vsphere-security-configuration-guide-8-controls.csv
+  report:
+    bestpractice:
+      option:
+        key: tools.guest.desktop.autolock
+        versions:
+          '8':
+            minimum_version:
+            - 8
+            - 0
+            - 3
+            recommended: true
+            default: false
+            comparison: eq
+        use_vm_default: true
+      observe: {}
+      scope_fields:
+      - is_system_vm
+      - is_template
+      scope_when: is_system_vm == False and is_template == False
+- schema_version: 1.0
+  rule_id: VSL-BP-735
+  rule_name: 限制客户机读取主机信息
+  category: hardening
+  object_type: VirtualMachine
+  risk_level: P3
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_vm_option:tools.guestlib.enableHostInfo
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+  severity_policy:
+    type: fixed
+    default_level: P3
+  evidence_schema:
+    current_value_path: bp_vm_option:tools.guestlib.enableHostInfo
+    expected_value: ESXi 8.0 U3：FALSE（可不显式设置）。
+  report_fields:
+    title_zh: 限制客户机读取主机信息
+    check_name_zh: 限制客户机读取主机信息
+    plain_summary_zh: 核对 tools.guestlib.enableHostInfo 当前取值和当前版本的安全配置指南。
+    summary_zh: 核对 tools.guestlib.enableHostInfo 当前取值和当前版本的安全配置指南。
+    business_impact_zh: 原表建议值与安装默认一致，按本批规则列 P3。
+    technical_impact_zh: 原表建议值与安装默认一致，按本批规则列 P3。
+    consequence_zh: 原表建议值与安装默认一致，按本批规则列 P3。
+    remediation_zh: 核对 tools.guestlib.enableHostInfo 与所用版本的官方基线，并先确认业务例外。核对 虚拟机高级配置中的 tools.guestlib.enableHostInfo，评估业务影响后调整。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 核对 tools.guestlib.enableHostInfo 与所用版本的官方基线，并先确认业务例外。核对 虚拟机高级配置中的 tools.guestlib.enableHostInfo，评估业务影响后调整。
+    - 按业务变更流程核对并复查。
+  references:
+  - title: vSphere 8.0 U3 安全配置指南 · 限制客户机读取主机信息
+    url: https://github.com/vmware/vcf-security-and-compliance-guidelines/blob/main/security-configuration-hardening-guide/vsphere/8.0/vmware-vsphere-security-configuration-guide-8-controls.csv
+  report:
+    bestpractice:
+      option:
+        key: tools.guestlib.enableHostInfo
+        versions:
+          '8':
+            minimum_version:
+            - 8
+            - 0
+            - 3
+            recommended: false
+            default: false
+            comparison: eq
+        use_vm_default: true
+      observe: {}
+      scope_fields:
+      - is_system_vm
+      - is_template
+      scope_when: is_system_vm == False and is_template == False
+- schema_version: 1.0
+  rule_id: VSL-BP-736
+  rule_name: 限制客户机信息写入大小
+  category: hardening
+  object_type: VirtualMachine
+  risk_level: P3
+  confidence_level: high
+  scoring_eligible: false
+  rule_version: 1.0.0
+  applicable_versions:
+  - vSphere 7.x
+  - vSphere 8.0～8.0 U3
+  data_source:
+    type: pyvmomi
+    source_domain: config
+    api_paths:
+    - bp_vm_option:tools.setInfo.sizeLimit
+  condition:
+    type: plugin
+    plugin_name: bestpractice
+  severity_policy:
+    type: fixed
+    default_level: P3
+  evidence_schema:
+    current_value_path: bp_vm_option:tools.setInfo.sizeLimit
+    expected_value: ESXi 8.0 U3：1048576（可不显式设置）。
+  report_fields:
+    title_zh: 限制客户机信息写入大小
+    check_name_zh: 限制客户机信息写入大小
+    plain_summary_zh: 核对 tools.setInfo.sizeLimit 当前取值和当前版本的安全配置指南。
+    summary_zh: 核对 tools.setInfo.sizeLimit 当前取值和当前版本的安全配置指南。
+    business_impact_zh: 原表建议值与安装默认一致，按本批规则列 P3。
+    technical_impact_zh: 原表建议值与安装默认一致，按本批规则列 P3。
+    consequence_zh: 原表建议值与安装默认一致，按本批规则列 P3。
+    remediation_zh: 核对 tools.setInfo.sizeLimit 与所用版本的官方基线，并先确认业务例外。核对 虚拟机高级配置中的 tools.setInfo.sizeLimit，评估业务影响后调整。
+  remediation:
+    owner_role: virtualization_admin
+    remediation_effort: medium
+    maintenance_window_required: true
+    rollback_required: true
+    verification_method: rerun_rule
+    steps_zh:
+    - 核对 tools.setInfo.sizeLimit 与所用版本的官方基线，并先确认业务例外。核对 虚拟机高级配置中的 tools.setInfo.sizeLimit，评估业务影响后调整。
+    - 按业务变更流程核对并复查。
+  references:
+  - title: vSphere 8.0 U3 安全配置指南 · 限制客户机信息写入大小
+    url: https://github.com/vmware/vcf-security-and-compliance-guidelines/blob/main/security-configuration-hardening-guide/vsphere/8.0/vmware-vsphere-security-configuration-guide-8-controls.csv
+  report:
+    bestpractice:
+      option:
+        key: tools.setInfo.sizeLimit
+        versions:
+          '8':
+            minimum_version:
+            - 8
+            - 0
+            - 3
+            recommended: 1048576
+            default: 1048576
+            comparison: eq
+        use_vm_default: true
+      observe: {}
+      scope_fields:
+      - is_system_vm
+      - is_template
+      scope_when: is_system_vm == False and is_template == False
